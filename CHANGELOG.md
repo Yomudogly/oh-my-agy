@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0 — 2026-12-01
+### Apple Liquid Glass HUD Design System, 5 Visual Packs & Liquid Glass 3D Wiki Mind-Map (`105/105` Selftest, HUD `H1`–`H31`)
+- **Apple Liquid Glass Design System & Adaptive Narrow-Pane Compaction (`sidecars/hud/ui.mjs`, `H31`)**:
+  - Introduced a two-tier Apple Liquid Glass token and surface system with concentric rounded geometry (`--radius-card`, `--radius-pill`, floating frosted navigation bar, pill controls, modal dialogs, and slide-over `#artifact-drawer`): live `backdrop-filter: blur(18px) saturate(165%)` on Tier-1 elevated chrome only, and translucent `color-mix(in srgb, ...)` surfaces with specular `inset` rim highlights on repeating `.card` items for smooth scrolling in both dark and light host themes.
+  - Added `@container hud (max-width: 420px)` narrow Aux Pane compaction, `@media (prefers-reduced-transparency: reduce)`, `@media (prefers-reduced-motion: reduce)`, and `@media (forced-colors: active)` accessibility fallbacks, and fixed light-mode background luminance calculation in `syncLightClassFromComputedBg`.
+- **5 Visual Packs Across All HUD Tabs (`sidecars/hud/{ui,client}.mjs`, `H31`)**:
+  - **Unified 1.5px Stroke SVG Icon System**: Added closure-free `renderHudIcon` helper (guarded against prototype key leakage) with crisp inline SVG icons across top-bar actions, navigation tabs, section chips, buttons, and empty states while preserving zero `http(s)://` URLs (`H18`).
+  - **Overview Telemetry Visuals**: Added SVG radial progress gauges (`renderRadialGauge`) for Ultragoal completion, Deep Interview clarity, and Wiki Health, plus refreshed stat tiles while keeping per-dimension clarity bars intact.
+  - **Workflows Visual Pipeline**: Added a visual 5-stage workflow stepper (`renderWorkflowStepper`) with completed/active/pending phase states alongside rounded glass pipeline cards.
+  - **Skills & Subagents Visual Cards**: Added skill category micro-icons, semantic subagent lane tokens (`--hud-lane-*`), visual lane badges, and clean filter reset handlers (`resetSkillFilters`, `resetSubagentFilters`).
+  - **Wiki Knowledge Visuals**: Added a Wiki Health telemetry strip (`renderRadialGauge` + Pages / Links / Avg Degree / Lint Issues tiles), interactive proportional category distribution bar (`renderWikiCategoryBar`), clickable Markdown heading TOC jump chips, computed `[[slug]]` backlinks, and category color dots.
+- **Liquid Glass 3D Wiki Mind-Map (`sidecars/hud/{ui,client}.mjs`)**:
+  - Upgraded the 3D Canvas Wiki mind-map with translucent frosted-glass droplet orbs (specular top-left crescent highlight, bottom-right caustic bounce, luminous gradient rim, ambient bloom halo, and pulsing concentric selection ring), gradient light-thread edges with tapered glowing comet pulses, depth-aware and 2D AABB collision-culled frosted pill labels (`>= 12px` font floor with leading category dots), atmospheric focus-tinted stage bloom + dashed equatorial horizon ring, and floating top readout/control pills directly over `#wiki-mindmap-stage`.
+- **Verification & Regression Coverage (`sidecars/hud/selftest.mjs`, `H31`)**:
+  - Added `H31` covering Liquid Glass CSS tokens, Tier-1 `backdrop-filter` containment (never on repeating `.card`), `@container hud` narrow compaction, `prefers-reduced-transparency` / `forced-colors` fallbacks, closure-free `vm` execution and prototype-pollution safety of `renderHudIcon`, `renderRadialGauge`, `renderWorkflowStepper`, `renderWikiCategoryBar`, and `extractMarkdownToc`, plus live Playwright verification across Dark `900×900`, Light `900×900`, and narrow Dark `360×780` viewports (`sidecars/hud/ui.mjs` `150.4 KB < 256 KB`, `sidecars/hud/client.mjs` `202.2 KB < 256 KB`).
+
 ## 0.11.0 — 2026-11-27
 ### Dynamic HUD Pause / Continue Execution Control, Durable Pause Fence & Win32 Path Fix (`105/105` Selftest, HUD `H1`–`H30`)
 - **Dynamic 3-State Workspace `Pause` / `Continue` Control in HUD (`sidecars/hud/{main,ui,client,selftest}.mjs`, `H30`)**:
