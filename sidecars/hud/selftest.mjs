@@ -26,16 +26,21 @@ import {
   buildSubagentInvokeSnippet,
   buildTaskDagWaves,
   buildWikiMindMapGraph,
+  computeWikiVisualMetrics,
   extractMarkdownToc,
   fenceUntrustedContext,
   formatAgreementCard,
   formatScopeLabel,
   formatWorkspaceName,
+  getCategoryAccentKey,
   getFreshRoutingHint,
   highlightMatch,
   parseWorkflowStageLabel,
   prepareLoftSrcdoc,
   projectMindMapPoint,
+  renderHudIcon,
+  renderModelTierMeter,
+  renderRadialGaugeSvg,
   renderSafeMarkdown,
   resolveWorkflowStageState,
   resolveWorkspaceControlState,
@@ -2308,6 +2313,168 @@ export async function runSelftest() {
       rmDirSafe(h30Ws);
     }
 
+    // H31: Refined Adaptive Liquid Glass Workbench — CSS/Fallbacks, @container <420px, 5 Pure Helpers + Sandbox Isolation, & 5-Tab Visuals
+    const cardRuleMatch = /\.card\s*\{([^}]*)\}/.exec(HUD_HTML);
+    const h31AOk = HUD_HTML.includes('--hud-glass-bg:')
+      && HUD_HTML.includes('--hud-glass-specular:')
+      && HUD_HTML.includes('--radius-card:')
+      && HUD_HTML.includes('--radius-inner:')
+      && HUD_HTML.includes('--radius-pill:')
+      && HUD_HTML.includes('backdrop-filter: blur(')
+      && HUD_HTML.includes('saturate(')
+      && Boolean(cardRuleMatch && !/backdrop-filter\s*:/i.test(cardRuleMatch[1]))
+      && HUD_HTML.includes('@supports (backdrop-filter:')
+      && HUD_HTML.includes('@media (prefers-reduced-transparency: reduce)')
+      && HUD_HTML.includes('backdrop-filter: none !important;')
+      && HUD_HTML.includes('@media (prefers-reduced-motion: reduce)')
+      && HUD_HTML.includes('@media (forced-colors: active)')
+      && HUD_HTML.includes('html.dark,')
+      && !/transition\s*:\s*all\b/i.test(HUD_HTML)
+      && !/font-size\s*:\s*(?:[0-9]|1[01])(?:\.[0-9]+)?px\b/i.test(HUD_HTML)
+      && HUD_HTML.includes('--hud-cat-orchestration:')
+      && HUD_HTML.includes('--hud-lane-planning:')
+      && !HUD_HTML.includes('--hud-accent')
+      && !/var\(--accent\b/.test(HUD_HTML);
+
+    const h31BOk = HUD_HTML.includes('container-type: inline-size;')
+      && /@container\s+[a-z0-9_-]*\s*\(max-width:\s*420px\)/i.test(HUD_HTML)
+      && HUD_HTML.includes('padding-inline-start:')
+      && HUD_HTML.includes('margin-inline-start:')
+      && HUD_HTML.includes('border-inline-start:');
+
+    const iconOverview = renderHudIcon('overview', 14);
+    const iconHostile = renderHudIcon('<script>alert(1)</script>', 14);
+    const iconProto = renderHudIcon('constructor', 14);
+    const gaugeNormal = renderRadialGaugeSvg(75, 'Goals', '3/4', 'primary', 64);
+    const gaugeNeg = renderRadialGaugeSvg(-10, 'Low', '', 'warn', 64);
+    const gaugeOver = renderRadialGaugeSvg(150, 'High', '', 'ok', 64);
+    const gaugeNan = renderRadialGaugeSvg(Number.NaN, '<img onerror=1>', '', 'danger', 64);
+    const wikiMetricsSample = [
+      { slug: 'arch', category: 'architecture', links: ['pat', 'missing', 'arch'], body: 'Core' },
+      { slug: 'pat', category: 'pattern', links: ['arch', 'ref'], body: 'Pat' },
+      { slug: 'arch2', category: 'architecture', links: ['arch'], body: 'Arch2' },
+      { slug: 'ref', category: 'reference', links: [], body: 'See `[[arch]]`' },
+    ];
+    const wikiMetricsGraph = buildWikiMindMapGraph(wikiMetricsSample, 'All');
+    const wikiMetricsRes = computeWikiVisualMetrics(wikiMetricsSample, {
+      danglingLinks: ['arch->missing'],
+      orphanPages: ['ref'],
+    });
+    const wikiMetricsEmpty = computeWikiVisualMetrics([], {});
+    const wikiMetricsNoBodyLeak = computeWikiVisualMetrics(
+      [
+        { slug: 'arch', category: 'architecture', links: [], body: 'Root' },
+        { slug: 'doc', category: 'reference', links: [], body: 'See `[[arch]]`' },
+      ],
+      {},
+    );
+    const wikiGraphNoBodyLeak = buildWikiMindMapGraph(
+      [
+        { slug: 'arch', category: 'architecture', links: [], body: 'Root' },
+        { slug: 'doc', category: 'reference', links: [], body: 'See `[[arch]]`' },
+      ],
+      'All',
+    );
+    const countOnSegs = (html) => (html.match(/model-tier-seg is-on/g) || []).length;
+    const h31COk = iconOverview.includes('<svg')
+      && iconOverview.includes('aria-hidden="true"')
+      && iconOverview.includes('stroke="currentColor"')
+      && iconOverview.includes('stroke-width="1.5"')
+      && !/https?:\/\//i.test(iconOverview)
+      && !iconHostile.includes('<script>')
+      && iconProto.includes('<circle cx="8" cy="8" r="5"/>')
+      && !iconProto.includes('native code')
+      && gaugeNormal.includes('radial-gauge')
+      && gaugeNormal.includes('role="img"')
+      && gaugeNormal.includes('>75%<')
+      && gaugeNormal.includes('<span class="radial-gauge-label">Goals</span>')
+      && gaugeNormal.includes('<span class="radial-gauge-sub">3/4</span>')
+      && gaugeNormal.lastIndexOf('Goals') > gaugeNormal.indexOf('</svg>')
+      && gaugeNeg.includes('>0%<')
+      && gaugeOver.includes('>100%<')
+      && gaugeNan.includes('>0%<')
+      && !gaugeNan.includes('<img')
+      && wikiMetricsRes.totalPages === 4
+      && wikiMetricsRes.totalEdges === wikiMetricsGraph.edges.length
+      && wikiMetricsRes.lintIssueCount === 2
+      && wikiMetricsRes.healthScore < 100 && wikiMetricsRes.healthScore >= 0
+      && wikiMetricsRes.categories[0]?.category === 'architecture'
+      && wikiMetricsRes.categories[0]?.pct === 50
+      && wikiMetricsRes.categories.reduce((acc, c) => acc + c.count, 0) === 4
+      && wikiMetricsEmpty.totalPages === 0
+      && wikiMetricsEmpty.totalEdges === 0
+      && wikiMetricsEmpty.avgDegree === 0
+      && wikiMetricsEmpty.lintIssueCount === 0
+      && wikiMetricsEmpty.healthScore === 100
+      && wikiMetricsEmpty.categories.length === 0
+      && wikiMetricsNoBodyLeak.totalEdges === wikiGraphNoBodyLeak.edges.length
+      && wikiMetricsNoBodyLeak.totalEdges === 0
+      && countOnSegs(renderModelTierMeter('flash_lite')) === 1
+      && countOnSegs(renderModelTierMeter('flash')) === 2
+      && countOnSegs(renderModelTierMeter('inherit')) === 3
+      && countOnSegs(renderModelTierMeter('pro')) === 4
+      && countOnSegs(renderModelTierMeter('unknown-tier')) === 3
+      && renderModelTierMeter('pro').includes('aria-label=')
+      && getCategoryAccentKey('Orchestration & Planning') === 'orchestration'
+      && getCategoryAccentKey('Execution & Teams') === 'execution'
+      && getCategoryAccentKey('Research & Analysis') === 'research'
+      && getCategoryAccentKey('Review, QA & Cleanup') === 'review'
+      && getCategoryAccentKey('Design & Prototyping') === 'design'
+      && getCategoryAccentKey('Knowledge, Control & Setup') === 'knowledge'
+      && getCategoryAccentKey('Planning & Architecture') === 'planning'
+      && getCategoryAccentKey('Discovery & Research') === 'discovery'
+      && getCategoryAccentKey('Unmapped') === 'default';
+
+    const h31DOk = HUD_HTML.includes(renderHudIcon.toString())
+      && HUD_HTML.includes(renderRadialGaugeSvg.toString())
+      && HUD_HTML.includes(computeWikiVisualMetrics.toString())
+      && HUD_HTML.includes(renderModelTierMeter.toString())
+      && HUD_HTML.includes(getCategoryAccentKey.toString())
+      && HUD_HTML.includes('id="main-tab-bar"')
+      && HUD_HTML.includes('class="hud-icon"')
+      && HUD_HTML.includes('id="wiki-health-strip"')
+      && HUD_HTML.includes('id="wiki-cat-bar"')
+      && HUD_HTML.includes('id="wiki-mm-legend"')
+      && HUD_HTML.includes('renderRadialGaugeSvg(')
+      && HUD_HTML.includes('kpi-strip')
+      && HUD_HTML.includes('mode-hero')
+      && HUD_HTML.includes('getCategoryAccentKey(')
+      && HUD_HTML.includes('renderModelTierMeter(')
+      && HUD_HTML.includes('wiki-mm-orbit-label');
+
+    let h31EOk = false;
+    try {
+      const emptyCtx = vm.createContext({});
+      const sandboxCode = [
+        renderHudIcon.toString(),
+        renderRadialGaugeSvg.toString(),
+        computeWikiVisualMetrics.toString(),
+        renderModelTierMeter.toString(),
+        getCategoryAccentKey.toString(),
+        `({
+          icon: renderHudIcon('wiki', 14),
+          gauge: renderRadialGaugeSvg(82, 'Health', 'ok', 'ok', 64),
+          metrics: computeWikiVisualMetrics([{ slug: 'a', category: 'pattern', links: ['b'] }, { slug: 'b', category: 'pattern', links: [] }], {}),
+          meter: renderModelTierMeter('pro'),
+          accent: getCategoryAccentKey('Design & Visual'),
+        })`,
+      ].join('\n');
+      const sbOut = vm.runInContext(sandboxCode, emptyCtx);
+      h31EOk = Boolean(
+        sbOut
+        && sbOut.icon.includes('<svg')
+        && sbOut.gauge.includes('>82%<')
+        && sbOut.metrics.totalEdges === 1
+        && sbOut.metrics.healthScore === 100
+        && sbOut.meter.includes('data-tier="pro"')
+        && sbOut.accent === 'design',
+      );
+    } catch {
+      h31EOk = false;
+    }
+
+    const h31Ok = h31AOk && h31BOk && h31COk && h31DOk && h31EOk;
+
     const namedChecks = {
       coreSnapHttp,
       floorCacheOk,
@@ -2330,6 +2497,7 @@ export async function runSelftest() {
       h28Ok,
       h29Ok,
       h30Ok,
+      h31Ok,
     };
     const failedChecks = Object.entries(namedChecks)
       .filter(([, v]) => !v)
