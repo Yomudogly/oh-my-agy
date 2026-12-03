@@ -39,7 +39,7 @@ All workflow state is plain JSON and Markdown under `.omagy/`, and the lifecycle
 oh-my-agy/
 ├── .gitattributes            # LF line-ending normalization across POSIX & Windows checkouts
 ├── .github/workflows/ci.yml  # 3-OS GitHub Actions CI matrix (ubuntu, macos, windows on Node 24)
-├── plugin.json               # Antigravity manifest (v0.12.0, strict 10-key JSON · hooks 4 · mcpServers 1)
+├── plugin.json               # Antigravity manifest (v0.13.0, strict 10-key JSON · hooks 4 · mcpServers 1)
 ├── assets/
 │   ├── logo.png              # Transparent plugin icon (346x346)
 │   └── sidecar-hud.webp      # Live Aux Pane HUD showcase screenshot (<=2 MB WebP)
@@ -58,7 +58,7 @@ oh-my-agy/
 │   ├── omagy-skill.mjs       # lazy-loaded non-lifecycle CLI dispatcher + zero-dep `skill-validate` (`disable-slash-command`) & `skill-init` (`39` CLI subcommands)
 │   ├── omagy-cli.mjs         # lazy-loaded zero-dep cold CLI (<93.7 KB; 13 COLD_CLI_EVENTS)
 │   ├── omagy-audit.mjs       # lazy-loaded repo audit CLIs (`docs-drift [--git-staleness]`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`)
-│   ├── omagy-selftest.mjs    # lazy-loaded 105-check offline selftest suite (`T1`–`T10`, `T20`–`T69`)
+│   ├── omagy-selftest.mjs    # lazy-loaded 110-check offline selftest suite (`T1`–`T10`, `T20`–`T74`)
 │   └── skill-eval-cases.json # 23-skill positive + owner-paired negative routing benchmark corpus (100% rank-1, 0 collisions)
 ├── sidecars/hud/             # Modular Desktop-only HUD (`main.mjs` <175 KB + lazy `selftest.mjs` + `dispatch.mjs` + `ui.mjs` + `client.mjs`; `on-failure` restart)
 ├── agents/                   # 18 role subagents (`subagent`/`mainAgent`/`tools` + Gemini 4 `inherit`-first + `commandExecutionPolicy: sandbox`)

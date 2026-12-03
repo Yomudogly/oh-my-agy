@@ -5245,7 +5245,7 @@ export async function runSelftest() {
     let t70Ok = false;
     let t70Detail = '';
     try {
-      const realWs = fs.realpathSync(ws);
+      const realWs = (fs.realpathSync.native || fs.realpathSync)(ws).replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`);
       const t70Watched = path.join(realWs, 't70-junc', 'watched');
       const t70Sub = path.join(t70Watched, 'sub');
       const t70Outside = path.join(realWs, 't70-outside');
