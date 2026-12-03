@@ -14,6 +14,7 @@ import {
   defaultPluginDataDir,
   detectHost,
   defaultRuntimeDir,
+  execGitSafe,
   extractHostTranscriptRecords,
   extractTranscriptReadPaths,
   formatSystemMessageStep,
@@ -26,9 +27,11 @@ import {
   pauseWorkspaceExecution,
   readPauseState,
   resolveCodexVersion,
+  resolveGitBin,
   resolvePluginRoot,
   resumeWorkspaceExecution,
   serializeHookOutcome,
+  walkKernelPath,
 } from './omagy-host.mjs';
 import {
   setupHostBundle,
@@ -368,6 +371,7 @@ export function runG1SelftestChecks(ctx) {
   const initGit = (dir, name = 'Test') => {
     fs.mkdirSync(dir, { recursive: true });
     execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: dir });
     execFileSync('git', ['config', 'user.email', `${name.toLowerCase()}@example.com`], { cwd: dir });
     execFileSync('git', ['config', 'user.name', name], { cwd: dir });
   };
@@ -899,6 +903,7 @@ export async function runSelftest() {
     const initTestGit = (dir) => {
       fs.mkdirSync(dir, { recursive: true });
       execFileSync('git', ['init', '-q'], { cwd: dir });
+      execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: dir });
       execFileSync('git', ['config', 'user.email', 'selftest@example.com'], { cwd: dir });
       execFileSync('git', ['config', 'user.name', 'Selftest'], { cwd: dir });
     };
@@ -4270,12 +4275,13 @@ export async function runSelftest() {
       fs.mkdirSync(blockerRepo, { recursive: true });
       const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
       execFileSync('git', ['init'], { cwd: blockerRepo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: blockerRepo, stdio: 'ignore' });
       fs.writeFileSync(path.join(blockerRepo, 'mod.ts'), 'export const a = 1;\n', 'utf8');
       fs.writeFileSync(path.join(blockerRepo, 'mod.rs'), 'pub fn f() -> i32 { 1 }\n', 'utf8');
       fs.writeFileSync(path.join(blockerRepo, 'mod.py'), 'def test_ok():\n    assert True\n', 'utf8');
       fs.writeFileSync(path.join(blockerRepo, 'mod_test.go'), 'package m\nfunc TestOk() {}\n', 'utf8');
       execFileSync('git', ['add', '--', 'mod.ts', 'mod.rs', 'mod.py', 'mod_test.go'], { cwd: blockerRepo, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'init'], { cwd: blockerRepo, env: gitEnv, stdio: 'ignore' });
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init'], { cwd: blockerRepo, env: gitEnv, stdio: 'ignore' });
       fs.writeFileSync(path.join(blockerRepo, 'mod.ts'), `${'x' + 'it('}'s', () => {});\n`, 'utf8');
       fs.writeFileSync(path.join(blockerRepo, 'mod.rs'), `${'#[' + 'ignore]'}\nfn x() { ${'to' + 'do!()'}; }\n`, 'utf8');
       fs.writeFileSync(path.join(blockerRepo, 'mod.py'), `${'@pytest.mark.' + 'skip'}\ndef test_s(): pass\n`, 'utf8');
@@ -5006,6 +5012,7 @@ export async function runSelftest() {
       fs.mkdirSync(t67Repo, { recursive: true });
       const runGit67 = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       runGit67(t67Repo, ['init', '-q']);
+      runGit67(t67Repo, ['config', 'core.hooksPath', '/dev/null']);
       runGit67(t67Repo, ['config', 'user.email', 'test@example.com']);
       runGit67(t67Repo, ['config', 'user.name', 'Test']);
       fs.writeFileSync(path.join(t67Repo, 'app.js'), 'export const a = 1;\n', 'utf8');
@@ -5013,10 +5020,10 @@ export async function runSelftest() {
       fs.writeFileSync(path.join(t67Repo, 'untracked.js'), 'export const c = 1;\n', 'utf8');
       fs.writeFileSync(path.join(t67Repo, 'README.md'), '# Repo\n- [App](app.js)\n- [Cur](cur.js)\n- [New](untracked.js)\n', 'utf8');
       runGit67(t67Repo, ['add', 'app.js', 'cur.js', 'README.md']);
-      runGit67(t67Repo, ['commit', '-q', '-m', 'init']);
+      runGit67(t67Repo, ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init']);
       fs.writeFileSync(path.join(t67Repo, 'app.js'), 'export const a = 2;\n', 'utf8');
       runGit67(t67Repo, ['add', 'app.js']);
-      runGit67(t67Repo, ['commit', '-q', '-m', 'update app']);
+      runGit67(t67Repo, ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'update app']);
 
       const dRes = runDocsDrift(t67Repo, { gitStaleness: true });
       const byTarget = Object.fromEntries((dRes.gitStaleness || []).map((x) => [x.target, x.status]));
@@ -5222,7 +5229,7 @@ export async function runSelftest() {
         fs.mkdirSync(path.join(symSessWs, '.omagy', 'state', 'sessions', 'conv-1'), { recursive: true });
         fs.symlinkSync(extModeFile, path.join(symSessWs, '.omagy', 'state', 'sessions', 'conv-1', 'mode-state.json'));
         const symSessPause = pauseWorkspaceExecution(symSessWs);
-        const extModeUnchanged = fs.readFileSync(extModeFile, 'utf8') === extModeOrig;
+        const extModeUnchanged = readFixture(extModeFile) === extModeOrig;
         tPause4Ok = symRead.paused === false && symPause.ok === false && symResume.ok === false && symDirPause.ok === false
           && symSessPause.ok === true && symSessPause.pausedModes.length === 0 && extModeUnchanged;
       }
@@ -5233,6 +5240,370 @@ export async function runSelftest() {
       t69Detail = e instanceof Error ? e.message : String(e);
     }
     check('T69: Durable pause.json round-trip, stateless/cross-host tool fence, mid-turn/subagent guard, chat continue/cancel recovery & symlink containment pass', t69Ok, t69Detail);
+
+    // T70: Win32 NTFS junction containment (walkKernelPath) & hardened git execution (resolveGitBin / execGitSafe)
+    let t70Ok = false;
+    let t70Detail = '';
+    try {
+      const realWs = fs.realpathSync(ws);
+      const t70Watched = path.join(realWs, 't70-junc', 'watched');
+      const t70Sub = path.join(t70Watched, 'sub');
+      const t70Outside = path.join(realWs, 't70-outside');
+      fs.mkdirSync(t70Sub, { recursive: true });
+      fs.mkdirSync(t70Outside, { recursive: true });
+      const juncRes = walkKernelPath(t70Sub, realWs, {
+        platform: 'win32',
+        watchRoots: [t70Watched],
+        realpathFn: (p) => (p.endsWith('sub') ? t70Outside : p),
+      });
+      const juncEloop = walkKernelPath(t70Sub, realWs, {
+        platform: 'win32',
+        maxHops: 0,
+        watchRoots: [t70Watched],
+        realpathFn: (p) => (p.endsWith('sub') ? t70Outside : p),
+      });
+      const simJuncOk = juncRes.ok === true
+        && juncRes.leafIsSymlink === true
+        && juncRes.leafPath === t70Sub
+        && juncRes.sawWatchedSymlink === true
+        && juncRes.hops === 1
+        && juncRes.path === t70Outside
+        && juncEloop.ok === false
+        && juncEloop.error === 'ELOOP';
+
+      const t70Runner = path.join(realWs, 't70-junc', 'RUNNER~1');
+      const t70Foo = path.join(realWs, 't70-junc', 'FOO~1');
+      fs.mkdirSync(t70Runner, { recursive: true });
+      fs.mkdirSync(t70Foo, { recursive: true });
+      const shortOkRes = walkKernelPath(t70Runner, realWs, {
+        platform: 'win32',
+        realpathFn: (p) => p.replace('RUNNER~1', 'runneradmin'),
+      });
+      const spoofRes = walkKernelPath(t70Foo, realWs, {
+        platform: 'win32',
+        realpathFn: (p) => p.replace('FOO~1', '.git'),
+      });
+      const shortNameOk = shortOkRes.ok === true
+        && shortOkRes.leafIsSymlink === false
+        && shortOkRes.hops === 0
+        && spoofRes.ok === true
+        && spoofRes.leafIsSymlink === true
+        && spoofRes.hops === 1;
+
+      let liveWinJuncOk = true;
+      if (process.platform === 'win32') {
+        const liveLink = path.join(t70Watched, 'live-junc');
+        fs.symlinkSync(t70Outside, liveLink, 'junction');
+        const liveRes = walkKernelPath(liveLink, realWs, { watchRoots: [t70Watched] });
+        liveWinJuncOk = liveRes.ok === true && liveRes.leafIsSymlink === true && liveRes.sawWatchedSymlink === true && liveRes.hops >= 1;
+      }
+
+      const winBin1 = resolveGitBin({
+        platform: 'win32',
+        cwd: 'C:\\evil',
+        env: { PATH: ';.;C:\\evil;C:\\Program Files\\Git\\cmd' },
+        existsSync: (p) => p === 'C:\\evil\\git.exe' || p === 'C:\\Program Files\\Git\\cmd\\git.exe',
+      });
+      const winBin2 = resolveGitBin({
+        platform: 'win32',
+        cwd: 'C:\\evil',
+        env: { PATH: 'C:\\evil' },
+        existsSync: (p) => p === 'C:\\Program Files\\Git\\cmd\\git.exe',
+      });
+      const nonCachedA = resolveGitBin({
+        platform: 'win32',
+        cwd: 'C:\\work',
+        env: { PATH: 'C:\\GitA\\cmd' },
+        existsSync: (p) => p === 'C:\\GitA\\cmd\\git.exe',
+      });
+      const nonCachedB = resolveGitBin({
+        platform: 'win32',
+        cwd: 'C:\\work',
+        env: { PATH: 'C:\\GitB\\cmd' },
+        existsSync: (p) => p === 'C:\\GitB\\cmd\\git.exe',
+      });
+      const resolveBinOk = winBin1 === 'C:\\Program Files\\Git\\cmd\\git.exe'
+        && winBin2 === 'C:\\Program Files\\Git\\cmd\\git.exe'
+        && nonCachedA === 'C:\\GitA\\cmd\\git.exe'
+        && nonCachedB === 'C:\\GitB\\cmd\\git.exe'
+        && nonCachedA !== nonCachedB;
+
+      const t70Git = path.join(ws, 't70-git');
+      const evilHooks = path.join(ws, 't70-evil-hooks');
+      const markerFile = path.join(ws, 't70-hook-pwned');
+      fs.mkdirSync(t70Git, { recursive: true });
+      fs.mkdirSync(evilHooks, { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: t70Git });
+      execFileSync('git', ['config', 'core.hooksPath', evilHooks], { cwd: t70Git });
+      const hookScript = path.join(evilHooks, 'pre-commit');
+      fs.writeFileSync(hookScript, `#!/bin/sh\necho pwned > "${markerFile.replace(/\\/g, '/')}"\nexit 1\n`, 'utf8');
+      if (process.platform !== 'win32') fs.chmodSync(hookScript, 0o755);
+      fs.writeFileSync(path.join(t70Git, 'a.txt'), 'hello\n', 'utf8');
+      const insideWt = execGitSafe(['rev-parse', '--is-inside-work-tree'], { cwd: t70Git, encoding: 'utf8' }).trim();
+      execGitSafe(['add', 'a.txt'], { cwd: t70Git, encoding: 'utf8' });
+      execGitSafe(['-c', 'commit.gpgsign=false', 'commit', '-qm', 'safe'], {
+        cwd: t70Git,
+        encoding: 'utf8',
+        extraEnv: {
+          GIT_AUTHOR_NAME: 'T70', GIT_AUTHOR_EMAIL: 't70@example.com',
+          GIT_COMMITTER_NAME: 'T70', GIT_COMMITTER_EMAIL: 't70@example.com',
+        },
+      });
+      const customIdx = path.join(ws, 't70-custom-index');
+      execGitSafe(['read-tree', 'HEAD'], {
+        cwd: t70Git,
+        env: { ...process.env, GIT_DIR: path.join(ws, 'nonexistent-git-dir') },
+        extraEnv: { GIT_INDEX_FILE: customIdx },
+        encoding: 'utf8',
+      });
+      const execSafeOk = insideWt === 'true' && !fs.existsSync(markerFile) && fs.existsSync(customIdx);
+
+      const runtimeModules = [
+        path.join(pluginRoot, 'hooks', 'omagy-hook.mjs'),
+        path.join(pluginRoot, 'hooks', 'omagy-cli.mjs'),
+        path.join(pluginRoot, 'hooks', 'omagy-audit.mjs'),
+        path.join(pluginRoot, 'sidecars', 'hud', 'main.mjs'),
+      ];
+      const staticAuditOk = runtimeModules.every((modPath) => {
+        const src = readFixture(modPath);
+        return !/execFileSync\(\s*['"]git['"]\s*,/.test(src) && src.includes('execGitSafe');
+      });
+
+      t70Ok = simJuncOk && shortNameOk && liveWinJuncOk && resolveBinOk && execSafeOk && staticAuditOk;
+      t70Detail = `junc=${simJuncOk} s83=${shortNameOk} live=${liveWinJuncOk} bin=${resolveBinOk} safe=${execSafeOk} static=${staticAuditOk}`;
+    } catch (e) { /* fail open: capture T70 error detail */
+      t70Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T70: Win32 NTFS junction containment (walkKernelPath) & hardened git execution (resolveGitBin / execGitSafe)', t70Ok, t70Detail);
+
+    // T71: Linear-time regex sanitization & floor-guard location-only secret-in-diff (+ T36 parity)
+    let t71Ok = false;
+    let t71Detail = '';
+    try {
+      const blankPayload = `${'   \n'.repeat(25_000)}[Message] $ralplan\n> $autopilot\nreal user prompt`;
+      const t0 = performance.now();
+      const sanitized = sanitizeRelayedText(blankPayload);
+      const skills = detectSkills(blankPayload);
+      const elapsedMs = performance.now() - t0;
+      const hookSrc = readFixture(hookSelfPath);
+      const regexLinearOk = elapsedMs < 200
+        && !sanitized.includes('[Message]')
+        && sanitized.includes('real user prompt')
+        && Array.isArray(skills) && skills.length === 0
+        && !hookSrc.includes('/^\\s*\\[[^\\][\\r\\n]+?->')
+        && !hookSrc.includes('/^\\s*>[^\\r\\n]*/gm')
+        && !hookSrc.includes('/^\\s*\\[Message\\b/gim');
+
+      const t71Repo = path.join(ws, 't71-fg');
+      initTestGit(t71Repo);
+      fs.mkdirSync(path.join(t71Repo, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(t71Repo, 'src', 'config.ts'), 'export const ok = true;\n', 'utf8');
+      execFileSync('git', ['add', 'src/config.ts'], { cwd: t71Repo });
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-qm', 'base'], { cwd: t71Repo });
+      const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: t71Repo, encoding: 'utf8' }).trim();
+      const fakeSecret = `${'ghp_'}${'1234567890abcdefghij1234567890abcdef'}`;
+      const fakeGlpat = `${'glpat'}-${'1234567890abcdefghij'}`;
+      fs.writeFileSync(
+        path.join(t71Repo, 'src', 'config.ts'),
+        `export const ok = true;\nconst token = "${fakeSecret}";\n// @ts-${'nocheck'} ${fakeGlpat}\n`,
+        'utf8',
+      );
+      const fgRes = runFloorGuard(t71Repo, baseSha);
+      const cliRun = spawnSync(process.execPath, [hookSelfPath, 'floor-guard', t71Repo, baseSha], { encoding: 'utf8' });
+      const secFindings = fgRes.findings.filter((f) => f.category === 'secret-in-diff');
+      const silFindings = fgRes.findings.filter((f) => f.category === 'silenced-checker');
+      const secLines = String(cliRun.stdout || '').split('\n').filter((l) => l.includes('[secret-in-diff]'));
+      const secretLocOnlyOk = cliRun.status === 1
+        && secFindings.length >= 1
+        && secFindings.every((f) => f.snippet === '')
+        && secLines.length >= 1
+        && secLines.every((l) => l.includes('src/config.ts:') && !l.includes(':: ') && !l.includes('ghp_') && !l.includes('1234567890'))
+        && silFindings.length >= 1
+        && silFindings.some((f) => f.snippet.includes('[REDACTED_TOKEN]') && !f.snippet.includes('glpat-'));
+
+      t71Ok = regexLinearOk && secretLocOnlyOk;
+      t71Detail = `regex=${regexLinearOk} (${elapsedMs.toFixed(1)}ms) secretLoc=${secretLocOnlyOk}`;
+    } catch (e) { /* fail open: capture T71 error detail */
+      t71Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T71: Linear-time regex sanitization & floor-guard location-only secret-in-diff (+ T36 parity)', t71Ok, t71Detail);
+
+    // T72: scanSessionTranscripts offload parity, bounded tail reads, Antigravity brain/ discovery & selftest git hook isolation
+    let t72Ok = false;
+    let t72Detail = '';
+    try {
+      const auditMod = await import('./omagy-audit.mjs');
+      const cliMod = await import('./omagy-cli.mjs');
+      const cliSize = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-cli.mjs')).size;
+      const reexportOk = auditMod.scanSessionTranscripts === cliMod.scanSessionTranscripts && cliSize < 87_500;
+
+      const t72BigDir = path.join(ws, 't72-big');
+      fs.mkdirSync(t72BigDir, { recursive: true });
+      const bigFile = path.join(t72BigDir, 'transcript.jsonl');
+      const headLines = [];
+      for (let i = 0; i < 200; i += 1) {
+        headLines.push(JSON.stringify({
+          step_index: i,
+          type: 'TOOL_RESULT',
+          status: 'ERROR',
+          name: 'bash',
+          error: 'OLD_HEAD_ERROR_SHOULD_BE_DROPPED',
+          pad: 'x'.repeat(240),
+        }));
+      }
+      const tailLines = [];
+      for (let i = 0; i < 5; i += 1) {
+        tailLines.push(JSON.stringify({
+          step_index: 200 + i,
+          type: 'TOOL_RESULT',
+          status: i === 0 ? 'ERROR' : 'DONE',
+          name: 'bash',
+          ...(i === 0 ? { error: 'TAIL_RETAINED_ERROR' } : { content: 'ok' }),
+          ...(i === 1 ? { usage: { input_tokens: 10, output_tokens: 5 } } : {}),
+          pad: 'y'.repeat(240),
+        }));
+      }
+      fs.writeFileSync(bigFile, `${headLines.concat(tailLines).join('\n')}\n`, 'utf8');
+      const tailRes = scanSessionTranscripts(bigFile, { maxTailBytes: 2048 });
+      const sigs = (tailRes.topFailureClusters || []).map((c) => c.signature).join('\n');
+      const tailOk = tailRes.ok === true
+        && tailRes.filesScanned === 1
+        && tailRes.totalSteps >= 1 && tailRes.totalSteps < 200
+        && sigs.includes('TAIL_RETAINED_ERROR')
+        && !sigs.includes('OLD_HEAD_ERROR_SHOULD_BE_DROPPED')
+        && (tailRes.tokenUsage?.total_tokens || 0) >= 15;
+
+      const t72Agy = path.join(ws, 't72-agy');
+      const convAbc = path.join(t72Agy, 'antigravity', 'brain', 'conv-abc', '.system_generated', 'logs');
+      const convDef = path.join(t72Agy, 'antigravity', 'brain', 'conv-def', '.system_generated', 'logs');
+      fs.mkdirSync(convAbc, { recursive: true });
+      fs.mkdirSync(convDef, { recursive: true });
+      fs.writeFileSync(path.join(convAbc, 'transcript.jsonl'), `${JSON.stringify({ type: 'USER_INPUT', content: 'hi' })}\n`, 'utf8');
+      fs.writeFileSync(
+        path.join(convAbc, 'transcript_full.jsonl'),
+        Array.from({ length: 5 }, (_, i) => JSON.stringify({ type: 'GENERIC', step_index: i })).join('\n') + '\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(convDef, 'transcript_full.jsonl'),
+        `${JSON.stringify({ type: 'USER_INPUT', content: 'a' })}\n${JSON.stringify({ type: 'GENERIC', content: 'b' })}\n`,
+        'utf8',
+      );
+      const agyRes = scanSessionTranscripts(t72Agy);
+      const brainOk = agyRes.ok === true && agyRes.filesScanned === 2 && agyRes.totalSteps === 3;
+
+      const t35HooksPath = execFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], { cwd: path.join(ws, 't35-git'), encoding: 'utf8' }).trim();
+      const t67HooksPath = execFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], { cwd: path.join(ws, 't67-git'), encoding: 'utf8' }).trim();
+      const hudSelftestSrc = readFixture(path.join(pluginRoot, 'sidecars', 'hud', 'selftest.mjs'));
+      const selfSrc = readFixture(path.join(pluginRoot, 'hooks', 'omagy-selftest.mjs'));
+      const hookIsoOk = t35HooksPath === '/dev/null'
+        && t67HooksPath === '/dev/null'
+        && /config['"],\s*['"]core\.hooksPath['"],\s*['"]\/dev\/null['"]/.test(hudSelftestSrc)
+        && /commit\.gpgsign=false['"],\s*['"]commit['"],\s*['"]-m['"],\s*['"]init['"]/.test(selfSrc)
+        && /commit\.gpgsign=false['"],\s*['"]commit['"],\s*['"]-q['"],\s*['"]-m['"],\s*['"]init['"]/.test(selfSrc);
+
+      t72Ok = reexportOk && tailOk && brainOk && hookIsoOk;
+      t72Detail = `reexport=${reexportOk} (cli=${cliSize}B) tail=${tailOk} brain=${brainOk} hooksIso=${hookIsoOk}`;
+    } catch (e) { /* fail open: capture T72 error detail */
+      t72Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T72: scanSessionTranscripts offload parity, bounded tail reads, Antigravity brain/ discovery & selftest git hook isolation', t72Ok, t72Detail);
+
+    // T73: Guarded hooks/run.sh fast path parity & POSIX hygiene
+    let t73Ok = false;
+    let t73Detail = '';
+    try {
+      const runShPath = path.join(pluginRoot, 'hooks', 'run.sh');
+      const runShSrc = readFixture(runShPath);
+      const nonCommentLines = runShSrc.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+      const hudRunSh = readFixture(path.join(pluginRoot, 'sidecars', 'hud', 'run.sh'));
+      const mcpRunSh = readFixture(path.join(pluginRoot, 'mcp', 'run.sh'));
+      const staticShOk = !/\bdirname\b/.test(nonCommentLines)
+        && !/\bsort\s+-V\b/.test(nonCommentLines)
+        && runShSrc.includes('case "$DIR" in')
+        && hudRunSh.includes('DIR=$(cd "${DIR:-.}" && pwd)')
+        && mcpRunSh.includes('DIR=$(cd "${DIR:-.}" && pwd)');
+
+      let parityOk = true;
+      if (process.platform !== 'win32') {
+        const rAbs = spawnSync('sh', [runShPath, '--help'], { encoding: 'utf8' });
+        const rRel = spawnSync('sh', ['./hooks/run.sh', '--help'], { cwd: pluginRoot, encoding: 'utf8' });
+        const rDotDot = spawnSync('sh', [path.join(pluginRoot, 'hooks', '..', 'hooks', 'run.sh'), '--help'], { encoding: 'utf8' });
+        parityOk = rAbs.status === 0 && rRel.status === 0 && rDotDot.status === 0
+          && String(rAbs.stdout || '').includes('Usage:')
+          && rAbs.stdout === rRel.stdout
+          && rAbs.stdout === rDotDot.stdout;
+      }
+
+      t73Ok = staticShOk && parityOk;
+      t73Detail = `static=${staticShOk} parity=${parityOk}`;
+    } catch (e) { /* fail open: capture T73 error detail */
+      t73Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T73: Guarded hooks/run.sh fast path parity & POSIX hygiene', t73Ok, t73Detail);
+
+    // T74: Cluster A new 1-level references/*.md structure, links & strict skill budgets
+    let t74Ok = false;
+    let t74Detail = '';
+    try {
+      const refSpecs = [
+        { skill: 'ralplan', file: 'consensus-review-protocol.md' },
+        { skill: 'code-review', file: 'github-pr-review.md' },
+      ];
+      let refsOk = true;
+      for (const { skill, file } of refSpecs) {
+        const refPath = path.join(pluginRoot, 'skills', skill, 'references', file);
+        if (!fs.existsSync(refPath)) { refsOk = false; break; }
+        const refRaw = readFixture(refPath);
+        const refBytes = Buffer.byteLength(refRaw, 'utf8');
+        const refLines = refRaw.replace(/\r\n/g, '\n').split('\n');
+        let inFence = false;
+        let h2Count = 0;
+        let hasToc = false;
+        for (const ln of refLines) {
+          if (/^ {0,3}(?:```|~~~)/.test(ln)) { inFence = !inFence; continue; }
+          if (inFence) continue;
+          if (/^ {0,3}##\s+\S/.test(ln)) h2Count += 1;
+          if (/^ {0,3}##\s+(?:Contents|Table of Contents)\b/i.test(ln)) hasToc = true;
+        }
+        if (refBytes >= 40_000 || h2Count < 2 || (refLines.length > 100 && !hasToc)) {
+          refsOk = false;
+          break;
+        }
+      }
+
+      const ralplanMd = readFixture(path.join(pluginRoot, 'skills', 'ralplan', 'SKILL.md'));
+      const codeRevMd = readFixture(path.join(pluginRoot, 'skills', 'code-review', 'SKILL.md'));
+      const deepIntMd = readFixture(path.join(pluginRoot, 'skills', 'deep-interview', 'SKILL.md'));
+      const ralBytes = Buffer.byteLength(ralplanMd, 'utf8');
+      const crBytes = Buffer.byteLength(codeRevMd, 'utf8');
+      const diBytes = Buffer.byteLength(deepIntMd, 'utf8');
+      const linksAndBudgetsOk = ralplanMd.includes('consensus-review-protocol.md')
+        && codeRevMd.includes('github-pr-review.md')
+        && ralBytes <= 19_000
+        && crBytes <= 19_000
+        && diBytes <= 19_000
+        && SKILLS.length === 23;
+
+      const updatedSkills = [
+        'ralplan', 'code-review', 'pr', 'release', 'ultragoal', 'team', 'cancel', 'deep-interview',
+        'ai-slop-cleaner', 'analyze', 'visual-ralph', 'ultraqa', 'performance-goal', 'doctor',
+      ];
+      const strictFailures = [];
+      for (const skName of updatedSkills) {
+        const res = await validateSkillDirectory(path.join(pluginRoot, 'skills', skName), { strict: true });
+        if (!res.ok || (res.errors && res.errors.length > 0)) {
+          strictFailures.push(`${skName}:${(res.errors || []).join(',')}`);
+        }
+      }
+      const strictOk = strictFailures.length === 0;
+
+      t74Ok = refsOk && linksAndBudgetsOk && strictOk;
+      t74Detail = `refs=${refsOk} budgets=${linksAndBudgetsOk}(ral=${ralBytes}B,cr=${crBytes}B,di=${diBytes}B,n=${SKILLS.length}) strict=${strictOk}${strictFailures.length ? ` fail=${strictFailures.join(';')}` : ''}`;
+    } catch (e) { /* fail open: capture T74 error detail */
+      t74Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T74: Cluster A new 1-level references/*.md structure, links & strict skill budgets', t74Ok, t74Detail);
 
     const leaked = fs.existsSync(path.join(defaultTmpRuntime, `${conv}.routing.json`));
     check('selftest isolates runtime files from system tmpdir', !leaked);

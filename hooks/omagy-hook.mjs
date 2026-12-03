@@ -27,10 +27,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
   buildCompactClaudeContract, checkHostBundleDrift, cleanGitEnv, defaultPluginDataDir, defaultRuntimeDir,
-  desktopHudRegistryFile, detectHost, ensureDesktopHudDaemon, ensureSecureRuntimeDir,
+  desktopHudRegistryFile, detectHost, ensureDesktopHudDaemon, ensureSecureRuntimeDir, execGitSafe,
   expandTranscriptRecordForFreshness, extractHostTranscriptRecords, extractTranscriptReadPaths,
   formatSystemMessageStep, hasClaudeRulesFile, isCancelIntentText, isDesktopAppSession, isResumeIntentText,
   normalizeLifecycleEvent, normalizeLifecyclePayload, parseGuardScope, PAUSE_FILENAME, pauseWorkspaceExecution,
@@ -896,7 +896,7 @@ function isMapSourceFile(relFile) {
   return MAP_SRC_RE.test(norm) && !MAP_SKIP_DIR_RE.test(norm) && !MAP_SKIP_FILE_RE.test(norm);
 }
 
-const gitExec = (args, opts) => execFileSync('git', args, { env: cleanGitEnv(process.env), ...opts });
+const gitExec = (args, opts) => execGitSafe(args, opts);
 
 function listRepoSourceFiles(root) {
   try {
@@ -2441,8 +2441,8 @@ function stripQuotedAndNegatedRegions(text) {
     .replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, ' ')
     .replace(/`[^`\n]+`/g, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/^\s*\[[^\][\r\n]+?->[^\][\r\n]+?\]\s*/gm, ' ')
-    .replace(/^\s*>[^\r\n]*/gm, ' ')
+    .replace(/^[ \t]*\[[^\][\r\n]+?->[^\][\r\n]+?\]\s*/gm, ' ')
+    .replace(/^[ \t]*>[^\r\n]*/gm, ' ')
     .replace(/\bhttps?:\/\/\S+/gi, ' ')
     .replace(/"[^"\n]{1,200}"/g, ' ')
     .replace(/(?<![\w'])'[^'\n]{1,200}'(?![\w'])/g, ' ');
@@ -2496,7 +2496,7 @@ export function sanitizeRelayedText(text) {
     .replace(/<(?:system-reminder|task-notification|teammate-message|command-name)\b[^>]*>[\s\S]*?<\/(?:system-reminder|task-notification|teammate-message|command-name)>/gi, '\n');
   const reqs = [...stripped.matchAll(/<USER_REQUEST\b[^>]*>([\s\S]*?)<\/USER_REQUEST>/gi)].map((m) => m[1]);
   const body = reqs.length ? reqs.join('\n') : stripped;
-  return body.replace(/^\s*\[Message\b[^\r\n]*$/gim, '').replace(/<\/?USER_REQUEST\b[^>]*>/gi, '\n').trim();
+  return body.replace(/^[ \t]*\[Message\b[^\r\n]*$/gim, '').replace(/<\/?USER_REQUEST\b[^>]*>/gi, '\n').trim();
 }
 export function detectSkills(text, opts = {}) {
   const disabled = opts?.disabledSkills instanceof Set

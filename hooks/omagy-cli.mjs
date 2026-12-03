@@ -7,16 +7,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   CODE_EXTENSIONS, TEST_FILE_NAME_RE, appendJsonlRecord, isRealVerificationCommand, loadModeStates,
-  loadUltragoalNotepad, normalizeFailureSignature, parseUnifiedDiff, readJson, readJsonlRecords,
+  loadUltragoalNotepad, parseUnifiedDiff, readJson,
   redactSecrets, scanRepoCodeHygiene, stateRoot, stripCodeStrings, stripUtf8Bom,
   transformOutsideCodeSpans, validateCompletionEvidence,
 } from './omagy-hook.mjs';
-import { cleanGitEnv, writeFileAtomicWithMode } from './omagy-host.mjs';
-import { githubSlugger, lintWikiPages, scanInitDeepCandidates, walkWikiMd } from './omagy-audit.mjs';
-export { githubSlugger, lintWikiPages, scanInitDeepCandidates };
+import { execGitSafe, writeFileAtomicWithMode } from './omagy-host.mjs';
+import { githubSlugger, lintWikiPages, scanInitDeepCandidates, scanSessionTranscripts, walkWikiMd } from './omagy-audit.mjs';
+export { githubSlugger, lintWikiPages, scanInitDeepCandidates, scanSessionTranscripts };
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UNTRACKED_MAX_FILES = 200;
@@ -50,7 +50,7 @@ const isFile = (p) => { try { return Boolean(p) && fs.statSync(p).isFile(); } ca
 const listEntries = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => !e.isSymbolicLink()); } catch { /* fail open: unreadable dir */ return []; } };
 const readUtf8 = (p) => stripUtf8Bom(fs.readFileSync(p, 'utf8'));
 const writeJsonStrict = (p, o) => writeFileAtomicWithMode(p, `${JSON.stringify(o, null, 2)}\n`);
-const gitOut = (cwd, args, extra = {}) => execFileSync('git', args, { cwd, env: cleanGitEnv(process.env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 16 * 1024 * 1024, ...extra });
+const gitOut = (cwd, args, extra = {}) => execGitSafe(args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 16 * 1024 * 1024, ...extra });
 const gitHead = (d) => { try { const s = gitOut(d, ['rev-parse', '--verify', 'HEAD^{commit}']).trim(); return /^[0-9a-fA-F]{7,64}$/.test(s) ? s : ''; } catch { /* fail open: non-git or unborn HEAD */ return ''; } };
 const scrubHome = (s) => redactSecrets(String(s || '')).replace(/\/(?:Users|home)\/[A-Za-z0-9._-]+/g, '<HOME>').replace(/[A-Za-z]:\\Users\\[A-Za-z0-9._-]+/gi, '<HOME>');
 function canonicalizeLocal(p) { const abs = path.resolve(String(p || '')); try { return fs.realpathSync(abs); } catch { /* fail open: path may not exist yet */ return abs; } }
@@ -92,7 +92,7 @@ export function runFloorGuard(cwd = process.cwd(), baseRef = '', options = {}) {
 
   const catMap = { 'silenced-checker': 'silencedCheckers', 'unfinished-work': 'unfinishedWork', 'empty-catch': 'emptyCatches', 'protected-block-modified': 'protectedBlocksModified', 'test-made-easier': 'testsMadeEasier', 'test-deleted': 'deletedTests', 'assertion-removed': 'removedAssertions', 'threshold-loosened': 'loosenedThresholds', 'rule-removed': 'rulesRemoved', 'secret-in-diff': 'secretsInDiff' };
   const record = (category, file, line, message, snippet, untracked = false) => {
-    findings.push({ category, file, line: Number(line) || 1, message, snippet: redactSecrets(String(snippet || '').trim()).slice(0, 160) });
+    findings.push({ category, file, line: Number(line) || 1, message, snippet: category === 'secret-in-diff' ? '' : redactSecrets(String(snippet || '').trim()).slice(0, 160) });
     if (catMap[category]) summary[catMap[category]] += 1;
     if (untracked) summary.untrackedBlockers += 1;
   };
@@ -146,7 +146,7 @@ export function runFloorGuard(cwd = process.cwd(), baseRef = '', options = {}) {
         const removedSet = new Set(hunk.lines.filter((l) => l.type === 'del').map((l) => l.content));
         for (const l of hunk.lines) {
           if (l.type === 'add' && !removedSet.has(l.content) && !/\[REDACTED/i.test(l.content) && redactSecrets(l.content) !== l.content) {
-            record('secret-in-diff', relFile, l.newLine || 1, `Added unredacted secret or credential in '${relFile}'.`, l.content);
+            record('secret-in-diff', relFile, l.newLine || 1, `Added unredacted secret or credential in '${relFile}'.`, '');
           }
         }
       }
@@ -844,11 +844,11 @@ export function manageShadowCheckpoint(action, cwd = process.cwd(), target = '')
       const realIdx = path.resolve(repoDir, gitOut(repoDir, ['rev-parse', '--git-path', 'index']).trim());
       const idx1 = path.join(tmpDir, 'i1'); const idx2 = path.join(tmpDir, 'i2');
       if (fs.existsSync(realIdx)) fs.copyFileSync(realIdx, idx1);
-      else gitOut(repoDir, ['read-tree', 'HEAD'], { env: cleanGitEnv(process.env, { GIT_INDEX_FILE: idx1 }) });
-      const indexTreeSha = gitOut(repoDir, ['write-tree'], { env: cleanGitEnv(process.env, { GIT_INDEX_FILE: idx1 }) }).trim();
-      gitOut(repoDir, ['read-tree', indexTreeSha], { env: cleanGitEnv(process.env, { GIT_INDEX_FILE: idx2 }) });
-      gitOut(repoDir, ['add', '-A', '--', '.', ':(exclude).omagy'], { env: cleanGitEnv(process.env, { GIT_INDEX_FILE: idx2 }), timeout: 10000 });
-      const workTreeSha = gitOut(repoDir, ['write-tree'], { env: cleanGitEnv(process.env, { GIT_INDEX_FILE: idx2 }) }).trim();
+      else gitOut(repoDir, ['read-tree', 'HEAD'], { extraEnv: { GIT_INDEX_FILE: idx1 } });
+      const indexTreeSha = gitOut(repoDir, ['write-tree'], { extraEnv: { GIT_INDEX_FILE: idx1 } }).trim();
+      gitOut(repoDir, ['read-tree', indexTreeSha], { extraEnv: { GIT_INDEX_FILE: idx2 } });
+      gitOut(repoDir, ['add', '-A', '--', '.', ':(exclude).omagy'], { extraEnv: { GIT_INDEX_FILE: idx2 }, timeout: 10000 });
+      const workTreeSha = gitOut(repoDir, ['write-tree'], { extraEnv: { GIT_INDEX_FILE: idx2 } }).trim();
       const untrackedFiles = gitOut(repoDir, ['-c', 'core.quotepath=false', 'ls-files', '-z', '--others', '--exclude-standard']).split('\0').filter((p) => p && p !== '.omagy' && !p.startsWith('.omagy/'));
       const commitSha = gitOut(repoDir, ['-c', 'user.name=oh-my-agy', '-c', 'user.email=ckpt@oh-my-agy.local', 'commit-tree', workTreeSha, '-p', headSha], { input: JSON.stringify({ id, label, createdAt, headSha, indexTreeSha, workTreeSha, untrackedFiles }), stdio: ['pipe', 'pipe', 'pipe'] }).trim();
       gitOut(repoDir, ['update-ref', `refs/omagy/checkpoints/${id}`, commitSha]);
@@ -1104,124 +1104,6 @@ export function queryWikiPages(wikiDir, query) {
   return { ok: true, exitCode: 0, query: rawQ, wikiDir: absWiki, results };
 }
 
-export function scanSessionTranscripts(targetPath = process.cwd()) {
-  const emptyUsage = () => ({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 0 });
-  const empty = (exitCode, error = '') => ({ ok: exitCode === 0, exitCode, filesScanned: 0, totalSteps: 0, compactions: 0, orphanToolCalls: 0, failedToolCalls: 0, topFailureClusters: [], tokenUsage: emptyUsage(), ...(error ? { error } : {}) });
-  if (!strArg(targetPath) || !fs.existsSync(path.resolve(targetPath))) return empty(2, 'missing_session_target');
-  const absTarget = path.resolve(targetPath);
-
-  const files = [];
-  if (isFile(absTarget)) files.push(absTarget);
-  else if (isDir(absTarget)) {
-    const skip = new Set(['.git', 'node_modules', 'dist', 'build']); const excl = new Set(['ledger.jsonl', 'hook-errors.jsonl']);
-    const walk = (d, depth) => {
-      if (depth > 5 || files.length >= 100) return;
-      const entries = listEntries(d); const names = new Set(entries.map((e) => e.name));
-      for (const e of entries) {
-        if (files.length >= 100) break;
-        const full = path.join(d, e.name);
-        if (e.isDirectory()) { if (!skip.has(e.name)) walk(full, depth + 1); }
-        else if (e.isFile() && e.name.endsWith('.jsonl') && !excl.has(e.name) && !(e.name === 'transcript_full.jsonl' && names.has('transcript.jsonl'))) files.push(full);
-      }
-    };
-    walk(absTarget, 0);
-  }
-
-  let totalSteps = 0; let compactions = 0; let orphanToolCalls = 0; let failedToolCalls = 0;
-  const tokenUsage = emptyUsage();
-  const posNum = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
-  const addTok = (u) => {
-    const inp = posNum(u.input_tokens ?? u.inputTokens); const out = posNum(u.output_tokens ?? u.outputTokens);
-    const cr = posNum(u.cache_read_input_tokens ?? u.cacheReadInputTokens ?? u.cached_input_tokens);
-    const cw = posNum(u.cache_creation_input_tokens ?? u.cacheCreationInputTokens ?? u.cache_write_input_tokens);
-    tokenUsage.input_tokens += inp; tokenUsage.output_tokens += out; tokenUsage.cache_read_input_tokens += cr;
-    tokenUsage.cache_creation_input_tokens += cw;
-    tokenUsage.total_tokens += (posNum(u.total_tokens ?? u.totalTokens) || (inp + out + cr + cw));
-  };
-  const clusters = new Map();
-  const bump = (tool, rawErr) => {
-    const ct = String(tool || 'unknown').replace(/[^A-Za-z0-9_:-]/g, '') || 'unknown';
-    const lines = scrubHome(normalizeFailureSignature(String(rawErr || ''))).replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<UUID>').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const sig = (lines.find((l) => /(?:Error|Exception|FAIL|exited with code|ENOENT|EACCES|ETIMEDOUT|SyntaxError|TypeError|AssertionError)/i.test(l)) || lines[0] || `${ct}:error`).replace(/\s+/g, ' ').slice(0, 120);
-    const prev = clusters.get(`${ct}::${sig}`) || { tool: ct, signature: sig, count: 0 };
-    prev.count += 1; clusters.set(`${ct}::${sig}`, prev);
-  };
-  const errText = (st, obj, txt, fb) => {
-    const badCode = typeof obj.exitCode === 'number' && obj.exitCode !== 0;
-    const badOut = typeof txt === 'string' && /Command exited with code [1-9]\d*/.test(txt);
-    return (st === 'ERROR' || st === 'FAILED' || obj.error || obj.is_error === true || obj.isError === true || badCode || badOut)
-      ? (obj.error || txt || (badCode ? `exit code ${obj.exitCode}` : fb))
-      : '';
-  };
-
-  for (const file of files) {
-    let records = [];
-    try { records = readJsonlRecords(file).records || []; } catch { /* fail open: skip unreadable jsonl */ continue; }
-    totalSteps += records.length;
-    const pending = new Map(); const idToTool = new Map(); const unidQueue = []; const failedIds = new Set();
-    const hasLastTok = records.some((r) => r && typeof r === 'object' && r.payload?.info?.last_token_usage);
-    let lastCumTok = null;
-    for (const rec of records) {
-      if (!rec || typeof rec !== 'object') continue;
-      const type = String(rec.type || '').toUpperCase(); const status = String(rec.status || '').toUpperCase();
-      const isUser = type === 'USER_INPUT' || rec.role === 'user' || rec.source === 'USER_EXPLICIT';
-      if (isUser && unidQueue.length) { orphanToolCalls += unidQueue.length; unidQueue.length = 0; }
-      if (type.includes('COMPACT') || (!Array.isArray(rec.tool_calls) && rec.role !== 'assistant' && rec.source !== 'MODEL' && typeof rec.content === 'string' && (rec.content.includes('<CONTEXT_SUMMARY') || /(?:^|\s)\/compact\b/i.test(rec.content)))) compactions += 1;
-      const tu = rec.usage || rec.message?.usage || rec.token_usage || rec.payload?.info?.last_token_usage || null;
-      if (tu && typeof tu === 'object') addTok(tu);
-      else if (!hasLastTok && rec.payload?.info?.total_token_usage && typeof rec.payload.info.total_token_usage === 'object') lastCumTok = rec.payload.info.total_token_usage;
-
-      const respId = String(rec.tool_call_id || rec.call_id || '').trim();
-      if (respId) pending.delete(respId);
-      const blocks = Array.isArray(rec.message?.content) ? rec.message.content : (Array.isArray(rec.content) ? rec.content : []);
-      for (const blk of blocks) {
-        if (blk?.type === 'tool_use' && blk.id) {
-          const bId = String(blk.id).trim();
-          const bName = String(blk.name || 'unknown').replace(/[^A-Za-z0-9_:-]/g, '') || 'unknown';
-          if (bId && !idToTool.has(bId)) { idToTool.set(bId, bName); pending.set(bId, bName); }
-        }
-      }
-      const resItems = [...(Array.isArray(rec.tool_results) ? rec.tool_results : []), ...blocks.filter((b) => b && b.type === 'tool_result')];
-      let counted = false;
-      for (const tc of Array.isArray(rec.tool_calls) ? rec.tool_calls : []) {
-        if (!tc || typeof tc !== 'object') continue;
-        const tName = String(tc.name || tc.toolName || tc.function?.name || 'unknown').replace(/[^A-Za-z0-9_:-]/g, '') || 'unknown';
-        const tSt = String(tc.status || '').toUpperCase(); const tId = String(tc.id || tc.tool_use_id || tc.call_id || '').trim();
-        if (tId) idToTool.set(tId, tName);
-        const done = tc.output !== undefined || tc.result !== undefined || tc.exitCode !== undefined || tc.isError === true || tc.is_error === true || ['DONE', 'COMPLETED', 'ERROR', 'FAILED'].includes(tSt);
-        if (['PENDING', 'RUNNING', 'IN_PROGRESS', 'CANCELLED', 'ORPHANED'].includes(tSt)) orphanToolCalls += 1;
-        else if (tId && !done) pending.set(tId, tName);
-        else if (!tId && !done) { if (['PENDING', 'RUNNING', 'IN_PROGRESS', 'CANCELLED', 'INTERRUPTED'].includes(status)) orphanToolCalls += 1; else unidQueue.push(tName); }
-        const e = errText(tSt, tc, tc.output, 'tool_error');
-        if (e) { failedToolCalls += 1; counted = true; if (tId) failedIds.add(tId); bump(tName, e); }
-      }
-      for (const tr of resItems) {
-        if (!tr || typeof tr !== 'object') continue;
-        const tid = String(tr.tool_use_id || tr.tool_call_id || tr.call_id || tr.id || '').trim();
-        if (tid) pending.delete(tid);
-        const trTxt = typeof tr.content === 'string' ? tr.content : '';
-        const e = errText(String(tr.status || '').toUpperCase(), tr, trTxt, 'tool_result_error');
-        if (e && (!tid || !failedIds.has(tid))) {
-          failedToolCalls += 1; counted = true;
-          if (tid) failedIds.add(tid);
-          bump((tid && idToTool.get(tid)) || tr.name || 'tool', e);
-        }
-      }
-      if (type === 'TOOL_RESULT' || type === 'TOOL_RESPONSE' || type === 'GENERIC' || rec.role === 'tool') {
-        const matchedUnid = !respId && unidQueue.length ? unidQueue.shift() : '';
-        const e = errText(status, rec, rec.content, 'tool_result_error');
-        if (e && (!respId || !failedIds.has(respId))) { failedToolCalls += 1; counted = true; if (respId) failedIds.add(respId); bump((respId && idToTool.get(respId)) || matchedUnid || rec.name || 'tool', e); }
-      } else if (!isUser && !counted && (status === 'ERROR' || status === 'FAILED' || rec.error || rec.is_error === true || rec.isError === true)) {
-        failedToolCalls += 1; bump(rec.toolName || 'step', rec.error || `step_${status ? status.toLowerCase() : 'error'}`);
-      }
-    }
-    if (lastCumTok) addTok(lastCumTok);
-    orphanToolCalls += pending.size + unidQueue.length;
-  }
-  const topFailureClusters = [...clusters.values()].sort((a, b) => b.count - a.count || a.signature.localeCompare(b.signature)).slice(0, 10);
-  return { ok: true, exitCode: 0, filesScanned: files.length, totalSteps, compactions, orphanToolCalls, failedToolCalls, topFailureClusters, tokenUsage };
-}
-
 function coldCliUsageText(event) {
   const args = {
     'floor-guard': '[rootDir] [baseRef] [-C <dir>] [--json]',
@@ -1262,7 +1144,7 @@ export function handleColdCliCommand(event, rawArgs = [], defaultRoot = '') {
 
   if (event === 'floor-guard') {
     const r = runFloorGuard(rel(pos[0]), pos[1] || '');
-    return emit(jm, r, r.exitCode === 2 ? `FLOOR-GUARD: ERROR (exit 2) — ${r.error || 'error'}` : [`FLOOR-GUARD: ${r.ok ? 'PASS' : 'FAIL'} (base=${r.baseSha.slice(0, 7)}, findings=${r.summary.total})`, ...r.findings.map((f) => `${f.file}:${f.line} [${f.category}] ${f.message} :: ${f.snippet}`)].join('\n'));
+    return emit(jm, r, r.exitCode === 2 ? `FLOOR-GUARD: ERROR (exit 2) — ${r.error || 'error'}` : [`FLOOR-GUARD: ${r.ok ? 'PASS' : 'FAIL'} (base=${r.baseSha.slice(0, 7)}, findings=${r.summary.total})`, ...r.findings.map((f) => `${f.file}:${f.line} [${f.category}] ${f.message}${f.snippet ? ` :: ${f.snippet}` : ''}`)].join('\n'));
   }
   if (event === 'skill-eval') {
     const ab = dashC ? path.resolve(dashC) : process.cwd();

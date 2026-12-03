@@ -13,7 +13,9 @@ case "$_s0" in
   */*) DIR="${_s0%/*}" ;;
   *) DIR="." ;;
 esac
-DIR=$(cd "${DIR:-.}" && pwd)
+case "$DIR" in
+  ""|.|..|../*|*/..|*/../*|./*|*/.|*/./*|[!/]*) DIR=$(cd "${DIR:-.}" && pwd) ;;
+esac
 node_ge_18() {
   [ -n "${1:-}" ] && [ -x "$1" ] || return 1
   case "$("$1" -v 2>/dev/null)" in

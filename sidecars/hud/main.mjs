@@ -66,11 +66,11 @@ import {
   verifyAntigravityTargetConversation,
 } from './dispatch.mjs';
 import {
-  cleanGitEnv,
   computeDesktopHudPort,
   defaultPluginDataDir,
   defaultRuntimeDir,
   desktopHudRegistryFile,
+  execGitSafe,
   pauseWorkspaceExecution,
   readPauseState,
   resolvePluginRoot,
@@ -728,12 +728,10 @@ function scrubWorktreePath(wtPath) {
 export function collectGitWorktrees(primaryRoot) {
   const realpath = fs.realpathSync.native || fs.realpathSync;
   try {
-    const out = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    const out = execGitSafe(['worktree', 'list', '--porcelain'], {
       cwd: primaryRoot,
-      env: cleanGitEnv(process.env),
       encoding: 'utf8',
       timeout: 3000,
-      windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let canonRoot = '';

@@ -186,6 +186,7 @@ export async function runSelftest() {
     fs.writeFileSync(path.join(ws, 'src', 'index.js'), origSrcIndex);
 
     execFileSync('git', ['init', '-q'], { cwd: ws, stdio: 'ignore' });
+    execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: ws, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.email', 'hud-selftest@example.com'], { cwd: ws, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.name', 'HUD Selftest'], { cwd: ws, stdio: 'ignore' });
     execFileSync('git', ['add', 'src/index.js'], { cwd: ws, stdio: 'ignore' });

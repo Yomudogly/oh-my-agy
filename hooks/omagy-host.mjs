@@ -1022,6 +1022,78 @@ export function cleanGitEnv(baseEnv = process.env, extra = null) {
   return out;
 }
 
+/** Resolve an absolute git binary from PATH, skipping empty/./cwd entries on win32 (zero module-level caching). */
+export function resolveGitBin(opts = {}) {
+  const { platform = process.platform, env = process.env, cwd = process.cwd(), existsSync = fs.existsSync } = opts || {};
+  const isWin = platform === 'win32';
+  const pm = isWin ? path.win32 : path.posix;
+  const binName = isWin ? 'git.exe' : 'git';
+  const envGet = (key) => {
+    if (!env || typeof env !== 'object') return '';
+    if (env[key] !== undefined) return String(env[key]);
+    if (isWin) {
+      const lk = key.toLowerCase();
+      for (const [k, v] of Object.entries(env)) {
+        if (k.toLowerCase() === lk && v !== undefined) return String(v);
+      }
+    }
+    return '';
+  };
+  const normDir = (d) => {
+    const s = String(d || '').trim().replace(/^"(.*)"$/, '$1');
+    if (!s) return '';
+    const r = pm.resolve(s).replace(/[\\/]+$/, '');
+    return isWin ? r.toLowerCase() : r;
+  };
+  const normCwd = normDir(cwd);
+  const checkBin = (p) => {
+    try {
+      if (!existsSync(p)) return false;
+      if (existsSync !== fs.existsSync) return true;
+      if (!fs.statSync(p).isFile()) return false;
+      if (!isWin) fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch { /* fail open: unreadable or non-executable candidate path */ return false; }
+  };
+  const rawPath = envGet('PATH');
+  for (const entry of rawPath.split(isWin ? ';' : ':')) {
+    const seg = entry.trim().replace(/^"(.*)"$/, '$1');
+    if (!seg || seg === '.' || seg === './' || seg === '.\\' || !pm.isAbsolute(seg)) continue;
+    if (isWin && normCwd && normDir(seg) === normCwd) continue;
+    const cand = pm.join(seg, binName);
+    if (checkBin(cand)) return cand;
+  }
+  if (isWin) {
+    const pf = envGet('ProgramFiles') || 'C:\\Program Files';
+    const pf86 = envGet('ProgramFiles(x86)') || 'C:\\Program Files (x86)';
+    const localApp = envGet('LOCALAPPDATA');
+    const fallbacks = [
+      pm.join(pf, 'Git', 'cmd', 'git.exe'),
+      pm.join(pf, 'Git', 'bin', 'git.exe'),
+      pm.join(pf86, 'Git', 'cmd', 'git.exe'),
+      pm.join(pf86, 'Git', 'bin', 'git.exe'),
+      ...(localApp ? [pm.join(localApp, 'Programs', 'Git', 'cmd', 'git.exe')] : []),
+    ];
+    for (const cand of fallbacks) {
+      if (normCwd && normDir(pm.dirname(cand)) === normCwd) continue;
+      if (checkBin(cand)) return cand;
+    }
+  }
+  return 'git';
+}
+
+/** Execute git with isolated hook/fsmonitor config, non-CWD binary resolution, and sanitized env (preserving extraEnv). */
+export function execGitSafe(args, opts = {}) {
+  const { env, extraEnv, ...rest } = opts || {};
+  const baseEnv = env || process.env;
+  const gitBin = resolveGitBin({ env: baseEnv, cwd: rest.cwd || process.cwd() });
+  return execFileSync(
+    gitBin,
+    ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
+    { windowsHide: true, ...rest, env: cleanGitEnv(baseEnv, extraEnv) },
+  );
+}
+
 const _winSleepArr = typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object'
   ? new Int32Array(new SharedArrayBuffer(4))
   : null;
@@ -1116,11 +1188,11 @@ export function parseKernelPathPrefix(str) {
 }
 
 /** Walk raw path component-by-component following symlinks in kernel order (40-hop cap) without lexical .. collapse. */
-export function walkKernelPath(rawPath, baseDir = process.cwd(), { maxHops = 40, watchRoots = [] } = {}) {
+export function walkKernelPath(rawPath, baseDir = process.cwd(), { maxHops = 40, watchRoots = [], platform = process.platform, realpathFn = null } = {}) {
   const input = String(rawPath || '').trim();
   if (!input || input.includes('\0')) return { ok: false, error: 'invalid_path', path: '', leafPath: '', leafIsSymlink: false, sawWatchedSymlink: false };
-  const isWin = process.platform === 'win32';
-  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const isWin = platform === 'win32';
+  const realpathNative = typeof realpathFn === 'function' ? realpathFn : (fs.realpathSync.native || fs.realpathSync);
   const normDrive = (s) => (isWin ? String(s || '').replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`) : String(s || ''));
   const cmpKey = (p) => (isWin ? normDrive(p).toLowerCase() : p);
   const canonWatches = watchRoots.map((w) => cmpKey(canonWsPath(w)));
@@ -1191,6 +1263,38 @@ export function walkKernelPath(rawPath, baseDir = process.cwd(), { maxHops = 40,
       if (isWin) {
         try {
           const realCand = normDrive(realpathNative(candidate));
+          if (st.isDirectory()) {
+            const parentDir = joinParts(rootPrefix, resolvedParts);
+            let parentReal = normDrive(parentDir);
+            try { parentReal = normDrive(realpathNative(parentDir)); } catch { /* fail open: fallback to walked parent */ }
+            const expectedCand = normDrive(path.join(parentReal, seg));
+            if (cmpKey(realCand) !== cmpKey(expectedCand)) {
+              const realParent = normDrive(path.dirname(realCand));
+              const realBase = path.basename(realCand);
+              const m83 = /^([^~]{1,6})~\d+(?:\.[^.]{1,3})?$/.exec(seg);
+              const normRealBase = realBase.replace(/[.\s]+/g, '').toLowerCase();
+              const isSameParent83 = Boolean(
+                m83
+                && cmpKey(realParent) === cmpKey(parentReal)
+                && normRealBase.startsWith(m83[1].toLowerCase()),
+              );
+              if (!isSameParent83) {
+                if (isFinalSeg) {
+                  leafPath = normDrive(candidate);
+                  leafIsSymlink = true;
+                }
+                if (isWatched(candidate)) sawWatchedSymlink = true;
+                hops += 1;
+                if (hops > maxHops) return { ok: false, error: 'ELOOP', path: '', leafPath, leafIsSymlink, sawWatchedSymlink };
+                const rp = parseKernelPathPrefix(realCand);
+                if (rp.abs) {
+                  rootPrefix = rp.root;
+                  resolvedParts = [...rp.parts];
+                  continue;
+                }
+              }
+            }
+          }
           const rp = parseKernelPathPrefix(realCand);
           if (rp.abs) {
             rootPrefix = rp.root;
