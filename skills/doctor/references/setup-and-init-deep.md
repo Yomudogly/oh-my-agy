@@ -34,6 +34,7 @@ Resolve `SRC` (this plugin's directory, two levels up from `skills/doctor/SKILL.
   sh "<PLUGIN_DIR>/hooks/run.sh" init-deep-scan "<workspace>" --json
   ```
   `init-deep-scan` ranks candidate subdirectories (`{ dir, codeFiles, loc, churnPct, reasons, hasAgentsMd }`) triggered by code density (`>= 8` code files and `>= 500` LOC) or git commit churn (`>= 15%` across `>= 30` commits). Propose bounded child `AGENTS.md` files only for confirmed boundaries, confirm target paths with the user before writing, keep each child file strictly **non-duplicative** (package-local build/test commands, module invariants, and local gotchas only — never copy-pasting root `AGENTS.md`), and never overwrite human-authored sections.
+- **Committed-mode branch base & delivery summary**: when preparing guidance updates (`AGENTS.md`, `.gitignore`, or `--init-deep` child files) as a committed branch/PR rather than local working-tree edits, always cut the branch from the up-to-date default/integration branch (`main` / `master` / repo default) — never on top of an unrelated feature branch — and emit a concise `Delivery:` summary line stating the base branch, branch name, and touched guidance paths.
 - **Optional extras**:
   - Stop/idle notifications: see [notifications.md](./notifications.md) (`$doctor --notifications`).
   - Planning write guard: in `hooks.json`, set `"enabled": true` on `oh-my-agy-planning-guard` to require confirmation before source writes while `deep-interview`, `ralplan`, or `plan` state is active.

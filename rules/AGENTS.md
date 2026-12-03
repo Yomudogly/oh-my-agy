@@ -91,7 +91,7 @@ Invoke plugin role agents under `agents/` with `invoke_subagent` using the role 
 
 ## Verification
 
-Define the claim and success criteria, run the smallest proving validation, inspect the output, and report with fresh evidence (targeted tests first, then typecheck/lint/build/smoke). Run dependent steps sequentially. If a check cannot run, state the exact gap and use the next-best proof.
+Define the claim and success criteria, scope verification to stage and risk (targeted checks during edits; full test/typecheck/lint/build/smoke for cross-boundary or final gates), inspect fresh output, and run dependent steps sequentially. If a check cannot run, state the exact gap and use the next-best proof.
 
 ## Execution protocols
 

@@ -141,3 +141,20 @@ sh <plugin>/hooks/run.sh plan-hash verify .omagy/plans/prd-<slug>.md .omagy/plan
 ### V[N] Scoping, Deferred Backlog & Delta Specs
 - Tag major specs `# Spec: [Name] — V[N]` with an explicit `## Out of Scope (Deferred)` backlog so mid-build scope creep parks cleanly without contaminating V1 acceptance criteria.
 - For follow-up changes to a shipped spec, author a lightweight `SPEC-<change>.md` delta (`Status: proposed | implemented`, `Current Behavior`, `New Behavior`, `Boundaries` delta) and bind it cryptographically via `plan-hash compute --source-spec`.
+
+## 6. Optional External Issue-Tracker Deferral (`tracker_refs`)
+
+When an external tracker (GitHub Issues, Linear, Jira) is configured in project `AGENTS.md` or explicitly requested by the user, goals and deferred items may attach lightweight `tracker_refs` metadata to link external IDs without duplicating or surrendering local execution authority:
+
+```json
+{
+  "id": "G2",
+  "title": "Strangler routing seam",
+  "tracker_refs": [
+    { "system": "github|linear|jira", "id": "org/repo#123 | ENG-42 | PROJ-101", "role": "tracks|deferred" }
+  ]
+}
+```
+
+- **Local Authority Invariant**: `.omagy/ultragoal/goals.json` and `.omagy/ultragoal/ledger.jsonl` remain the sole authoritative source of truth for machine gates, dependency DAG resolution, `criteria_revision`, and HUD telemetry.
+- **No Unconfirmed External Sync**: Treat `tracker_refs` as descriptive traceability pointers only—never auto-create, mutate, or close remote tickets without explicit user confirmation, and never block local verification or goal completion on external tracker availability.

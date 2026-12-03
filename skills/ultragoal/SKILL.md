@@ -115,7 +115,7 @@ Before final completion (phase `reviewing`):
 1. Run targeted verification for every goal.
 2. Run `$ai-slop-cleaner` on the changed files, then rerun verification.
 3. Audit every invariant from `goals.json` and the brief/spec/steering against implementation, tests, and review evidence.
-4. Run `$code-review` through independent `code-reviewer` and `architect` subagent lanes. If review or invariant proof is not clean, add a `Resolve final code-review blockers` goal with the findings, append `review-blockers`, and loop back to execution. Inside Autopilot, design-level findings return Autopilot to `ralplan`.
+4. Run `$code-review` through independent `code-reviewer` and `architect` subagent lanes. If review or invariant proof is not clean, append `review-blockers` and run a **single-batch final-review fix wave** (dispatch ONE fix subagent with the complete final-review findings list, run targeted verification, then run ONE scoped `$code-review --re-review <fix_base_sha>`; preserve the per-goal 3-`product_failures` circuit breaker above). If still blocked after that single fix wave and `--re-review`, escalate to the user (`current_phase:"blocked"`, `active:false`)—or inside Autopilot, return design-level findings to `ralplan`—rather than looping indefinitely.
 5. When clean: append a `final-gate` ledger entry with cleaner, verification, review, and invariant evidence. Standalone: write the state terminal (`active:false`, `current_phase:"complete"`, `completed_at`). Inside Autopilot: set `handoff_artifacts.ultragoal` and let Autopilot finish.
 
 Report goal ids/statuses, ledger path, review verdicts, and any blocker. Never claim completion from state files alone. Completion requires the verification evidence in the ledger.

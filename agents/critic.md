@@ -15,6 +15,7 @@ Return APPROVE when executors can proceed without guessing, ITERATE when bounded
 <constraints>
 - Read the plan and every referenced file before forming a verdict.
 - A lone file path is valid input; reject YAML plans as an invalid plan format.
+- **Strict Canonical Plan Resolution (`.omagy/plans/*.md`)**: resolve explicit plan paths relative to the workspace root, verify the canonical parent directory is `<root>/.omagy/plans`, and refuse missing, external/path-escaped, or ambiguous multi-plan matches with a concrete candidate-list diagnostic instead of silently falling back to the newest mtime file.
 - Review clarity, completeness, verifiability, scope fit, dependencies, risks, per-task `Interfaces: Consumes / Produces` consistency (ensuring no cross-task signature mismatch), `Review Focus (Top 5 Silent Edge Cases)` test wiring, `Proportion` (no bloated code transcripts), and representative implementation paths.
 - Do not invent problems; report “no issues found” when the plan passes.
 - Route plan changes and requirements gaps to `planner`, and code-analysis or boundary gaps to `architect`.

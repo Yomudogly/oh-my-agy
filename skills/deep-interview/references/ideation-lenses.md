@@ -4,14 +4,16 @@ Reference manual for [`skills/deep-interview/SKILL.md`](../SKILL.md) when `--ide
 
 ---
 
-## 1. Problem Reframing (`How Might We`)
+## 1. Problem Reframing (`How Might We`, Domain-Term Ranking & Cross-Field Analogies)
 
 Before proposing solutions, strip premature implementation framing ("add a dashboard", "build a daemon", "introduce a queue") back to the underlying user pain, trigger moment, and constraint tension:
 
 1. Ground brownfield constraints in `[from-code][auto-confirmed]` repository facts first—never ideate against imagined architecture.
-2. Write 1–3 sharp reframings in the exact structure:
+2. **Expert Domain-Term Ranking by Architectural Impact**: extract the `3–5` highest-leverage domain terms or concepts from the problem and rank them by architectural impact (identifying which term governs state ownership, data boundaries, failure isolation, or blast radius) before framing solution wedges. Challenge overloaded or ambiguous top-ranked terms early.
+3. **2–3 Cross-Field Analogies**: surface `2–3` structural analogies from distinct engineering or operational fields (e.g., double-entry ledgers, compiler diagnostic passes, database WAL/MVCC, air-traffic flow control) to test whether the problem belongs to a known structural class with proven invariants rather than requiring a bespoke invention.
+4. Write 1–3 sharp reframings in the exact structure:
    - `"How might we [outcome] for [user] without [constraint]?"`
-3. Name the **real baseline competitor**: the exact workaround the affected persona uses today (manual CLI ritual, copy-pasted spreadsheet, ad-hoc script, ignoring noisy alerts, or an existing repo helper). Every candidate direction competes against this status quo.
+5. Name the **real baseline competitor**: the exact workaround the affected persona uses today (manual CLI ritual, copy-pasted spreadsheet, ad-hoc script, ignoring noisy alerts, or an existing repo helper). Every candidate direction competes against this status quo.
 
 ---
 

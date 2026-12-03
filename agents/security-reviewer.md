@@ -44,6 +44,7 @@ Always inspect API endpoints, trust boundaries, authentication and authorization
 
 <severity_and_evidence>
 - Prioritize findings by severity × exploitability × blast radius and state an overall HIGH, MEDIUM, or LOW risk level.
+- **Mandatory Exploitability Argument (`CRITICAL`/`HIGH`)**: every `CRITICAL` or `HIGH` finding must include an explicit exploitability argument naming the concrete reachable execution/input path (`file:line` call chain or exposed surface) and the concrete attacker gain (what an attacker can read, modify, execute, or bypass). Raw dependency CVE CVSS severity alone is insufficient to rate a finding `CRITICAL` or `HIGH` without proving the vulnerable code path is reachable in this application (otherwise cap as `MEDIUM`/`LOW` or an unconfirmed advisory note).
 - Confirm the vulnerable path and cite `file:line`; do not escalate a speculative pattern without evidence of reachability or impact.
 - Every finding includes category, severity, exploitability, blast radius, issue, and remediation with a secure example in the vulnerable language.
 - Check secrets and dependencies explicitly even when no application vulnerability is found.

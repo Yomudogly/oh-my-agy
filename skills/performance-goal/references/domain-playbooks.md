@@ -4,13 +4,18 @@ Lazy-loaded domain reference for `$performance-goal` optimization loops across w
 
 ## 1. Core Web Vitals Field vs Lab Metric-Honesty Rule
 
+Before recommending any frontend optimization, apply **framework & rendering-model gating**: inspect `package.json`, router/framework config, and rendered HTML to classify the actual architecture (`SSR`/`RSC` streaming, `SSG`/`ISR`, islands, or `SPA`/`CSR`) so recommendations match the active rendering model (e.g., do not prescribe CSR bundle-splitting fixes for server-bound TTFB, or SSR streaming tweaks for a static SPA).
+
 Distinguish real-user **Field** telemetry from synthetic **Lab** runs before stating baselines or completion claims:
 
 - **Field (`CrUX` / RUM 75th-percentile targets)**:
   - **LCP (Largest Contentful Paint)**: Good `<= 2.5s` | Needs Improvement `2.5s–4.0s` | Poor `> 4.0s`
   - **INP (Interaction to Next Paint)**: Good `<= 200ms` | Needs Improvement `200ms–500ms` | Poor `> 500ms`
   - **CLS (Cumulative Layout Shift)**: Good `<= 0.1` | Needs Improvement `0.1–0.25` | Poor `> 0.25`
-- **Lab (`Lighthouse` / DevTools / Playwright trace)**: deterministic synthetic proxy for isolating render-blocking CSS/JS, unprioritized hero fetches (`fetchpriority="high"`), main-thread long tasks (`> 50ms`), and unsized media layout shifts, but **cannot observe real-user INP interaction variety, post-scroll CLS, warm/cold cache distributions, or low-end mobile CPU thermal variance**.
+- **Lab (`Lighthouse` / DevTools / Playwright trace)** & **Modern Browser Diagnostic APIs**: deterministic synthetic proxy for isolating render-blocking CSS/JS, unprioritized hero fetches (`fetchpriority="high"`), main-thread long tasks (`> 50ms`), and unsized media layout shifts, but **cannot observe real-user INP interaction variety, post-scroll CLS, warm/cold cache distributions, or low-end mobile CPU thermal variance**. Pair traces with:
+  - **LoAF (Long Animation Frames API, `long-animation-frame`)**: attribute INP and frame-drop jank directly to blocking script URLs, invoker names, layout/style cost, and forced reflows rather than opaque generic long-task bars.
+  - **Soft Navigation API (`soft-navigation`)**: measure client-side SPA route transitions separately from initial hard document loads when auditing perceived navigation speed and post-navigation LCP/CLS.
+  - **Speculation Rules (`<script type="speculationrules">`)**: verify bounded prefetch/prerender candidates (with conservative eagerness and zero side-effectful/auth-mutating URLs) when targeting near-instant multi-page navigation LCP.
 - **Metric-Honesty Rule**: never claim real-user Core Web Vitals (`CrUX` p75) improvement from synthetic `Lighthouse` or local Lab benchmarks alone. Label synthetic runs explicitly as `measured (synthetic lab proxy)` and require `CrUX` / RUM `web-vitals` p75 field data (or state an explicit field-validation gap) before claiming production CWV wins.
 
 ## 2. Database Query Tuning and EXPLAIN ANALYZE BUFFERS

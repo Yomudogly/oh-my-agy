@@ -77,6 +77,9 @@ Use each mode at most once when triggered, and record it in `state.challenge_mod
 
 If ambiguity stalls for 3 consecutive rounds (`±0.05`), force **Ontologist** once.
 
+### Inline ASCII/Text Sketch-First Rule
+Whenever seeing helps more than reading (layout wireframes, state-transition diagrams, sequence flows, or boundary tables), **sketch it inline in ASCII/text** inside the interview or spec first before escalating to `$loft` (throwaway zero-I/O HTML prototype) or `$visual-ralph` (measured UI matching). Keep visual alignment zero-dependency and inline in the transcript/spec—never spawn an external visual-companion daemon.
+
 ---
 
 ## 4. Execution-Ready Spec Template (Phase 4)
