@@ -1,6 +1,6 @@
 # How to Use `oh-my-agy`
 
-This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.13.0`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
+This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.14.0`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
 
 ---
 
@@ -8,17 +8,17 @@ This guide covers every workflow skill, role subagent, live HUD sidecar tab, rea
 
 1. [How Invocations Work (`/` vs `$` vs Natural Language)](#1-how-invocations-work--vs--vs-natural-language)
 2. [Choosing the Right Workflow Lane](#2-choosing-the-right-workflow-lane)
-3. [All 23 Workflow Skills (With Flags & Examples)](#3-all-23-workflow-skills-with-flags--examples)
+3. [All 24 Workflow Skills (With Flags & Examples)](#3-all-24-workflow-skills-with-flags--examples)
    - [3.1 Discovery, Analysis & Prototyping](#31-discovery-analysis--prototyping)
    - [3.2 Planning & Consensus](#32-planning--consensus)
    - [3.3 Autonomous, Parallel & Visual Execution](#33-autonomous-parallel--visual-execution)
    - [3.4 Verification, QA, Modernization, Threat Modeling, Cleanup & Release](#34-verification-qa-modernization-threat-modeling-cleanup--release)
    - [3.5 Knowledge, Continuity & Plugin Operations](#35-knowledge-continuity--plugin-operations)
-4. [All 18 Role Subagents & How Delegation Works](#4-all-18-role-subagents--how-delegation-works)
+4. [All 20 Role Subagents & How Delegation Works](#4-all-20-role-subagents--how-delegation-works)
 5. [Durable State (`.omagy/`), Ledgers & Resuming Work](#5-durable-state-omagy-ledgers--resuming-work)
 6. [Project Wiki (`omagy_wiki/`) & Subdirectory `AGENTS.md`](#6-project-wiki-omagy_wiki--subdirectory-agentsmd)
 7. [Live Auxiliary Pane HUD (`sidecars/hud/`)](#7-live-auxiliary-pane-hud-sidecarshud)
-8. [Lifecycle Hooks & CLI Utilities (39 Total)](#8-lifecycle-hooks--cli-utilities-39-total)
+8. [Lifecycle Hooks & CLI Utilities (41 Total)](#8-lifecycle-hooks--cli-utilities-41-total)
 9. [End-to-End Recipes](#9-end-to-end-recipes)
 
 ---
@@ -68,7 +68,8 @@ Is the task small, clear, and local?
       ├── Do we already have an approved spec/plan?
       │    ├── Sequential multi-goal execution ──> /ultragoal
       │    └── Parallel multi-file worker execution ──> /team (or /team --arena | --amend)
-      └── Is the code written and needs hardening, upgrading, or shipping?
+      └── Is the code written and needs hardening, upgrading, CI/CD, or shipping?
+           ├── CI/CD pipeline scaffold, run, triage, or audit ──> /ci (--scaffold | --run | --debug | --fix | --audit | --harden)
            ├── Phased dependency/framework upgrade ──> /modernize (--plan | --dry-run | --wave)
            ├── STRIDE & agentic/MCP threat model ──> /threat-model
            ├── Dynamic adversarial QA ──> /ultraqa
@@ -80,7 +81,7 @@ Is the task small, clear, and local?
 
 ---
 
-## 3. All 23 Workflow Skills (With Flags & Examples)
+## 3. All 24 Workflow Skills (With Flags & Examples)
 
 ### 3.1 Discovery, Analysis & Prototyping
 
@@ -310,6 +311,23 @@ Runs pre-release quality gates (`selftest`, `skill-validate --strict`, `docs-dri
   /release Prepare v0.9.0 release notes, manifest sync, and dry-run bundle validation
   ```
 
+#### `/ci` — CI/CD Pipeline Lifecycle (Scaffold, Run, Triage & Harden)
+Authors, runs locally, debugs, and hardens CI/CD pipelines across **GitHub Actions** (`.github/workflows/*.yml`), **Bitbucket Pipelines** (`bitbucket-pipelines.yml`), **GitLab CI** (`.gitlab-ci.yml`), **Dockerfiles**, and generic container CI fallbacks (`references/providers.md`, `references/debugging-and-hardening.md`). Pairs local-first execution (`act`, pinned `docker run` parity, `gitlab-ci-local`) with deterministic offline `hooks/run.sh ci-audit` (19 rules across `gha-*`, `bb-*`, `gl-*`, `docker-*`) and `hooks/run.sh ci-triage` (9-tier precedence log classification with quoted/unquoted secret and home-path scrubbing).
+- **Flags**:
+  - `--scaffold`: Detect repository stack manifests and author a SHA-pinned, least-privilege pipeline verified with `ci-audit` and `sh -n`.
+  - `--run`: Execute jobs locally (`act`, Docker parity, `gitlab-ci-local`) and inspect remote status/logs strictly read-only (`gh run list`, `gh run view --log-failed`, `gh run watch`).
+  - `--debug` / `--fix`: Capture failing logs read-only, classify via `ci-triage`, reproduce locally first, delegate fixes (`devops-engineer` for CI/Dockerfiles, `debugger`/`executor` for app/test code), and re-verify locally.
+  - `--audit` / `--harden`: Run `ci-audit` (`exit 0` clean/advisory, `exit 1` Critical/High findings, `exit 2` invalid/symlink escape), deepen supply-chain review with `supply-chain-auditor`, and apply SHA/image pinning, minimal permissions, caching, and timeouts.
+- **Ask-First Boundary**: Never runs `gh workflow run`, `gh run rerun`, `gh run cancel`, Bitbucket/GitLab remote trigger/stop API calls, or `git push` without explicit user confirmation in the active turn.
+- **Examples**:
+  ```text
+  /ci --scaffold "scaffold a hardened GitHub Actions workflow for this Node/TS repo"
+  /ci --run "run the CI test job locally with act or matching Docker image"
+  /ci --debug "triage the failed CI log with ci-triage and fix the root cause locally"
+  /ci --audit "run ci-audit across workflows and Dockerfiles and report Critical/High issues"
+  /ci --harden "pin actions to 40-char SHAs, tighten permissions, and optimize CI caching"
+  ```
+
 ---
 
 ### 3.5 Knowledge, Continuity & Plugin Operations
@@ -347,7 +365,7 @@ Cleanly terminates active workflow modes (`autopilot`, `deep-interview`, `ralpla
 
 #### `/doctor` — Diagnostics, Setup, Notifications, Deep Init & Session Forensics
 All-in-one operational health, setup, notification, and transcript forensics toolkit:
-- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 23 · agents 18`), `hooks/run.sh selftest` (`110/110`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`23` skills, `100%` rank-1), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H31`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 93.7 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 18-agent `tools:` YAML frontmatter, `plugin.json` `v0.13.0` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
+- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 24 · agents 20`), `hooks/run.sh selftest` (`113/113`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`24` skills, `99.1%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H31`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 93.7 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 20-agent `tools:` YAML frontmatter, `plugin.json` `v0.14.0` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
 - **Flags**:
   - `--setup`: Verifies user/project plugin installation, safely bootstraps project `AGENTS.md`, and updates `.gitignore` (`references/setup-and-init-deep.md`).
   - `--init-deep`: Runs `hooks/run.sh init-deep-scan` to score subdirectories by code density, git churn, and infra/migration/CI boundaries (`migrations`, `workflows`, `containers`, `infra`) and generates non-duplicative child `AGENTS.md` files where warranted.
@@ -367,7 +385,7 @@ All-in-one operational health, setup, notification, and transcript forensics too
   ```
 
 #### `/skill` — Author, Scaffold (`init`), Validate (`validate`), Share, Evaluate (`>=95%`), Test & Extract Skills
-Self-contained skill authoring, SDO governance, supply-chain hardening (blocking Trojan Unicode bidi, un-fenced HTML-comment injections, unpinned `curl|sh`/`npx -y @latest`, broken JS scripts, corrupt PNGs, and `> 5 MB` assets; supporting boolean `disable-slash-command: true|false` in frontmatter), team sharing (`.agents/skills.json`), routing evaluation (`100%` rank-1 across 23 skills), pressure-testing, and extraction suite (`skills/skill/SKILL.md` + `references/testing-and-sdo.md`), enforcing 3-level progressive disclosure, degrees-of-freedom calibration, anti-clutter hygiene, and **"Write the Procedure, Not the Workaround"**.
+Self-contained skill authoring, SDO governance, supply-chain hardening (blocking Trojan Unicode bidi, un-fenced HTML-comment injections, unpinned `curl|sh`/`npx -y @latest`, broken JS scripts, corrupt PNGs, and `> 5 MB` assets; supporting boolean `disable-slash-command: true|false` in frontmatter), team sharing (`.agents/skills.json`), routing evaluation (`99.1%` rank-1 across 24 skills, `100%` negative survival), pressure-testing, and extraction suite (`skills/skill/SKILL.md` + `references/testing-and-sdo.md`), enforcing 3-level progressive disclosure, degrees-of-freedom calibration, anti-clutter hygiene, and **"Write the Procedure, Not the Workaround"**.
 - **Subcommands**: `list`, `info`, `search`, `init <name> [--scope project|shared|user] [--dir <path>] [--resources references,scripts,assets,resources]` (`hooks/run.sh skill-init`), `add`, `edit`, `remove`, `validate [target] [--strict]` (`hooks/run.sh skill-validate`, including `.agents/skills.json` `entries`/`inherits`), `sync` (materialize `.agents/skills.json` into `.agents/skills/`), `eval` (`hooks/run.sh skill-eval --min-rank1 95`), `test <name>` (3-pressure `RED -> GREEN -> REFACTOR` subagent testing), `scan`, `extract` (requires `>= 2` concrete validations, genericized repo-independent paths, and `skill-validate --strict` compliance).
 - **Examples**:
   ```text
@@ -381,30 +399,32 @@ Self-contained skill authoring, SDO governance, supply-chain hardening (blocking
 
 ---
 
-## 4. All 18 Role Subagents & How Delegation Works
+## 4. All 20 Role Subagents & How Delegation Works
 
-`oh-my-agy` ships 18 specialized subagents in [`agents/`](agents/), each carrying verified `subagent: true`, `mainAgent: false`, Gemini 4 `inherit`-first model routing (`model: flash` on `explore` & `doc-steward` only, zero hardcoded `model: pro` pins), `commandExecutionPolicy: sandbox` on repo-inspecting read-only roles, and a 3-tier `tools:` YAML allowlist. Skills invoke them via `invoke_subagent`, or you can request them directly in chat.
+`oh-my-agy` ships 20 specialized subagents in [`agents/`](agents/), each carrying verified `subagent: true`, `mainAgent: false`, Gemini 4 `inherit`-first model routing (`model: flash` on `explore` & `doc-steward` only, zero hardcoded `model: pro` pins), `commandExecutionPolicy: sandbox` on repo-inspecting read-only roles, and a 3-tier `tools:` YAML allowlist. Skills invoke them via `invoke_subagent`, or you can request them directly in chat.
 
 | Subagent (`TypeName`) | Role & Folded Capabilities | Default Model | `tools:` Tier |
 |---|---|---|---|
-| `explore` | Repo-local file, symbol, and dependency lookup (`codegraph_explore` fast path -> `read_file`) | `flash` | Repo-inspecting read-only (`sandbox`) |
+| `explore` | Repo-local file, symbol, and dependency lookup (`codegraph_explore` fast path -> `read_file`) with `DEFINITIVE`/`LIKELY` certainty & Confidence-Drop notes | `flash` | Repo-inspecting read-only (`sandbox`) |
 | `researcher` | Official docs (`context7` & `<origin>/llms.txt` first), version-aware citations (`UNVERIFIED:` guard), plus folded SDK/package comparison, license/CVE audit & migration playbooks | `inherit` | Pure read + web (`read_file`, `search_web`) |
-| `planner` | Folded pre-planning requirements analysis (Capability Map DAG, XY probe, `Always/Ask/Never`, `Must/Should/Might Be True`, write-set DAGs & `V[N]`/delta specs) + right-sized plans under `.omagy/plans/` | `inherit` | Repo-inspecting read-only (`sandbox`) |
-| `architect` | Architectural review, Steelman Antithesis, Demolition/ADR Tests, Expand/Contract & Idempotency checks, `CLEAR / WATCH / BLOCK` | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `planner` | Folded pre-planning requirements analysis (Solution-Free Restatement, `Do Nothing` option, Capability Map DAG, XY probe, `Always/Ask/Never`, `Must/Should/Might Be True`, 3-Question Predictability Check, write-set DAGs & `V[N]`/delta specs) + right-sized plans under `.omagy/plans/` | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `architect` | Architectural review, Steelman Antithesis, Demolition/ADR Tests, Transport/Storage/Shared-DB/Strangler seam checks, Expand/Contract & Idempotency checks, `CLEAR / WATCH / BLOCK` | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `critic` | Sequential plan & arena review gate (`APPROVE / ITERATE / REJECT`) with concrete alternatives | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `executor` | Bounded implementation slices (complete owning-boundary repair), folded `<team_protocol>` (`VERIFICATION_VERDICTS`, `verified_head`), folded simplification (`Chesterton's Fence`, `Rule of 500`), `ESCALATE_MODEL: pro`, and `Decision:`/`Rejected:`/`Constraint:` trailers | `inherit` (`flash` for trivial) | Implementation write |
 | `debugger` | 4-Phase Iron Law root-cause isolation (`codegraph_explore` fast path), `find-polluter` bisection, LLM01 log quarantine, minimal fix | `inherit` | Implementation write |
 | `tracer` | Competing-hypothesis causal tracing (`H1..Hn`, `codegraph_explore` fast path), 6-tier evidence ranking, rebuttal probes | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `test-engineer` | Integration/e2e test strategy, crash/rollback real boundaries & fake clocks, `R/F/C/D` & 2×2 mutation proof, flaky-test hardening, TDD | `inherit` | Implementation write |
 | `verifier` | Independent completion verification and Blind-Claim `AdversarialVerify` (artifact-backed `INCONCLUSIVE` matrix, `product` vs `harness` triage) | `inherit` | Repo-inspecting read-only (`sandbox`, + test runs) |
-| `code-reviewer` | Severity- & `Confidence: HIGH\|MEDIUM\|LOW`-rated diff review across Spec and Standards axes, clean-checkout/ref-match check, source-bound receipts + `Lean: -<N> lines` | `inherit` | Repo-inspecting read-only (`sandbox`) |
-| `security-reviewer` | `STRIDE`, OWASP Top 10 & LLM01–LLM10, lifecycle scripts, DNS SSRF, authn/authz, and `lookout` hazard review | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `code-reviewer` | Severity- & `Confidence: HIGH\|MEDIUM\|LOW` (`1.00`) diff review across Spec and Standards axes, clean-checkout/ref-match check, `Retracted Claims`, `Unit-Inventory`, source-bound receipts + `Lean: -<N> lines` | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `security-reviewer` | `STRIDE`, OWASP Top 10 & LLM01–LLM10, consent/DSR checks (`regulatory must` vs `best practice`), lifecycle scripts, DNS SSRF, authn/authz, and `lookout` hazard review | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `database-specialist` | Read-only `EXPLAIN (ANALYZE, BUFFERS)` query-plan, composite index selectivity, `CONCURRENTLY` lock-safe migrations, ORM N+1, and `RPO`/`RTO` restore-drill verification (`PASS \| WATCH \| BLOCK`) | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `sre-engineer` | Read-only SLO/SLI error-budget, alert signal-to-noise hygiene, customer-impact triage, deploy correlation, Ask-First containment & rollback plans (`HEALTHY \| DEGRADED \| INCIDENT_CONTAINMENT_REQUIRED`) | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `supply-chain-auditor` | Read-only SPDX `dep-license-diff`, `mcp-audit`, `skill-validate` Trojan checks, lockfile provenance & pinned CI workflow audits | `inherit` | Repo-inspecting read-only (`sandbox`) |
-| `runtime-qa` | Read-only black-box CLI/process/API edge-case probing, `coverage-map` gaps, zero-assertion test audits, and timeout/signal repros | `inherit` | Repo-inspecting read-only (`sandbox`) |
-| `devops-engineer` | CI/CD pipelines, Dockerfiles, runtime alignment, dry-run `host-setup` packaging, and canary/rollback automation | `inherit` | Implementation write |
-| `doc-steward` | Documentation drift (`docs-drift --git-staleness`), `wiki-lint` cross-link hygiene (`0` `isolatedPages`), append-only changelogs, README/CLI sync, key-only `.env.example`, and release notes | `flash` | Implementation write |
+| `runtime-qa` | Read-only black-box CLI/process/API edge-case probing, Required-State Matrix, Dead-Control, Keyboard & ARIA sweeps, `coverage-map` gaps, zero-assertion test audits, and timeout/signal repros | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `devops-engineer` | CI/CD pipelines (`ci-audit`/`ci-triage`), Docker/Terraform/Kubernetes Normal/Failure/Rollback parity, runtime alignment, dry-run `host-setup` packaging, and canary/rollback automation | `inherit` | Implementation write |
+| `doc-steward` | Documentation drift (`docs-drift --git-staleness`), `wiki-lint` cross-link hygiene (`0` `isolatedPages`), Zero-Hallucination Verbatim extraction, Tier 1–3 Cliché filter, append-only changelogs, README/CLI sync, key-only `.env.example`, and release notes | `flash` | Implementation write |
 | `designer` | UI/UX design decisions and polished frontend implementation grounded in Stitch 2-Layer `DESIGN.md`, Craft Floor & WCAG 2.2 AA (`SC 2.5.8`/`3.3.2`) | `inherit` | Implementation write |
-| `vision` | Screenshot, mockup, PDF, and diagram analysis, including `/visual-ralph` 6-category rubric scoring & scaled-screenshot viewport-evidence guard | `inherit` | Pure read + web (`read_file`, `search_web`) |
+| `vision` | Screenshot, mockup, PDF, and diagram analysis, including `/visual-ralph` 6-category rubric scoring, Documented-Flow Parity checks, Directional fix notes, & scaled-screenshot viewport-evidence guard | `inherit` | Pure read + web (`read_file`, `search_web`) |
 
 ### Subagent Workspace Isolation & Work Preservation
 - Parallel writers (`/team`, `/loft --arena`, or parallel `executor` subagents) use `Workspace: "share"` so worker branch commits share the parent repository's git object store and survive subagent shutdown.
@@ -477,9 +497,9 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
    - **Deep Interview, Reviews & Deep Research**: Inspect interview ambiguity convergence and `specs/` docs, open Code Review / Hyperplan summaries, and inspect verified claim counts & self-audit scores.
    - **Visual Ralph & Loft Prototypes**: Launch the **3-mode image comparator** (`side-by-side`, `split-slider`, `onion-skin`) or open **Loft** prototypes inside an opaque-origin `srcdoc` `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` with local ES module bundling, `omagy-loft-error` runtime error reporting banner, active HUD theme variables, and `--arena` `variant-a..c` + `arena-verdict.md` switching.
    - **Governance & Diagnostics Cards**: View `Code Health & Technical Debt` (symbol reuse, orphaned callers, `shortcut:` ledger, cached `floor-guard` counters, `verificationFreshness`), Google Stitch `DESIGN.md` WCAG audit, `Session Forensics & Notification Readiness` (default-collapsed collapsible `Top Failure Clusters`, `slack`, `discord`, `telegram`, `webhook`, `command`), and `Diagnostics & Runtime Health` (`Skill Eval` score, configured quality gates, recent hook errors).
-2. **Workflows**: Interactive blueprints for all **11** `oh-my-agy` workflows with live active-phase highlights, horizontally scrollable single-line step pipelines, state/artifact paths, and inline editable prompt boxes (`Run in Chat`, `Copy`).
-3. **Skills**: Live-searchable catalog of all **23 skills** with category tabs, `<mark>` search highlights, mutually exclusive or toggleable **`--flag` composer chips**, inline editable command launcher (`Run in Chat`, `Copy`), and a **`Preview`** button on every card (`GET /api/skill-doc`) that opens that skill's `SKILL.md` in `#artifact-drawer`—with top drawer chip tabs to switch between `SKILL.md` and any bundled `references/*.md` playbooks.
-4. **Subagents**: Lane-filtered cards for all **18 role subagents** with **`Model` tier pills** (`inherit` | `flash_lite` | `flash` | `pro`), editable task prompts, `invoke_subagent(...)` preview, **`Dispatch into Active Chat`**, and **`Copy Snippet`**.
+2. **Workflows**: Interactive blueprints for all **12** `oh-my-agy` workflows with live active-phase highlights, horizontally scrollable single-line step pipelines, state/artifact paths, and inline editable prompt boxes (`Run in Chat`, `Copy`).
+3. **Skills**: Live-searchable catalog of all **24 skills** with category tabs, `<mark>` search highlights, mutually exclusive or toggleable **`--flag` composer chips**, inline editable command launcher (`Run in Chat`, `Copy`), and a **`Preview`** button on every card (`GET /api/skill-doc`) that opens that skill's `SKILL.md` in `#artifact-drawer`—with top drawer chip tabs to switch between `SKILL.md` and any bundled `references/*.md` playbooks.
+4. **Subagents**: Lane-filtered cards for all **20 role subagents** with **`Model` tier pills** (`inherit` | `flash_lite` | `flash` | `pro`), editable task prompts, `invoke_subagent(...)` preview, **`Dispatch into Active Chat`**, and **`Copy Snippet`**.
 5. **Wiki**: Switch mutually between the interactive **3D Canvas Mind-Map** (`3D Map`: Fibonacci-sphere + 3D force relaxation, inertial drag orbit, node focus) and the filtered **`List`** view; search across pages via server-indexed `GET /api/wiki-search`; navigate headings with fence-stripped **TOC jump chips**; jump through `[[slug]]` wikilinks and computed **Backlinks**; review left-rule **Working Agreements** (`omagy_wiki/agreements.md`), recent `omagy_wiki/log.md` entries, and `wiki-lint` issues.
 
 ### 7.3 Keyboard Shortcuts
@@ -505,9 +525,9 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
 
 ---
 
-## 8. Lifecycle Hooks & CLI Utilities (39 Total)
+## 8. Lifecycle Hooks & CLI Utilities (41 Total)
 
-`oh-my-agy` wires its 4 hooks through [`hooks.json`](hooks.json) -> [`hooks/run.sh`](hooks/run.sh) (pure POSIX Node `>= 18` numeric nvm/mise/asdf/nodenv locator) -> [`hooks/omagy-hook.mjs`](hooks/omagy-hook.mjs) (`< 170 KB`), dynamically importing [`hooks/omagy-skill.mjs`](hooks/omagy-skill.mjs) for non-lifecycle CLI dispatch + `skill-validate`/`skill-init`, [`hooks/omagy-host-setup.mjs`](hooks/omagy-host-setup.mjs) for `host-setup`/`host-validate`, [`hooks/omagy-cli.mjs`](hooks/omagy-cli.mjs) (`< 93.7 KB`) for `COLD_CLI_EVENTS`, [`hooks/omagy-audit.mjs`](hooks/omagy-audit.mjs) for static/supply-chain audit commands, and [`hooks/omagy-selftest.mjs`](hooks/omagy-selftest.mjs) for `selftest`, alongside the zero-dep strictly read-only stdio MCP server in [`mcp_config.json`](mcp_config.json) -> [`mcp/run.sh`](mcp/run.sh) -> [`mcp/server.mjs`](mcp/server.mjs):
+`oh-my-agy` wires its 4 hooks through [`hooks.json`](hooks.json) -> [`hooks/run.sh`](hooks/run.sh) (pure POSIX Node `>= 18` numeric nvm/mise/asdf/nodenv locator) -> [`hooks/omagy-hook.mjs`](hooks/omagy-hook.mjs) (`< 170 KB`), dynamically importing [`hooks/omagy-skill.mjs`](hooks/omagy-skill.mjs) for non-lifecycle CLI dispatch + `skill-validate`/`skill-init`, [`hooks/omagy-host-setup.mjs`](hooks/omagy-host-setup.mjs) for `host-setup`/`host-validate`, [`hooks/omagy-cli.mjs`](hooks/omagy-cli.mjs) (`< 93.7 KB`) for `COLD_CLI_EVENTS`, [`hooks/omagy-audit.mjs`](hooks/omagy-audit.mjs) for static, supply-chain & CI audit commands (`docs-drift`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`, `ci-audit`, `ci-triage`), and [`hooks/omagy-selftest.mjs`](hooks/omagy-selftest.mjs) for `selftest`, alongside the zero-dep strictly read-only stdio MCP server in [`mcp_config.json`](mcp_config.json) -> [`mcp/run.sh`](mcp/run.sh) -> [`mcp/server.mjs`](mcp/server.mjs):
 
 - **`SessionStart` & `PreInvocation` (`oh-my-agy-routing`, Enabled by default)**:
   - Emits `{ systemMessage: { systemMessage, metadata? } }` steps (with `metadata.user_markdown` on user-facing notices; zero deprecated `ephemeralMessage`), strips UTF-8 BOMs (`stripUtf8Bom`), and sanitizes relayed `[Message ...]` / `<SYSTEM_MESSAGE>` / `<CONTEXT_SUMMARY>` blocks (`sanitizeRelayedText`), fenced/inline code, comments, blockquotes, URLs, quotes, negations, and help queries before `/skill` / `$skill` detection.
@@ -521,13 +541,13 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
 - **Read-Only MCP Server (`oh-my-agy_state` in `mcp_config.json`)**:
   - Exposes **6 strictly read-only, zero-shell, zero-mutation tools** over stdio JSON-RPC 2.0 (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) wrapping existing hook/CLI read-only exports with canonical workspace & symlink containment; `sh <plugin>/hooks/run.sh` remains available as the universal CLI fallback.
 
-### Built-In Hook CLI Commands (39 Total)
+### Built-In Hook CLI Commands (41 Total)
 
 ```bash
-# 1. Run the 99-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
+# 1. Run the 113-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh selftest
 
-# 2. Evaluate TF-IDF skill routing accuracy, owner-negative survival, and cosine collisions across all 23 skills (>=95% default)
+# 2. Evaluate TF-IDF skill routing accuracy, owner-negative survival, and cosine collisions across all 24 skills (>=95% default)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh skill-eval --min-rank1 95
 
 # 3. Run 10-category anti-tampering floor guard (including secret-in-diff) across working tree + staged + untracked against HEAD or <baseRef> (exit 0|1|2)
@@ -548,7 +568,7 @@ sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh checkpoint create pre-refacto
 # 8. Generate a secret-redacted session handoff packet (.omagy/artifacts/handoff-<slug>-<UTC>.md & handoff-latest.md)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh handoff . pre-compact --json
 
-# 9. Scan commands or SQL/shell files across 6 destructive & supply-chain hazard classes with a 48-char negation window
+# 9. Scan commands or SQL/shell/terraform/npm-publish inputs across 12 destructive hazard patterns with a 48-char negation window
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh lookout scripts/deploy.sh --json
 
 # 10. Compute or verify SHA-256 plan + test-spec receipts (--source-spec optional) and lint fake calendar timelines (.omagy/plans/ralplan-review-<slug>.json)
@@ -642,6 +662,12 @@ sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh mcp-audit . --json
 
 # 39. Audit runtime tmpdir ownership, permissions (0700), sticky-bit parent directories, and symlink safety
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh tmpdir-audit --json
+
+# 40. Audit GitHub Actions, Bitbucket Pipelines, GitLab CI, and Dockerfiles across 19 static security/reliability rules (exit 0|1|2)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh ci-audit . --json
+
+# 41. Classify CI failure logs across 9 precedence tiers with provider auto-detect, bounded 2 MiB tail reads, and secret/home scrubbing
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh ci-triage /tmp/ci-fail.log --provider auto --json
 ```
 
 ---
