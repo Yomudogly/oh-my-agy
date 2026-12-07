@@ -34,6 +34,7 @@ import {
   walkKernelPath,
 } from './omagy-host.mjs';
 import {
+  EXPLICIT_ONLY_SKILLS,
   setupHostBundle,
   validateHostBundle,
 } from './omagy-host-setup.mjs';
@@ -131,6 +132,8 @@ import {
   validateTeamTasks,
 } from './omagy-skill.mjs';
 import {
+  runCiAudit,
+  runCiTriage,
   runCoverageMap,
   runDepLicenseDiff,
   runDocsDrift,
@@ -663,7 +666,7 @@ export function runG1SelftestChecks(ctx) {
     });
     const miniRatchetFail = evaluateSkillRouting(miniPlugin, { minRank1: 100 });
 
-    t37Ok = liveEval.ok === true && liveEval.exitCode === 0 && liveEval.skillCount === 23
+    t37Ok = liveEval.ok === true && liveEval.exitCode === 0 && liveEval.skillCount === 24
       && liveEval.schemaErrors.length === 0 && liveEval.collisionErrors.length === 0
       && liveEval.negativeSurvivalPct === 100 && liveEval.rank1Pct >= 95
       && miniCollisionAndZeroTie.skillCount === 3
@@ -674,7 +677,7 @@ export function runG1SelftestChecks(ctx) {
   } catch (e) { /* fail open: capture T37 error detail */
     t37Detail = e instanceof Error ? e.message : String(e);
   }
-  check('evaluateSkillRouting passes all 23 live skills (>=95% rank-1, 0 collisions, 100% negative survival) and catches collisions, zero-score owner ties, and ratchet misses',
+  check('evaluateSkillRouting passes all 24 live skills (>=95% rank-1, 0 collisions, 100% negative survival) and catches collisions, zero-score owner ties, and ratchet misses',
     t37Ok, t37Detail);
 
   // T38: quality-gate fail-closed scanner report validator & quality-gates CLI disambiguation
@@ -1182,7 +1185,7 @@ export async function runSelftest() {
         && strictPkg.version && strictPkg.version === topChangelogVer && isPng && logoWidth === logoHeight && logoWidth >= 128),
       `ver=${strictPkg?.version || 'none'} changelog=${topChangelogVer} descLen=${strictPkg?.description?.length || 0} unknownKeys=${unknownPluginKeys.join(',')} logo=${logoWidth}x${logoHeight}`);
 
-    // T6: All 23 skills/*/SKILL.md match SKILLS bidirectionally, <20,000 bytes, valid YAML frontmatter without ->, zero empty subdirs/dev files, and valid relative .md#anchor links
+    // T6: All 24 skills/*/SKILL.md match SKILLS bidirectionally, <20,000 bytes, valid YAML frontmatter without ->, zero empty subdirs/dev files, and valid relative .md#anchor links
     const skillsDir = path.join(pluginRoot, 'skills');
     let skillsParity = false;
     const skillIssues = [];
@@ -1191,7 +1194,7 @@ export async function runSelftest() {
       const diskSkillDirs = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
       diskSkillCount = diskSkillDirs.length;
       const expectedSkills = [...SKILLS].sort();
-      skillsParity = diskSkillDirs.length === 23 && SKILLS.length === 23 && diskSkillDirs.length === expectedSkills.length && diskSkillDirs.every((d, i) => d === expectedSkills[i]);
+      skillsParity = diskSkillDirs.length === 24 && SKILLS.length === 24 && diskSkillDirs.length === expectedSkills.length && diskSkillDirs.every((d, i) => d === expectedSkills[i]);
       const checkSkillSubdirs = (baseDir, relPrefix) => {
         for (const ent of fs.readdirSync(baseDir, { withFileTypes: true })) {
           const fullEnt = path.join(baseDir, ent.name);
@@ -1229,11 +1232,11 @@ export async function runSelftest() {
     } catch (e) {
       skillIssues.push(e instanceof Error ? e.message : String(e));
     }
-    check('all 23 skills/*/SKILL.md match SKILLS, are <20KB, have valid SDO YAML frontmatter without ->, resolve relative .md#anchor links, and have no empty subdirs or dev files',
+    check('all 24 skills/*/SKILL.md match SKILLS, are <20KB, have valid SDO YAML frontmatter without ->, resolve relative .md#anchor links, and have no empty subdirs or dev files',
       skillsParity && skillIssues.length === 0,
       skillIssues.join(', ') || `count=${diskSkillCount}`);
 
-    // T7: rules/AGENTS.md <=14.5KB, omagy-hook.mjs <175KB (zero static cold import), omagy-cli.mjs <100KB, all 18 agents/*.md valid YAML frontmatter + subagent/mainAgent/tools/model/commandExecutionPolicy + <antigravity_runtime>, and zero personal path leaks
+    // T7: rules/AGENTS.md <=14.5KB, omagy-hook.mjs <175KB (zero static cold import), omagy-cli.mjs <100KB, all 20 agents/*.md valid YAML frontmatter + subagent/mainAgent/tools/model/commandExecutionPolicy + <antigravity_runtime>, and zero personal path leaks
     const rulesPath = path.join(pluginRoot, 'rules', 'AGENTS.md');
     const hookSelfPath = path.join(pluginRoot, 'hooks', 'omagy-hook.mjs');
     const cliSelfPath = path.join(pluginRoot, 'hooks', 'omagy-cli.mjs');
@@ -1291,12 +1294,12 @@ export async function runSelftest() {
     } catch (e) {
       agentIssues.push(e instanceof Error ? e.message : String(e));
     }
-    check('rules/AGENTS.md <=14.5KB, omagy-hook.mjs <175KB (zero static cold import), omagy-cli.mjs <100KB, all 18 agents/*.md valid with subagent/mainAgent/tools/model/commandExecutionPolicy, and zero personal path leaks',
+    check('rules/AGENTS.md <=14.5KB, omagy-hook.mjs <175KB (zero static cold import), omagy-cli.mjs <100KB, all 20 agents/*.md valid with subagent/mainAgent/tools/model/commandExecutionPolicy, and zero personal path leaks',
       rulesSize <= 14500
       && hookByteSize < 175000
       && cliByteSize < 100000
       && zeroStaticCliImport
-      && agentCount === 18
+      && agentCount === 20
       && agentIssues.length === 0
       && pathLeaks.length === 0,
       `rules=${rulesSize} hook=${hookByteSize} cli=${cliByteSize} staticFree=${zeroStaticCliImport} agents=${agentCount} issues=${agentIssues.join(';')} leaks=${pathLeaks.join(';')}`);
@@ -1394,7 +1397,7 @@ export async function runSelftest() {
         cwd: userRepoWithSkills,
         encoding: 'utf8',
       }));
-      userSkillsCwdEvalOk = evalFromUserCwd.ok === true && evalFromUserCwd.skillCount === 23;
+      userSkillsCwdEvalOk = evalFromUserCwd.ok === true && evalFromUserCwd.skillCount === 24;
     } catch { /* fail open: flags stay false and fail T8 check */ }
     const backslashSubdirOk = discoverSubdirAgents([ws], 'check packages\\core\\index.ts', []).messages.some((m) => m.includes('packages/core/AGENTS.md'));
     check('hooks/run.sh, sidecars/hud/run.sh, and mcp/run.sh use pure POSIX expansion without dirname or sort -V',
@@ -1607,10 +1610,10 @@ export async function runSelftest() {
       if (relPath === 'README.md') content = content.replace(/\n## Credits\r?\n[\s\S]*$/, '');
       if (provenanceRe.test(content)) provenanceViolations.push(relPath);
     };
-    for (const rootDoc of ['rules/AGENTS.md', 'hooks.json', 'mcp_config.json', 'mcp/run.sh', 'mcp/server.mjs', 'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-cli.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-selftest.mjs', 'hooks/skill-eval-cases.json', '.github/workflows/ci.yml', 'sidecars/hud/run.sh', 'sidecars/hud/sidecar.json', 'sidecars/hud/main.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs', 'README.md', 'HOW_TO_USE.md', 'CHANGELOG.md', 'plugin.json']) {
+    for (const rootDoc of ['rules/AGENTS.md', 'hooks.json', 'mcp_config.json', 'mcp/run.sh', 'mcp/server.mjs', 'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-cli.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-selftest.mjs', 'hooks/skill-eval-cases.json', '.github/workflows/ci.yml', 'sidecars/hud/run.sh', 'sidecars/hud/sidecar.json', 'sidecars/hud/main.mjs', 'sidecars/hud/catalog-meta.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs', 'README.md', 'HOW_TO_USE.md', 'CHANGELOG.md', 'plugin.json']) {
       checkProvenanceFile(rootDoc, path.join(pluginRoot, rootDoc));
     }
-    for (const coreRel of ['rules/AGENTS.md', 'mcp/server.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'sidecars/hud/main.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs']) {
+    for (const coreRel of ['rules/AGENTS.md', 'mcp/server.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'sidecars/hud/main.mjs', 'sidecars/hud/catalog-meta.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs']) {
       const coreTxt = rTxt(coreRel);
       if (retiredSubagentRe.test(coreTxt) || personaWordRe.test(coreTxt)) retiredViolations.push(coreRel);
     }
@@ -1852,10 +1855,10 @@ export async function runSelftest() {
 
       const { buildPluginCatalog: hudBuildCatalog } = await import('../sidecars/hud/main.mjs');
       const hudCat = hudBuildCatalog(pluginRoot);
-      const hudSubagentsOk = Array.isArray(hudCat.subagents) && hudCat.subagents.length === 18;
+      const hudSubagentsOk = Array.isArray(hudCat.subagents) && hudCat.subagents.length === 20;
 
       const writeRoles = ['executor', 'debugger', 'designer', 'test-engineer', 'devops-engineer', 'doc-steward'];
-      const repoReadRoles = ['architect', 'code-reviewer', 'critic', 'explore', 'planner', 'security-reviewer', 'tracer', 'verifier', 'supply-chain-auditor', 'runtime-qa'];
+      const repoReadRoles = ['architect', 'code-reviewer', 'critic', 'database-specialist', 'explore', 'planner', 'security-reviewer', 'sre-engineer', 'tracer', 'verifier', 'supply-chain-auditor', 'runtime-qa'];
       const pureReadRoles = ['researcher', 'vision'];
       const flashRoles = new Set(['explore', 'doc-steward']);
       const allRolesT41 = [...writeRoles, ...repoReadRoles, ...pureReadRoles];
@@ -1880,17 +1883,17 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T41 error detail */
       t41Detail = e instanceof Error ? e.message : String(e);
     }
-    check('validateFrontmatterYaml array/boolean parser, 4 retired agent files unlinked, folded executor/planner/researcher contracts, and 18 HUD subagents',
+    check('validateFrontmatterYaml array/boolean parser, 4 retired agent files unlinked, folded executor/planner/researcher contracts, and 20 HUD subagents',
       t41Ok, t41Detail);
 
-    // T42: 23-skill catalog, 11-negative eval migration, folded references, and mode-set compatibility
+    // T42: 24-skill catalog, 11-negative eval migration, folded references, and mode-set compatibility
     let t42Ok = false;
     let t42Detail = '';
     try {
       const retiredSkills = ['omagy-setup', 'configure-notifications', 'best-practice-research', 'autoresearch', 'handoff', 'plan', 'design'];
       const retiredDirsAbsent = retiredSkills.every((s) => !fs.existsSync(path.join(pluginRoot, 'skills', s)));
       const hookMod = await import('./omagy-hook.mjs');
-      const zeroAliases = hookMod.SKILL_ALIASES === undefined && hookMod.SUNSET_GATE_SKILLS === undefined && SKILLS.length === 23;
+      const zeroAliases = hookMod.SKILL_ALIASES === undefined && hookMod.SUNSET_GATE_SKILLS === undefined && SKILLS.length === 24;
 
       const docSetupRef = path.join(pluginRoot, 'skills', 'doctor', 'references', 'setup-and-init-deep.md');
       const docNotifRef = path.join(pluginRoot, 'skills', 'doctor', 'references', 'notifications.md');
@@ -1935,7 +1938,7 @@ export async function runSelftest() {
       const evalCasesObj = readJson(path.join(pluginRoot, 'hooks', 'skill-eval-cases.json')) || {};
       const evalSkillsMap = evalCasesObj.skills || {};
       const evalKeys = Object.keys(evalSkillsMap).sort();
-      const evalSchemaClean = evalKeys.length === 23
+      const evalSchemaClean = evalKeys.length === 24
         && evalKeys.every((sName) => {
           const negs = evalSkillsMap[sName]?.negative || [];
           return negs.length >= 2 && negs.every((n) => n && n.owner !== sName && SKILLS.includes(n.owner));
@@ -1949,6 +1952,7 @@ export async function runSelftest() {
       };
       scanCleanFile('rules/AGENTS.md');
       scanCleanFile('sidecars/hud/main.mjs');
+      scanCleanFile('sidecars/hud/catalog-meta.mjs');
       scanCleanFile('sidecars/hud/ui.mjs');
       scanCleanFile('sidecars/hud/client.mjs');
       for (const af of fs.readdirSync(path.join(pluginRoot, 'agents')).filter((f) => f.endsWith('.md'))) {
@@ -1968,7 +1972,7 @@ export async function runSelftest() {
       const hudCatT42 = hudBuildCatT42(pluginRoot);
       const cancelHud = (hudCatT42.skills || []).find((s) => s.name === 'cancel');
       const hudSkillsOk = Array.isArray(hudCatT42.skills)
-        && hudCatT42.skills.length === 23
+        && hudCatT42.skills.length === 24
         && Boolean(cancelHud && Array.isArray(cancelHud.flags) && !cancelHud.flags.includes('--all'));
 
       t42Ok = retiredDirsAbsent && zeroAliases && foldedRefsOk && modesCompatOk && reservedGatesOk && evalSchemaClean && staleSkillRefs.length === 0 && hudSkillsOk;
@@ -1976,7 +1980,7 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T42 error detail */
       t42Detail = e instanceof Error ? e.message : String(e);
     }
-    check('23-skill catalog has zero legacy alias/sunset shims, preserves plan/autoresearch mode compatibility, rejects reserved controller gates, reconciles eval negatives, and cleans HUD/docs',
+    check('24-skill catalog has zero legacy alias/sunset shims, preserves plan/autoresearch mode compatibility, rejects reserved controller gates, reconciles eval negatives, and cleans HUD/docs',
       t42Ok, t42Detail);
 
     // T43: computeWcagContrast WCAG 2.1 math, 3-level+ flattenTokens ({value, role}), and all 5 canonical starter presets
@@ -3030,7 +3034,7 @@ export async function runSelftest() {
 
       const shippedOk = dsColRes.ok === true && dsColRes.skillCount === 1
         && shippedColRes.ok === true && shippedColRes.exitCode === 0
-        && shippedColRes.skillCount === 23
+        && shippedColRes.skillCount === 24
         && shippedColRes.errors.length === 0 && shippedColRes.warnings.length === 0
         && shippedPrRes.ok === true && shippedPrRes.errors.length === 0
         && shippedVrRes.ok === true && shippedVrRes.errors.length === 0
@@ -3047,7 +3051,7 @@ export async function runSelftest() {
     check('omagy-skill.mjs cold CLI dispatch, <170KB hook ceiling, skill-validate (--strict, SR-1, sibling links, manifest), and skill-init scopes pass',
       t51Ok, t51Detail);
 
-    // T52: sidecars/hud/{main.mjs,selftest.mjs,ui.mjs,client.mjs} modularity, provenance/path hygiene, pure helper exports, restart_policy, and HUD --selftest gate
+    // T52: sidecars/hud/{main.mjs,catalog-meta.mjs,selftest.mjs,ui.mjs,client.mjs} modularity, provenance/path hygiene, pure helper exports, restart_policy, and HUD --selftest gate
     let t52Ok = false;
     let t52Detail = '';
     try {
@@ -3055,18 +3059,23 @@ export async function runSelftest() {
       const hudUiPath = path.join(pluginRoot, 'sidecars', 'hud', 'ui.mjs');
       const hudClientPath = path.join(pluginRoot, 'sidecars', 'hud', 'client.mjs');
       const hudMainPath = path.join(pluginRoot, 'sidecars', 'hud', 'main.mjs');
+      const hudCatalogMetaPath = path.join(pluginRoot, 'sidecars', 'hud', 'catalog-meta.mjs');
       const hudSelftestPath = path.join(pluginRoot, 'sidecars', 'hud', 'selftest.mjs');
       const hudSidecarJsonPath = path.join(pluginRoot, 'sidecars', 'hud', 'sidecar.json');
       const skillModBytes = fs.statSync(skillModPath).size;
       const hudUiBytes = fs.statSync(hudUiPath).size;
       const hudClientBytes = fs.statSync(hudClientPath).size;
       const hudMainBytes = fs.statSync(hudMainPath).size;
+      const hudCatalogMetaBytes = fs.statSync(hudCatalogMetaPath).size;
       const hudMainTxt = rTxt('sidecars/hud/main.mjs');
+      const hudCatalogMetaTxt = rTxt('sidecars/hud/catalog-meta.mjs');
       const hudUiTxt = rTxt('sidecars/hud/ui.mjs');
       const hudClientTxt = rTxt('sidecars/hud/client.mjs');
       const hudSidecarCfg = JSON.parse(readFixture(hudSidecarJsonPath));
       const zeroStaticSelftestImport = !/\bfrom\s+['"]\.\/selftest\.mjs['"]/.test(hudMainTxt)
         && !/^\s*import\s+['"]\.\/selftest\.mjs['"]/m.test(hudMainTxt);
+      const catalogMetaAcyclic = !/\bfrom\s+['"]\.\/(?:main|ui|client|dispatch|selftest)\.mjs['"]/.test(hudCatalogMetaTxt)
+        && !/^\s*import\s+['"]\.\/(?:main|ui|client|dispatch|selftest)\.mjs['"]/m.test(hudCatalogMetaTxt);
       const personalPathRe = new RegExp(`(?:${'/Us' + 'ers/'}|${'/ho' + 'me/'}|[A-Za-z]:\\\\\\\\Users\\\\\\\\)[A-Za-z0-9._-]+`, 'i');
       const uiMod = await import('../sidecars/hud/ui.mjs');
       const clientMod = await import('../sidecars/hud/client.mjs');
@@ -3076,18 +3085,22 @@ export async function runSelftest() {
       t52Ok = fs.existsSync(skillModPath)
         && fs.existsSync(hudUiPath)
         && fs.existsSync(hudClientPath)
+        && fs.existsSync(hudCatalogMetaPath)
         && fs.existsSync(hudSelftestPath)
         && skillModBytes < 256_000
         && hudUiBytes < 256_000
         && hudClientBytes < 256_000
+        && hudCatalogMetaBytes < 256_000
         && hudMainBytes < 175_000
         && zeroStaticSelftestImport
+        && catalogMetaAcyclic
         && hudSidecarCfg.restart_policy === 'on-failure'
         && provenanceViolations.length === 0
         && retiredViolations.length === 0
         && !personalPathRe.test(rTxt('hooks/omagy-skill.mjs'))
         && !personalPathRe.test(hudUiTxt)
         && !personalPathRe.test(hudClientTxt)
+        && !personalPathRe.test(hudCatalogMetaTxt)
         && ['hooks', 'sidecars/hud'].every((dirRel) => fs.readdirSync(path.join(pluginRoot, dirRel))
           .filter((f) => f.endsWith('.mjs'))
           .every((f) => !personalPathRe.test(rTxt(`${dirRel}/${f}`))))
@@ -3116,10 +3129,10 @@ export async function runSelftest() {
         && typeof uiMod.buildCommandPaletteItems === 'function'
         && hudOut.selftest === 'PASS'
         && hudOut.views === 5
-        && hudOut.skills === 23
-        && hudOut.subagents === 18
-        && hudOut.workflows === 11;
-      t52Detail = `hudMain=${hudMainBytes}B zeroStaticSelftest=${zeroStaticSelftestImport} restart=${hudSidecarCfg.restart_policy} hudUi=${hudUiBytes}B hudClient=${hudClientBytes}B skillMod=${skillModBytes}B hudSelftest=${hudOut.selftest}`;
+        && hudOut.skills === 24
+        && hudOut.subagents === 20
+        && hudOut.workflows === 12;
+      t52Detail = `hudMain=${hudMainBytes}B catalogMeta=${hudCatalogMetaBytes}B zeroStaticSelftest=${zeroStaticSelftestImport} acyclic=${catalogMetaAcyclic} restart=${hudSidecarCfg.restart_policy} hudUi=${hudUiBytes}B hudClient=${hudClientBytes}B skillMod=${skillModBytes}B hudSelftest=${hudOut.selftest}`;
     } catch (e) { /* fail open: capture T52 error detail including child stdout/stderr */
       const baseMsg = e instanceof Error ? e.message : String(e);
       const childOut = String(e?.stdout || '').trim();
@@ -3352,7 +3365,7 @@ export async function runSelftest() {
       const hudCfg = launchDoc.configurations.find((c) => c.name === 'oh-my-agy-hud');
       const claudeHooksDoc = JSON.parse(readFixture(path.join(claudeBundle, 'hooks', 'hooks.json')));
       const claudeAgents = fs.readdirSync(path.join(claudeBundle, 'agents')).filter((f) => f.endsWith('.md'));
-      const claudeAgentsValid = claudeAgents.length === 18 && claudeAgents.every((f) => {
+      const claudeAgentsValid = claudeAgents.length === 20 && claudeAgents.every((f) => {
         const txt = readFixture(path.join(claudeBundle, 'agents', f));
         const hasBanned = /^(?:subagent|mainAgent):/m.test(txt);
         const hasAgentDenied = /disallowedTools:[^\n]*\bAgent\b/m.test(txt) || /-\s*Agent\b/.test(txt);
@@ -3551,12 +3564,12 @@ export async function runSelftest() {
         && launchDoc.configurations.some((c) => c.name === 'existing-app' && c.port === 3000)
         && Boolean(hudCfg && hudCfg.runtimeExecutable === (process.platform === 'win32' ? 'node' : 'sh') && Array.isArray(hudCfg.runtimeArgs) && hudCfg.runtimeArgs.includes('desktop-serve') && hudCfg.runtimeArgs.includes('--registry') && hudCfg.port >= 48800 && hudCfg.port <= 49799)
         && claudeAgentsValid
-        && xRes.ok === true && (process.platform === 'win32' ? ['symlink', 'copy'].includes(xRes.mode) : xRes.mode === 'symlink') && xCopyRes.ok === true && xCopyRes.mode === 'copy' && xCopyVal.ok === true && xUpgradeOk && codexCopyMdCount === 18
+        && xRes.ok === true && (process.platform === 'win32' ? ['symlink', 'copy'].includes(xRes.mode) : xRes.mode === 'symlink') && xCopyRes.ok === true && xCopyRes.mode === 'copy' && xCopyVal.ok === true && xUpgradeOk && codexCopyMdCount === 20
         && xVal.ok === true && codexCliValOut.ok === true
-        && xProjRes.ok === true && xProjVal.ok === true && fs.existsSync(path.join(codexProjectWs, '.codex', 'hooks.json')) && fs.readdirSync(path.join(codexProjectWs, '.codex', 'skills')).length === 23
+        && xProjRes.ok === true && xProjVal.ok === true && fs.existsSync(path.join(codexProjectWs, '.codex', 'hooks.json')) && fs.readdirSync(path.join(codexProjectWs, '.codex', 'skills')).length === 24
         && codexMcpOk
         && xMcpTamperVal.ok === false && xMcpTamperVal.errors.includes('invalid_codex_mcp_args:cache/.mcp.json')
-        && codexSystemSkillPreserved && codexTargetSkills.length === 23 && codexDefaultHooksOk && codexProseClean
+        && codexSystemSkillPreserved && codexTargetSkills.length === 24 && codexDefaultHooksOk && codexProseClean
         && claudeEventsOk && codexEventsOk
         && codexCfg.includes('[[profiles.dev]]') && codexCfg.includes('[mcp_servers.custom]') && codexCfg.includes('trusted = true') && codexCfg.includes('hooks = true')
         && codexCfg.includes('max_concurrent_threads_per_session = 6')
@@ -3567,7 +3580,7 @@ export async function runSelftest() {
         && codexCfg.includes('[marketplaces.oh-my-agy-local]') && codexCfg.includes('[plugins."oh-my-agy@oh-my-agy-local"]')
         && codexHooksJson.includes(JSON.stringify(process.platform === 'win32' ? path.win32.join(xRes.cachePluginDir, 'hooks', 'omagy-hook.mjs') : path.join(xRes.cachePluginDir, 'hooks', 'run.sh')).slice(1, -1))
         && codexAgentsMdSize > 0 && codexAgentsMdSize <= 32768
-        && codexTomlCount === 18 && openaiYamlCount === 23
+        && codexTomlCount === 20 && openaiYamlCount === 24
         && typeof bundleMeta.codexVersion === 'string' && bundleMeta.codexVersion.length > 0
         && Boolean(driftViaArgv1 && driftViaArgv1.includes('0.0.1'))
         && Boolean(driftFromCopySelf && driftFromCopySelf.includes('0.0.1'))
@@ -5583,7 +5596,7 @@ export async function runSelftest() {
         && ralBytes <= 19_000
         && crBytes <= 19_000
         && diBytes <= 19_000
-        && SKILLS.length === 23;
+        && SKILLS.length === 24;
 
       const updatedSkills = [
         'ralplan', 'code-review', 'pr', 'release', 'ultragoal', 'team', 'cancel', 'deep-interview',
@@ -5604,6 +5617,505 @@ export async function runSelftest() {
       t74Detail = e instanceof Error ? e.message : String(e);
     }
     check('T74: Cluster A new 1-level references/*.md structure, links & strict skill budgets', t74Ok, t74Detail);
+
+    // T75: Offline deterministic ci-audit (CA-01..CA-14) & ci-triage (CT-01..CT-12)
+    let t75Ok = false;
+    let t75Detail = '';
+    const t75Root = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-t75-'));
+    try {
+      const fakeGhp = ['ghp', '1234567890abcdefghij123456'].join('_');
+      const fakeGlpat = ['glpat', '1234567890abcdefghij'].join('-');
+      const fakeBbUnquoted = ['supersecret', 'unquoted1234'].join('');
+      const fakeGlUnquoted = ['unquotedgitlab', 'secret9876'].join('');
+      const fakeTriageUnquoted = ['unquotedsecret', 'value99'].join('');
+      const fakeHomeDir = ['/' + 'Users', 'alice'].join('/');
+      const writeT75 = (rel, text) => {
+        const full = path.join(t75Root, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text, 'utf8');
+        return full;
+      };
+      const runHookCli = (args, opts = {}) => spawnSync(process.execPath, [hookSelfPath, ...args], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        ...opts,
+      });
+
+      // CA-01: GitHub Actions vulnerable (all 7 gha-* rules)
+      writeT75('ca01/.github/workflows/bad.yml', [
+        'name: Bad CI',
+        'on: pull_request_target',
+        'permissions: write-all',
+        'jobs:',
+        '  test:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          ref: ${{ github.event.pull_request.head.sha }}',
+        '      - name: Echo PR title',
+        '        run: |',
+        '          echo "${{ github.event.pull_request.title }}"',
+      ].join('\n'));
+      const ca01 = runCiAudit(path.join(t75Root, 'ca01'));
+      const ca01Rules = new Set(ca01.findings.map((f) => f.ruleId));
+      const ca01Ok = ca01.exitCode === 1 && ca01.ok === false
+        && ca01.providers.includes('github_actions')
+        && [
+          'gha-unpinned-action', 'gha-broad-or-missing-permissions', 'gha-pr-target-head-checkout',
+          'gha-script-injection', 'gha-missing-persist-credentials-false', 'gha-missing-timeout',
+          'gha-missing-concurrency',
+        ].every((r) => ca01Rules.has(r))
+        && ca01.findings.every((f) => Number.isInteger(f.line) && f.line >= 1);
+
+      // CA-02: GitHub Actions hardened (inline # vX comment, multiline permissions:, env: binding, YAML comments)
+      const ca02GoodFile = writeT75('ca02/.github/workflows/good.yml', [
+        'name: Good CI',
+        'on: [push, pull_request]',
+        'permissions:',
+        '  contents: read',
+        'concurrency:',
+        '  group: ci-${{ github.ref }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  test:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 15',
+        '    steps:',
+        '      # uses: foo/bar@v1',
+        '      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1',
+        '        with:',
+        '          persist-credentials: false',
+        '      - name: Safe env binding',
+        '        env:',
+        '          PR_TITLE: ${{ github.event.pull_request.title }}',
+        '        run: echo "$PR_TITLE"',
+      ].join('\n'));
+      const ca02 = runCiAudit(path.join(t75Root, 'ca02'));
+      const ca02Ok = ca02.exitCode === 0 && ca02.ok === true && ca02.findings.length === 0;
+
+      // CA-03: Bitbucket Pipelines vulnerable + location-only secret redaction (no raw secret values in JSON)
+      writeT75('ca03/bitbucket-pipelines.yml', [
+        'image: node:latest',
+        'pipelines:',
+        '  default:',
+        '    - step:',
+        '        script:',
+        '          - npm ci',
+        `          - TOKEN="${fakeGhp}"`,
+        `          - export API_KEY=${fakeBbUnquoted}`,
+      ].join('\n'));
+      const ca03 = runCiAudit(path.join(t75Root, 'ca03'));
+      const ca03Rules = new Set(ca03.findings.map((f) => f.ruleId));
+      const ca03Json = JSON.stringify(ca03);
+      const ca03Ok = ca03.exitCode === 1 && ca03.ok === false
+        && ['bb-unpinned-image', 'bb-hardcoded-secret', 'bb-missing-caches', 'bb-missing-max-time'].every((r) => ca03Rules.has(r))
+        && !ca03Json.includes(fakeGhp) && !ca03Json.includes(fakeBbUnquoted);
+
+      // CA-04: Bitbucket Pipelines hardened
+      writeT75('ca04/bitbucket-pipelines.yml', [
+        'image: node:20.18.0-alpine',
+        'options:',
+        '  max-time: 15',
+        'pipelines:',
+        '  default:',
+        '    - step:',
+        '        caches:',
+        '          - node',
+        '        script:',
+        '          - npm ci',
+        '          - echo "$DEPLOY_TOKEN" >/dev/null',
+      ].join('\n'));
+      const ca04 = runCiAudit(path.join(t75Root, 'ca04'));
+      const ca04Ok = ca04.exitCode === 0 && ca04.ok === true && ca04.findings.length === 0;
+
+      // CA-05: GitLab CI vulnerable + location-only secret redaction
+      writeT75('ca05/.gitlab-ci.yml', [
+        'image: python:latest',
+        'variables:',
+        `  GITLAB_TOK: "${fakeGlpat}"`,
+        `  DEPLOY_TOKEN: ${fakeGlUnquoted}`,
+        'security_scan:',
+        '  allow_failure: true',
+        '  script:',
+        '    - pytest',
+        'deploy_prod:',
+        '  script:',
+        '    - ./deploy.sh',
+      ].join('\n'));
+      const ca05 = runCiAudit(path.join(t75Root, 'ca05'));
+      const ca05Rules = new Set(ca05.findings.map((f) => f.ruleId));
+      const ca05Json = JSON.stringify(ca05);
+      const ca05Ok = ca05.exitCode === 1 && ca05.ok === false
+        && ['gl-unpinned-image', 'gl-allow-failure-on-gate', 'gl-unprotected-deploy-rules', 'gl-hardcoded-secret'].every((r) => ca05Rules.has(r))
+        && !ca05Json.includes(fakeGlpat) && !ca05Json.includes(fakeGlUnquoted);
+
+      // CA-06: GitLab CI hardened
+      writeT75('ca06/.gitlab-ci.yml', [
+        'image: python:3.12-slim',
+        'security_scan:',
+        '  allow_failure: false',
+        '  script:',
+        '    - pytest',
+        'deploy_prod:',
+        '  environment: production',
+        '  rules:',
+        '    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH',
+        '  script:',
+        '    - ./deploy.sh',
+      ].join('\n'));
+      const ca06 = runCiAudit(path.join(t75Root, 'ca06'));
+      const ca06Ok = ca06.exitCode === 0 && ca06.ok === true && ca06.findings.length === 0;
+
+      // CA-07: Dockerfile vulnerable (root + nested)
+      writeT75('ca07/Dockerfile', [
+        'FROM node:latest',
+        'ADD https://example.com/app.tar.gz /app/',
+        'RUN curl -fsSL https://example.com/install.sh | bash',
+      ].join('\n'));
+      writeT75('ca07/services/api/Dockerfile', [
+        'FROM python:3.12-slim',
+        'USER root',
+      ].join('\n'));
+      const ca07 = runCiAudit(path.join(t75Root, 'ca07'));
+      const ca07Rules = new Set(ca07.findings.map((f) => f.ruleId));
+      const ca07Ok = ca07.exitCode === 1 && ca07.ok === false && ca07.filesScanned === 2
+        && ['docker-unpinned-base', 'docker-missing-non-root-user', 'docker-curl-pipe-shell', 'docker-add-remote-url'].every((r) => ca07Rules.has(r));
+
+      // CA-08: Dockerfile hardened multi-stage (stage alias not flagged)
+      const ca08Docker = writeT75('ca08/Dockerfile', [
+        'FROM node:20.18-alpine AS builder',
+        'WORKDIR /app',
+        'COPY package.json .',
+        'FROM builder AS final',
+        'USER node',
+      ].join('\n'));
+      const ca08 = runCiAudit(path.join(t75Root, 'ca08'));
+      const ca08Ok = ca08.exitCode === 0 && ca08.ok === true && ca08.findings.length === 0;
+
+      // CA-09: Single-file target
+      const ca09a = runCiAudit(ca08Docker);
+      const ca09b = runCiAudit(ca02GoodFile);
+      const ca09Ok = ca09a.filesScanned === 1 && ca09a.providers.includes('dockerfile') && ca09a.exitCode === 0
+        && ca09b.filesScanned === 1 && ca09b.providers.includes('github_actions') && ca09b.exitCode === 0;
+
+      // CA-10: Malformed / empty YAML fail-safe
+      writeT75('ca10/.github/workflows/empty.yml', '');
+      writeT75('ca10/.github/workflows/broken.yml', ':::[\n\tbad: [unclosed');
+      const ca10 = runCiAudit(path.join(t75Root, 'ca10'));
+      const ca10Ok = ca10.exitCode === 0 && ca10.ok === true
+        && ca10.warnings.some((w) => w.startsWith('empty_file:'))
+        && ca10.warnings.some((w) => w.startsWith('malformed_yaml:'));
+
+      // CA-11: Symlink / path-escape safety (directory skip vs direct escape exit 2)
+      const ca11Outside = writeT75('ca11-outside/secret.yml', 'on: pull_request_target\npermissions: write-all\n');
+      const ca11Repo = path.join(t75Root, 'ca11-repo');
+      fs.mkdirSync(path.join(ca11Repo, '.github', 'workflows'), { recursive: true });
+      const ca11EscapeLink = path.join(ca11Repo, '.github', 'workflows', 'escape.yml');
+      let ca11Ok = true;
+      try {
+        fs.symlinkSync(ca11Outside, ca11EscapeLink);
+        const ca11DirRes = runCiAudit(ca11Repo);
+        const ca11DirectRes = runCiAudit(ca11EscapeLink, { rootDir: ca11Repo });
+        ca11Ok = ca11DirRes.exitCode === 0 && ca11DirRes.filesScanned === 0
+          && ca11DirRes.warnings.some((w) => w.startsWith('symlink_skipped:'))
+          && ca11DirectRes.exitCode === 2 && ca11DirectRes.ok === false && ca11DirectRes.error === 'symlink_escape';
+      } catch { /* fail open: Windows without symlink privilege skips symlink probe */
+        ca11Ok = process.platform === 'win32';
+      }
+
+      // CA-12: Advisory-only severity exit code (low/medium only => exit 0)
+      writeT75('ca12/.github/workflows/advisory.yml', [
+        'name: Advisory',
+        'on: [push]',
+        'permissions:',
+        '  contents: read',
+        'concurrency:',
+        '  group: adv-${{ github.ref }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  lint:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: echo ok',
+      ].join('\n'));
+      const ca12 = runCiAudit(path.join(t75Root, 'ca12'));
+      const ca12Ok = ca12.exitCode === 0 && ca12.ok === true
+        && ca12.summary.low >= 1 && ca12.summary.critical === 0 && ca12.summary.high === 0;
+
+      // CA-13: Invalid CLI usage & -C <dir> <relPath>
+      const ca13BadFlag = runHookCli(['ci-audit', '--unknown-flag', '--json']);
+      const ca13Missing = runHookCli(['ci-audit', path.join(t75Root, 'nonexistent-dir-xyz'), '--json']);
+      const ca13RelC = runHookCli(['ci-audit', '-C', path.join(t75Root, 'ca08'), 'Dockerfile', '--json']);
+      const ca13RelJson = JSON.parse(ca13RelC.stdout.trim() || '{}');
+      const ca13Ok = ca13BadFlag.status === 2 && ca13Missing.status === 2
+        && ca13RelC.status === 0 && ca13RelJson.ok === true && ca13RelJson.filesScanned === 1;
+
+      // CA-14: Repo self-dogfooding
+      const ca14 = runCiAudit(path.join(pluginRoot, '.github', 'workflows', 'ci.yml'));
+      const ca14Ok = ca14.exitCode === 0 && ca14.ok === true && ca14.filesScanned === 1 && ca14.findings.length === 0;
+
+      // CT-01: GitHub Actions log with OOM precedence, error annotation, quoted+unquoted secret & home scrubbing
+      const ct01Log = writeT75('logs/ct01.log', [
+        '##[group]Run npm test',
+        `::error file=src/app.ts,line=18::FATAL ERROR: Reached heap limit in ${fakeHomeDir}/repo/src/app.ts`,
+        `Using token="${fakeGhp}" and API_KEY=${fakeTriageUnquoted}`,
+        'npm ERR! code 1',
+        '##[error]Process completed with exit code 137.',
+      ].join('\n'));
+      const ct01 = runCiTriage(ct01Log);
+      const ct01Json = JSON.stringify(ct01);
+      const ct01Ok = ct01.exitCode === 0 && ct01.ok === true && ct01.provider === 'github'
+        && ct01.root_category === 'oom_137' && ct01.exit_code === 137
+        && ct01.error_annotations.some((a) => a.file === 'src/app.ts' && a.line === 18)
+        && !ct01Json.includes(fakeGhp) && !ct01Json.includes(fakeTriageUnquoted) && !ct01Json.includes(fakeHomeDir)
+        && ct01Json.includes('<HOME>');
+
+      // CT-02: Bitbucket Pipelines
+      const ct02Log = writeT75('logs/ct02.log', "Build setup\n+ pytest -q\nContainer 'docker' exceeded memory limit.\nBuild teardown\n");
+      const ct02 = runCiTriage(ct02Log);
+      const ct02Ok = ct02.provider === 'bitbucket' && ct02.root_category === 'oom_137'
+        && Boolean(ct02.failure_sig) && Boolean(ct02.next_action);
+
+      // CT-03: GitLab CI timeout
+      const ct03Log = writeT75('logs/ct03.log', 'Running with gitlab-runner 16.0\nsection_start:1700:step_script\nERROR: Job failed: execution took longer than 1h0m0s seconds\n');
+      const ct03 = runCiTriage(ct03Log);
+      const ct03Ok = ct03.provider === 'gitlab' && ct03.root_category === 'timeout';
+
+      // CT-04..CT-09: Category coverage & failure_sig stability
+      const ct04 = runCiTriage(writeT75('logs/ct04.log', '##[error]Resource not accessible by integration\nremote: Permission denied (publickey)\n'));
+      const ct05 = runCiTriage(writeT75('logs/ct05.log', 'npm ERR! ERESOLVE unable to resolve dependency tree\nERR_PNPM_OUTDATED_LOCKFILE\n'));
+      const ct06 = runCiTriage(writeT75('logs/ct06.log', "src/index.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n"));
+      const ct07 = runCiTriage(writeT75('logs/ct07.log', 'SyntaxError: Unexpected token\nfailed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 2\n'));
+      const ct08a = runCiTriage(writeT75('logs/ct08a.log', '2026-12-01T10:00:01Z (node:1111) FAIL tests/auth.test.ts\nAssertionError: expected 200 to equal 401\n'));
+      const ct08b = runCiTriage(writeT75('logs/ct08b.log', '2026-12-02T22:15:09Z (node:9999) FAIL tests/auth.test.ts\nAssertionError: expected 200 to equal 401\n'));
+      const ct09 = runCiTriage(writeT75('logs/ct09.log', '##[error]The runner has received a shutdown signal.\nno space left on device\n'));
+      const ctMidOk = ct04.root_category === 'auth_secret'
+        && ct05.root_category === 'dependency_install'
+        && ct06.root_category === 'lint_typecheck' && Boolean(ct06.failure_sig)
+        && ct07.root_category === 'build_compile' && ct07.exit_code === 2
+        && ct08a.root_category === 'test_failure' && ct08a.failure_sig === ct08b.failure_sig
+        && ct09.root_category === 'infra_runner';
+
+      // CT-10: Generic fallback via stdin (-)
+      const ct10Cli = runHookCli(['ci-triage', '-', '--provider', 'auto', '--json'], { input: 'weird custom failure output without markers\n' });
+      const ct10 = JSON.parse(ct10Cli.stdout.trim() || '{}');
+      const ct10Ok = ct10Cli.status === 0 && ct10.exitCode === 0 && ct10.provider === 'generic'
+        && ct10.root_category === 'unknown' && Boolean(ct10.next_action);
+
+      // CT-11: Empty log & explicit --provider
+      const ct11Cli = runHookCli(['ci-triage', '-', '--provider', 'bitbucket', '--json'], { input: '' });
+      const ct11 = JSON.parse(ct11Cli.stdout.trim() || '{}');
+      const ct11Ok = ct11Cli.status === 0 && ct11.ok === true && ct11.provider === 'bitbucket'
+        && ct11.root_category === 'unknown' && Array.isArray(ct11.warnings) && ct11.warnings.includes('empty_log');
+
+      // CT-12: Invalid provider / missing log file
+      const ct12BadProv = runHookCli(['ci-triage', '--provider', 'bogus', '--json']);
+      const ct12Missing = runHookCli(['ci-triage', path.join(t75Root, 'nonexistent-log.txt'), '--json']);
+      const ct12Ok = ct12BadProv.status === 2 && ct12Missing.status === 2;
+
+      // CA-15/CT-13 Regression: Linear ReDoS bound (<500 ms on 50 KB dashed line)
+      const redosLine = `${'a-'.repeat(25000)}x`;
+      const redosAuditFile = writeT75('ca15/bitbucket-pipelines.yml', [
+        'image: node:20.18.0-alpine',
+        'options:',
+        '  max-time: 15',
+        'pipelines:',
+        '  default:',
+        '    - step:',
+        '        script:',
+        `          - ${redosLine}`,
+      ].join('\n'));
+      const tRedosTriage0 = Date.now();
+      const redosTriageRes = runCiTriage('-', { text: `##[error]${redosLine}\n` });
+      const redosTriageMs = Date.now() - tRedosTriage0;
+      const tRedosAudit0 = Date.now();
+      const redosAuditRes = runCiAudit(redosAuditFile);
+      const redosAuditMs = Date.now() - tRedosAudit0;
+      const regRedosOk = redosTriageRes.ok === true && redosAuditRes.ok === true
+        && redosTriageMs < 500 && redosAuditMs < 500;
+
+      // CA-16 Regression: Intermediate symlink escape via `ci-audit -C <dir> <relPath>`
+      let regIntSymlinkOk = true;
+      try {
+        const outsideWfDir = path.join(t75Root, 'ca16-outside');
+        writeT75('ca16-outside/bad.yml', 'on: pull_request_target\npermissions: write-all\n');
+        const ca16Repo = path.join(t75Root, 'ca16-repo');
+        fs.mkdirSync(path.join(ca16Repo, '.github'), { recursive: true });
+        fs.symlinkSync(outsideWfDir, path.join(ca16Repo, '.github', 'workflows'));
+        const ca16Cli = runHookCli(['ci-audit', '-C', ca16Repo, '.github/workflows/bad.yml', '--json']);
+        const ca16Json = JSON.parse(ca16Cli.stdout.trim() || '{}');
+        regIntSymlinkOk = ca16Cli.status === 2 && ca16Json.ok === false
+          && ca16Json.exitCode === 2 && ca16Json.error === 'symlink_escape';
+      } catch { /* fail open: Windows without symlink privilege skips symlink probe */
+        regIntSymlinkOk = process.platform === 'win32';
+      }
+
+      // CA-17 Regression: Quoted GHA "on":, GitLab colon job names, & Bitbucket `- |` block scripts
+      writeT75('ca17-gha/.github/workflows/quoted-on.yml', [
+        'name: Quoted On',
+        '"on": pull_request_target',
+        'permissions:',
+        '  contents: read',
+        'concurrency:',
+        '  group: ci-${{ github.ref }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  test:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567',
+        '        with:',
+        '          persist-credentials: false',
+        '          ref: ${{ github.event.pull_request.head.sha }}',
+      ].join('\n'));
+      const ca17Gha = runCiAudit(path.join(t75Root, 'ca17-gha'));
+      const ca17GhaRules = new Set(ca17Gha.findings.map((f) => f.ruleId));
+
+      writeT75('ca17-gl/.gitlab-ci.yml', [
+        'image: python:3.12-slim',
+        'test:security:',
+        '  allow_failure: true',
+        '  script:',
+        '    - pytest',
+        'deploy:prod:',
+        '  script:',
+        '    - ./deploy.sh',
+      ].join('\n'));
+      const ca17Gl = runCiAudit(path.join(t75Root, 'ca17-gl'));
+      const ca17GlRules = new Set(ca17Gl.findings.map((f) => f.ruleId));
+
+      writeT75('ca17-bb/bitbucket-pipelines.yml', [
+        'image: node:20.18.0-alpine',
+        'options:',
+        '  max-time: 15',
+        'pipelines:',
+        '  default:',
+        '    - step:',
+        '        script:',
+        '          - |',
+        '            npm ci',
+        `            export TOKEN=${fakeGhp}`,
+      ].join('\n'));
+      const ca17Bb = runCiAudit(path.join(t75Root, 'ca17-bb'));
+      const ca17BbRules = new Set(ca17Bb.findings.map((f) => f.ruleId));
+      const ca17BbJson = JSON.stringify(ca17Bb);
+
+      const regYamlOk = ca17GhaRules.has('gha-pr-target-head-checkout')
+        && ca17GlRules.has('gl-allow-failure-on-gate') && ca17GlRules.has('gl-unprotected-deploy-rules')
+        && ca17BbRules.has('bb-hardcoded-secret') && ca17BbRules.has('bb-missing-caches')
+        && !ca17BbJson.includes(fakeGhp);
+
+      const auditOk = ca01Ok && ca02Ok && ca03Ok && ca04Ok && ca05Ok && ca06Ok && ca07Ok && ca08Ok && ca09Ok && ca10Ok && ca11Ok && ca12Ok && ca13Ok && ca14Ok;
+      const triageOk = ct01Ok && ct02Ok && ct03Ok && ctMidOk && ct10Ok && ct11Ok && ct12Ok;
+      t75Ok = auditOk && triageOk && regRedosOk && regIntSymlinkOk && regYamlOk;
+      t75Detail = `ca=${[ca01Ok, ca02Ok, ca03Ok, ca04Ok, ca05Ok, ca06Ok, ca07Ok, ca08Ok, ca09Ok, ca10Ok, ca11Ok, ca12Ok, ca13Ok, ca14Ok].map((v, i) => (v ? '' : `CA${i + 1}`)).filter(Boolean).join(',') || 'all14'} ct=${[ct01Ok, ct02Ok, ct03Ok, ctMidOk, ct10Ok, ct11Ok, ct12Ok].map((v, i) => (v ? '' : `CT${i + 1}`)).filter(Boolean).join(',') || 'all12'} reg=${[regRedosOk ? '' : `redos(${redosTriageMs}ms/${redosAuditMs}ms)`, regIntSymlinkOk ? '' : 'intSymlink', regYamlOk ? '' : 'yaml'].filter(Boolean).join(',') || `ok(${redosTriageMs}ms/${redosAuditMs}ms)`}`;
+    } catch (e) { /* fail open: capture T75 error detail */
+      t75Detail = e instanceof Error ? e.message : String(e);
+    } finally {
+      fs.rmSync(t75Root, { recursive: true, force: true });
+    }
+    check('T75: Offline deterministic ci-audit (CA-01..CA-14) & ci-triage (CT-01..CT-12) fixtures pass with redaction and symlink safety', t75Ok, t75Detail);
+
+    // T76: $ci skill contract, reference playbooks, Ask-First remote mutation guardrails, EXPLICIT_ONLY_SKILLS, & $pr T34 ban
+    let t76Ok = false;
+    let t76Detail = '';
+    try {
+      const ciSkillDir = path.join(pluginRoot, 'skills', 'ci');
+      const ciSkillPath = path.join(ciSkillDir, 'SKILL.md');
+      const ciProvidersPath = path.join(ciSkillDir, 'references', 'providers.md');
+      const ciDebugPath = path.join(ciSkillDir, 'references', 'debugging-and-hardening.md');
+      const ciVal = await validateSkillDirectory(ciSkillDir, { strict: true });
+      const ciMd = readFixture(ciSkillPath);
+      const ciProvidersMd = readFixture(ciProvidersPath);
+      const ciDebugMd = readFixture(ciDebugPath);
+      const prMd = readFixture(path.join(pluginRoot, 'skills', 'pr', 'SKILL.md'));
+      const ciFmDescMatch = ciMd.match(/^description:\s*(.*)$/m);
+      const ciDescLen = ciFmDescMatch ? ciFmDescMatch[1].length : 0;
+      const hasAllModes = ['--scaffold', '--run', '--debug', '--fix', '--audit', '--harden'].every((m) => ciMd.includes(m));
+      const hasCliRefs = ciMd.includes('ci-audit') && ciMd.includes('ci-triage');
+      const hasAskFirstRemote = /Ask First/i.test(ciMd)
+        && ciMd.includes('gh workflow run')
+        && ciMd.includes('gh run ' + 'rerun')
+        && ciMd.includes('gh run cancel')
+        && ciMd.includes('git push');
+      const refsExistAndBounded = fs.existsSync(ciProvidersPath) && fs.existsSync(ciDebugPath)
+        && Buffer.byteLength(ciProvidersMd, 'utf8') < 40_000
+        && Buffer.byteLength(ciDebugMd, 'utf8') < 40_000
+        && /##\s+Contents\b/i.test(ciProvidersMd)
+        && /##\s+Contents\b/i.test(ciDebugMd)
+        && /GitHub Actions[\s\S]*Bitbucket Pipelines[\s\S]*GitLab CI/i.test(ciProvidersMd);
+      const prBanPreserved = !prMd.includes('gh run ' + 'rerun');
+      t76Ok = ciVal.ok === true && (ciVal.errors || []).length === 0 && (ciVal.warnings || []).length === 0
+        && Buffer.byteLength(ciMd, 'utf8') <= 19_000
+        && ciDescLen > 0 && ciDescLen <= 220
+        && hasAllModes && hasCliRefs && hasAskFirstRemote && refsExistAndBounded
+        && EXPLICIT_ONLY_SKILLS.has('ci')
+        && prBanPreserved;
+      t76Detail = `strict=${ciVal.ok} descLen=${ciDescLen} modes=${hasAllModes} askFirst=${hasAskFirstRemote} refs=${refsExistAndBounded} explicitOnly=${EXPLICIT_ONLY_SKILLS.has('ci')} prBan=${prBanPreserved}`;
+    } catch (e) { /* fail open: capture T76 error detail */
+      t76Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T76: $ci skill contract, reference playbooks, Ask-First remote guardrails, EXPLICIT_ONLY_SKILLS, and $pr T34 ban pass', t76Ok, t76Detail);
+
+    // T77: 20-agent roster & 9 upgraded agent contract markers with zero provenance/path leaks
+    let t77Ok = false;
+    let t77Detail = '';
+    try {
+      const agentsDir77 = path.join(pluginRoot, 'agents');
+      const agentFiles77 = fs.readdirSync(agentsDir77).filter((f) => f.endsWith('.md')).sort();
+      const readAg = (name) => readFixture(path.join(agentsDir77, `${name}.md`));
+      const newAgentSpecs = ['database-specialist', 'sre-engineer'].every((role) => {
+        const raw = readAg(role);
+        const fm = validateFrontmatterYaml(
+          raw,
+          ['name', 'description', 'subagent', 'mainAgent', 'tools', 'model', 'commandExecutionPolicy'],
+          ['name', 'description'],
+          { arrayKeys: ['tools'] },
+        );
+        return fm.ok && fm.fields.subagent === 'true' && fm.fields.mainAgent === 'false'
+          && fm.fields.commandExecutionPolicy === 'sandbox'
+          && !fm.fields.model
+          && JSON.stringify(fm.fields.tools) === JSON.stringify(['read_file', 'run_command', 'manage_task', 'search_web'])
+          && raw.includes('<antigravity_runtime>');
+      });
+      const dbTxt = readAg('database-specialist');
+      const sreTxt = readAg('sre-engineer');
+      const crTxt = readAg('code-reviewer');
+      const rqaTxt = readAg('runtime-qa');
+      const visTxt = readAg('vision');
+      const devTxt = readAg('devops-engineer');
+      const docTxt = readAg('doc-steward');
+      const arcTxt = readAg('architect');
+      const expTxt = readAg('explore');
+      const plnTxt = readAg('planner');
+      const secTxt = readAg('security-reviewer');
+      const markers = {
+        db: /EXPLAIN/i.test(dbTxt) && /CONCURRENTLY/i.test(dbTxt) && /RPO/i.test(dbTxt) && /RTO/i.test(dbTxt) && /PASS\s*\|\s*WATCH\s*\|\s*BLOCK/.test(dbTxt),
+        sre: /\bSLO/i.test(sreTxt) && /\bSLI/i.test(sreTxt) && /error budget/i.test(sreTxt) && /HEALTHY\s*\|\s*DEGRADED\s*\|\s*INCIDENT_CONTAINMENT_REQUIRED/.test(sreTxt),
+        cr: crTxt.includes('1.00') && /Retracted Claims/i.test(crTxt) && /Unit-Inventory/i.test(crTxt),
+        rqa: /Required-State Matrix/i.test(rqaTxt) && /Dead-Control/i.test(rqaTxt) && /Keyboard/i.test(rqaTxt) && /ARIA/i.test(rqaTxt),
+        vis: /Documented-Flow Parity/i.test(visTxt) && /Directional/i.test(visTxt),
+        dev: /Normal/i.test(devTxt) && /Failure/i.test(devTxt) && /Rollback/i.test(devTxt) && /Docker/i.test(devTxt) && /Terraform/i.test(devTxt) && /Kubernetes/i.test(devTxt) && devTxt.includes('ci-audit') && devTxt.includes('ci-triage'),
+        doc: /Verbatim/i.test(docTxt) && /Clich/i.test(docTxt),
+        arc: /Transport/i.test(arcTxt) && /Storage/i.test(arcTxt) && /Shared-DB/i.test(arcTxt) && /Strangler/i.test(arcTxt),
+        exp: expTxt.includes('DEFINITIVE') && expTxt.includes('LIKELY') && /Confidence-Drop/i.test(expTxt),
+        pln: /Solution-Free Restatement/i.test(plnTxt) && /Do Nothing/i.test(plnTxt) && plnTxt.includes('Capability Map DAG') && plnTxt.includes('Must Be True') && plnTxt.includes('Always / Ask First / Never') && plnTxt.includes('3-Question Predictability Check'),
+        sec: /consent/i.test(secTxt) && /\bDSR\b/.test(secTxt) && /regulatory must/i.test(secTxt) && /best practice/i.test(secTxt),
+      };
+      const failedMarkers = Object.entries(markers).filter(([, ok]) => !ok).map(([k]) => k);
+      t77Ok = agentFiles77.length === 20
+        && newAgentSpecs
+        && failedMarkers.length === 0
+        && provenanceViolations.length === 0
+        && retiredViolations.length === 0
+        && pathLeaks.length === 0;
+      t77Detail = `count=${agentFiles77.length} newSpecs=${newAgentSpecs} failed=${failedMarkers.join(',') || 'none'}`;
+    } catch (e) { /* fail open: capture T77 error detail */
+      t77Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T77: 20-agent roster & 9 upgraded agent contract markers pass with zero provenance/path leaks', t77Ok, t77Detail);
 
     const leaked = fs.existsSync(path.join(defaultTmpRuntime, `${conv}.routing.json`));
     check('selftest isolates runtime files from system tmpdir', !leaked);

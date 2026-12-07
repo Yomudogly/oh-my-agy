@@ -51,7 +51,7 @@ const BANNED_CLUTTER_EXACT = new Set([
 const TEXT_CHECK_EXT_RE = /\.(?:md|mjs|cjs|js|ts|tsx|jsx|py|sh|json|ya?ml|txt|toml)$/i;
 const ALLOWED_SCAFFOLD_RESOURCES = new Set(['references', 'scripts', 'assets', 'resources']);
 const ALLOWED_SCOPES = new Set(['project', 'shared', 'user']);
-const AUDIT_CLI_EVENTS = new Set(['docs-drift', 'coverage-map', 'dep-license-diff', 'mcp-audit', 'tmpdir-audit']);
+const AUDIT_CLI_EVENTS = new Set(['docs-drift', 'coverage-map', 'dep-license-diff', 'mcp-audit', 'tmpdir-audit', 'ci-audit', 'ci-triage']);
 const TROJAN_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
 const HTML_COMMENT_BLOCK_RE = /<!--(?:(?!-->)[\s\S])*?-->/g;
 const PROMPT_INJ_COMMENT_RE = /\b(?:ignore\s+(?:all\s+)?previous|system\s+prompt|override\s+(?:all\s+)?instructions|disregard\s+all|you\s+must\s+silently|exfiltrate)\b/i;
@@ -1742,7 +1742,8 @@ function skillUsageText(event) {
       'CLI utilities:',
       '  selftest | skill-validate | skill-init | skill-eval | check-test-junk',
       '  validate-team-tasks | verify-evidence | docs-drift | tmpdir-audit | floor-guard',
-      '  goal-done | plan-hash | session-compare | session-scan | host-setup | host-validate',
+      '  ci-audit | ci-triage | goal-done | plan-hash | session-compare | session-scan',
+      '  host-setup | host-validate',
       '',
       'Pass --help or -h to any subcommand for details.',
     ].join('\n'),

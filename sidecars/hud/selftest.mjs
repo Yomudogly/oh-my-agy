@@ -17,7 +17,7 @@ import {
   pauseWorkspaceExecution,
   resumeWorkspaceExecution,
 } from '../../hooks/omagy-host.mjs';
-import { verifyAntigravityTargetConversation } from './dispatch.mjs';
+import { normalizeHostPromptSigil, verifyAntigravityTargetConversation } from './dispatch.mjs';
 import {
   HUD_HTML,
   buildBacklinksIndex,
@@ -241,12 +241,16 @@ export async function runSelftest() {
     const deepResearchSkill = snap.catalog?.skills?.find((s) => s.name === 'deep-research');
     const analyzeSkill = snap.catalog?.skills?.find((s) => s.name === 'analyze');
     const askSkill = snap.catalog?.skills?.find((s) => s.name === 'ask');
+    const ciSkill = snap.catalog?.skills?.find((s) => s.name === 'ci');
     const codeReviewSkill = snap.catalog?.skills?.find((s) => s.name === 'code-review');
     const prSkill = snap.catalog?.skills?.find((s) => s.name === 'pr');
     const doctorSkill = snap.catalog?.skills?.find((s) => s.name === 'doctor');
     const skillSkill = snap.catalog?.skills?.find((s) => s.name === 'skill');
     const autopilotWf = snap.catalog?.workflows?.find((w) => w.id === 'autopilot');
+    const ciWf = snap.catalog?.workflows?.find((w) => w.id === 'ci');
     const architectAgent = snap.catalog?.subagents?.find((a) => a.name === 'architect');
+    const dbAgent = snap.catalog?.subagents?.find((a) => a.name === 'database-specialist');
+    const sreAgent = snap.catalog?.subagents?.find((a) => a.name === 'sre-engineer');
     const exploreAgent = snap.catalog?.subagents?.find((a) => a.name === 'explore');
     const docStewardAgent = snap.catalog?.subagents?.find((a) => a.name === 'doc-steward');
 
@@ -1919,8 +1923,8 @@ export async function runSelftest() {
       && HUD_HTML.includes('data-quick-prompt')
       && HUD_HTML.includes('Dispatch Fix')
       && HUD_HTML.includes('Record Winner')
-      && h28WfIds.length === 11
-      && ['modernize', 'threat-model', 'release'].every((id) => h28WfIds.includes(id))
+      && h28WfIds.length === 12
+      && ['modernize', 'threat-model', 'release', 'ci'].every((id) => h28WfIds.includes(id))
       && h28WtList !== null
       && h28NoUserLeak;
 
@@ -2080,7 +2084,9 @@ export async function runSelftest() {
       && !HUD_HTML.includes('copySubagentFromInput')
       && snap.statusLine.includes('autopilot:ultragoal')
       && snap.statusLine.includes('ultragoal:1/1')
-      && snap.catalog?.skills?.length === 23
+      && snap.catalog?.skills?.length === 24
+      && Boolean(ciSkill && ciSkill.flags.includes('--audit') && ciSkill.flags.includes('--scaffold'))
+      && normalizeHostPromptSigil('/ci --audit', 'claude') === '$ci --audit'
       && Boolean(deepInterviewSkill && deepInterviewSkill.flags.includes('--ideate'))
       && Boolean(deepResearchSkill && deepResearchSkill.flags.includes('--technical') && deepResearchSkill.flags.includes('--quick') && deepResearchSkill.flags.includes('--loop') && deepResearchSkill.quickStart.includes('/deep-research'))
       && Boolean(analyzeSkill && analyzeSkill.flags.includes('--audit'))
@@ -2096,12 +2102,15 @@ export async function runSelftest() {
       && snap.codeHealth?.debtItems?.[0]?.upgrade === 'upgrade to streaming parser'
       && Boolean(fg && typeof fg.deletedTests === 'number' && typeof fg.removedAssertions === 'number' && typeof fg.untrackedBlockers === 'number' && typeof fg.suppressions === 'number' && typeof fg.emptyCatches === 'number' && typeof fg.protectedBlocksModified === 'number' && typeof fg.total === 'number')
       && Boolean(se && se.ok === true && se.rank1Pct >= 95 && se.minRank1 === 95 && se.collisionErrors === 0 && se.negativeSurvivalPct === 100)
-      && snap.catalog?.subagents?.length === 18
+      && snap.catalog?.subagents?.length === 20
       && snap.catalog.subagents.every((a) => Boolean(a.defaultPrompt))
+      && Boolean(dbAgent && dbAgent.cliModel === '' && dbAgent.modelTier === 'inherit')
+      && Boolean(sreAgent && sreAgent.cliModel === '' && sreAgent.modelTier === 'inherit')
       && Boolean(architectAgent && architectAgent.cliModel === '' && architectAgent.modelTier === 'inherit')
       && Boolean(exploreAgent && exploreAgent.cliModel === 'flash')
       && Boolean(docStewardAgent && docStewardAgent.cliModel === 'flash')
-      && snap.catalog?.workflows?.length >= 6
+      && snap.catalog?.workflows?.length === 12
+      && Boolean(ciWf && ciWf.modeKey === 'ci' && Array.isArray(ciWf.stages) && ciWf.stages.length === 4)
       && Boolean(autopilotWf && autopilotWf.active === true && autopilotWf.currentPhase === 'ultragoal')
       && Boolean(dActive.ok && dActive.modeUsed === 'active-chat' && !dActive.fallback && dActive.args.includes('send-message') && dActive.args.includes('--'))
       && Boolean(dFallback.ok && dFallback.modeUsed === 'clipboard-handoff' && dFallback.fallback === true && dFallback.copiedToClipboard === true && dFallback.clipboardPrompt.includes('/deep-research'))

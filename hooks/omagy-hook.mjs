@@ -51,7 +51,7 @@ export function hardenWindowsExeSearch() {
 hardenWindowsExeSearch();
 
 export const SKILLS = [
-  'ai-slop-cleaner', 'analyze', 'ask', 'autopilot', 'cancel', 'code-review',
+  'ai-slop-cleaner', 'analyze', 'ask', 'autopilot', 'cancel', 'ci', 'code-review',
   'deep-interview', 'deep-research', 'doctor', 'hud', 'loft', 'modernize',
   'performance-goal', 'pr', 'ralplan', 'release', 'skill', 'team',
   'threat-model', 'ultragoal', 'ultraqa', 'visual-ralph', 'wiki',

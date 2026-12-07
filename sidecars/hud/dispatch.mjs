@@ -12,7 +12,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const CLAUDE_MODEL_MAP = { flash_lite: 'haiku', flash: 'haiku', pro: 'opus' };
 const CODEX_WRITE_ROLES = new Set(['executor', 'debugger', 'designer', 'test-engineer', 'devops-engineer', 'doc-steward']);
 const OMAGY_SKILL_SLUGS = new Set([
-  'ai-slop-cleaner', 'analyze', 'ask', 'autopilot', 'cancel', 'code-review',
+  'ai-slop-cleaner', 'analyze', 'ask', 'autopilot', 'cancel', 'ci', 'code-review',
   'deep-interview', 'deep-research', 'doctor', 'hud', 'loft', 'modernize',
   'performance-goal', 'pr', 'ralplan', 'release', 'skill', 'team',
   'threat-model', 'ultragoal', 'ultraqa', 'visual-ralph', 'wiki',

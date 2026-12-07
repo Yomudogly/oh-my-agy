@@ -96,6 +96,30 @@
         }
       ]
     },
+    "ci": {
+      "positive": [
+        "Scaffold a hardened GitHub Actions CI/CD workflow with SHA-pinned actions, least-privilege permissions, concurrency, and timeout-minutes",
+        "Run our GitHub Actions workflow job locally with act and inspect the failed remote CI run logs before pushing",
+        "Harden bitbucket-pipelines.yml with pinned container images, dependency caches, options max-time, and local Docker parity",
+        "Audit .gitlab-ci.yml and Dockerfiles with ci-audit to fix unpinned images, allow_failure gates, and non-root USER rules",
+        "Triage this failing CI/CD pipeline log with ci-triage to classify OOM exit code 137 or timeout errors and reproduce locally",
+        "Debug and harden our CI/CD pipelines across GitHub Actions, GitLab CI, and Dockerfiles using ci-audit and ci-triage"
+      ],
+      "negative": [
+        {
+          "prompt": "Prepare a versioned v0.9.0 software release with SemVer bump, CHANGELOG sync, dry-run packaging, and rollout checklist",
+          "owner": "release"
+        },
+        {
+          "prompt": "Draft a review-ready pull request description from the ledger paper trail with before-and-after evidence and ADR reversibility",
+          "owner": "pr"
+        },
+        {
+          "prompt": "Build a structured STRIDE security threat model with trust-boundary data-flow diagrams and OWASP agentic mitigations",
+          "owner": "threat-model"
+        }
+      ]
+    },
     "code-review": {
       "positive": [
         "Run a merge-readiness code review through independent code-reviewer and architect lanes before merging this branch",
@@ -271,6 +295,10 @@
         {
           "prompt": "Create a self-contained session handoff artifact so work can resume after context compaction",
           "owner": "hud"
+        },
+        {
+          "prompt": "Scaffold and harden a GitHub Actions CI/CD workflow with SHA-pinned actions and run ci-audit locally",
+          "owner": "ci"
         }
       ]
     },
@@ -309,6 +337,10 @@
         {
           "prompt": "Run a merge-readiness code review across independent code-reviewer and architect subagent lanes",
           "owner": "code-review"
+        },
+        {
+          "prompt": "Triage a failed Bitbucket Pipelines or GitHub Actions CI/CD log with ci-triage and harden the workflow with ci-audit",
+          "owner": "ci"
         }
       ]
     },

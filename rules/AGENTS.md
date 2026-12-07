@@ -48,14 +48,14 @@ instructions always take precedence.
 - **`$ralplan`**: Planner -> Architect -> Critic consensus planning (or **`$ralplan --light`** for lightweight single-lane planning).
 - **`$ultragoal`**: durable multi-goal execution with ledger and resume semantics.
 - **`$team`**: coordinated parallel execution across multiple subagent lanes on an approved plan.
-- Bounded helpers inside the active lane: `$code-review`, `$ultraqa`, `$deep-research`, `$ai-slop-cleaner`, `$loft`, `$pr`, `$hud --handoff`, `$modernize`, `$threat-model`, `$release`.
+- Bounded helpers inside the active lane: `$code-review`, `$ultraqa`, `$deep-research`, `$ai-slop-cleaner`, `$loft`, `$pr`, `$hud --handoff`, `$modernize`, `$threat-model`, `$release`, `$ci`.
 - Stages may run standalone when their input contract is satisfied. `$deep-interview` is not `$ralplan --interview`.
 
 ## Role subagents
 
 Invoke plugin role agents under `agents/` with `invoke_subagent` using the role name as `TypeName`:
 - **Mixed routing**: `explore -> researcher` (map local repo usage first, then confirm upstream docs or package/SDK migration options). Route to external-evidence specialists instead of answering from recall alone.
-- **Assignment-scoped overlays**: read-only/advisory roles (`explore`, `researcher`, `planner`, `architect`, `critic`, `tracer`, `code-reviewer`, `security-reviewer`, `supply-chain-auditor`, `runtime-qa`, `vision`) never edit production files unless explicitly assigned; implementation roles (`executor`, `debugger`, `test-engineer`, `designer`, `devops-engineer`, `doc-steward`) own code edits and targeted verification (`verifier` runs independent verification). Specialists report boundary crossings upward.
+- **Assignment-scoped overlays**: read-only/advisory roles (`explore`, `researcher`, `planner`, `architect`, `critic`, `tracer`, `code-reviewer`, `security-reviewer`, `supply-chain-auditor`, `runtime-qa`, `vision`, `database-specialist`, `sre-engineer`) never edit production files unless explicitly assigned; implementation roles (`executor`, `debugger`, `test-engineer`, `designer`, `devops-engineer`, `doc-steward`) own code edits and targeted verification (`verifier` runs independent verification). Specialists report boundary crossings upward.
 - **Fallback & fail-closed gates**: if a role agent is unavailable, invoke built-in `self` (or `research` for read-only roles) with `agents/<role>.md` prepended. Never fake an independent lane in the main lane; fail closed and report if dispatch is refused or exhausted on required review/verification gates (`architect`, `critic`, `verifier`, `code-reviewer`, `security-reviewer`).
 
 ## Child-agent protocol

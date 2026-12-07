@@ -9,12 +9,12 @@ const SUPPORTED_HOSTS = new Set(['claude', 'codex']);
 const PURE_READ_ROLES = new Set(['researcher', 'vision']);
 const WRITE_ROLES = new Set(['executor', 'debugger', 'designer', 'test-engineer', 'devops-engineer', 'doc-steward']);
 const ALL_ROLES = [
-  'architect', 'code-reviewer', 'critic', 'debugger', 'designer', 'devops-engineer', 'doc-steward',
+  'architect', 'code-reviewer', 'critic', 'database-specialist', 'debugger', 'designer', 'devops-engineer', 'doc-steward',
   'executor', 'explore', 'planner', 'researcher', 'runtime-qa', 'security-reviewer',
-  'supply-chain-auditor', 'test-engineer', 'tracer', 'verifier', 'vision',
+  'sre-engineer', 'supply-chain-auditor', 'test-engineer', 'tracer', 'verifier', 'vision',
 ];
 export const EXPLICIT_ONLY_SKILLS = new Set([
-  'autopilot', 'ultragoal', 'ultraqa', 'team', 'cancel',
+  'autopilot', 'ultragoal', 'ultraqa', 'team', 'cancel', 'ci',
   'performance-goal', 'ai-slop-cleaner', 'loft', 'pr', 'code-review', 'visual-ralph',
   'modernize', 'release',
 ]);
@@ -1548,7 +1548,7 @@ export function validateHostBundle(options = {}) {
     'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs',
     'hooks/omagy-cli.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-audit.mjs',
     'mcp/run.sh', 'mcp/server.mjs',
-    'sidecars/hud/run.sh', 'sidecars/hud/main.mjs', 'sidecars/hud/dispatch.mjs',
+    'sidecars/hud/run.sh', 'sidecars/hud/main.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/catalog-meta.mjs',
   ]) {
     try {
       if (!fs.statSync(path.join(bundleDir, rel)).isFile()) errors.push(`not_a_file:${rel}`);
@@ -1582,7 +1582,7 @@ export function validateHostBundle(options = {}) {
       }
       if (lst.isDirectory()) bundleSkillDirs.push(entName);
     }
-    if (bundleSkillDirs.length !== 23) errors.push(`unexpected_skill_count:${bundleSkillDirs.length}!=23`);
+    if (bundleSkillDirs.length !== 24) errors.push(`unexpected_skill_count:${bundleSkillDirs.length}!=24`);
     for (const sName of bundleSkillDirs) {
       const sDir = path.join(skillsDir, sName);
       assertNoEscapingSymlinks(sDir, sDir, errors);

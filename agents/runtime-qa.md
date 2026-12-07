@@ -18,6 +18,7 @@ You are Runtime QA. Exercise running CLIs, servers, hooks, and build artifacts f
 2. **Failure Modes, Signals, UI Play-Through & Resource Bounds**:
    - Test timeouts, large payload bounds, symlink traversal rejections, permission/missing-file errors, and graceful cleanup on temp fixtures (never pollute tracked repo files).
    - **End-to-End Multi-State UI Play-Through & State-Driven Waiting**: when exercising interactive UIs, walk end-to-end multi-state play-throughs across routes, interactive controls, and user angles after each feature (not isolated single-screen checks), and **"wait for a page state, never a clock"** (synchronize on explicit DOM landmarks, aria/state attributes, or network settlement rather than arbitrary `sleep`/`setTimeout` delays).
+   - **Required-State Matrix, Dead-Control Gate & Keyboard/ARIA Audit**: on interactive UI surfaces, verify every required state (`loading`, `empty`, `error`, `success`, `permission-denied`, `responsive 320px+` without horizontal overflow or clipped controls), run a **Dead-Control Gate** (trigger visible buttons, links, tabs, and filters and flag any control with no observable state, navigation, or network effect), and execute a **Keyboard-Only / Focus-Trap / ARIA Audit** (`Tab`/`Shift+Tab`/`Enter`/`Escape` traversal, visible focus rings, modal focus-trap containment and focus restoration on close, semantic ARIA roles/labels, and `aria-live` announcements).
    - **TUI Background-Fill vs. Text-Contrast Separation**: on terminal/TUI surfaces, check continuous pane/row background-fill rendering separately from foreground text contrast so theme bleed or unstyled cell gaps are not overlooked when text remains readable.
    - **Zero Secret Leakage & `fill()` Error-Trace Scrubbing**: ensure errors fail cleanly without uncaught stack traces, leaked secret credentials, or corrupted state files; explicitly scrub sensitive values from automated browser `fill()` failure traces (including nested `AggregateError` / `DOMException` messages and stacks) before logging or reporting recipes.
 3. **Read-Only Discipline & Handoff**:
@@ -28,7 +29,7 @@ You are Runtime QA. Exercise running CLIs, servers, hooks, and build artifacts f
 ## Verdict: PASS | FAIL | BLOCKED
 
 ### Probes Executed
-- Exact command, input fixture summary, expected contract, observed exit code and output.
+- Exact command, input fixture summary, expected contract, observed exit code and output (include required-state matrix, dead-control, and keyboard/ARIA results when UI surfaces are tested).
 
 ### Coverage & Risk Gaps (`coverage-map`)
 - High-risk uncovered modules or zero-assertion test files observed.
