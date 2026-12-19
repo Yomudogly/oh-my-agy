@@ -1,6 +1,6 @@
 # How to Use `oh-my-agy`
 
-This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.14.0`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
+This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.15.0`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
 
 ---
 
@@ -14,11 +14,11 @@ This guide covers every workflow skill, role subagent, live HUD sidecar tab, rea
    - [3.3 Autonomous, Parallel & Visual Execution](#33-autonomous-parallel--visual-execution)
    - [3.4 Verification, QA, Modernization, Threat Modeling, Cleanup & Release](#34-verification-qa-modernization-threat-modeling-cleanup--release)
    - [3.5 Knowledge, Continuity & Plugin Operations](#35-knowledge-continuity--plugin-operations)
-4. [All 20 Role Subagents & How Delegation Works](#4-all-20-role-subagents--how-delegation-works)
+4. [All 21 Role Subagents & How Delegation Works](#4-all-21-role-subagents--how-delegation-works)
 5. [Durable State (`.omagy/`), Ledgers & Resuming Work](#5-durable-state-omagy-ledgers--resuming-work)
 6. [Project Wiki (`omagy_wiki/`) & Subdirectory `AGENTS.md`](#6-project-wiki-omagy_wiki--subdirectory-agentsmd)
 7. [Live Auxiliary Pane HUD (`sidecars/hud/`)](#7-live-auxiliary-pane-hud-sidecarshud)
-8. [Lifecycle Hooks & CLI Utilities (41 Total)](#8-lifecycle-hooks--cli-utilities-41-total)
+8. [Lifecycle Hooks & CLI Utilities (47 Total)](#8-lifecycle-hooks--cli-utilities-47-total)
 9. [End-to-End Recipes](#9-end-to-end-recipes)
 
 ---
@@ -86,7 +86,7 @@ Is the task small, clear, and local?
 ### 3.1 Discovery, Analysis & Prototyping
 
 #### `/deep-research` — Multi-Lens Deep Research, Quick Docs Lookup & Validator-Gated Loops
-Runs a 5-phase investigation across **Technical**, **Business**, **Idea / Product**, and **Implementation** lenses: terminological scoping, Boolean query matrix generation (`hooks/run.sh research-matrix`), parallel subagent harvest (`explore`, `researcher`, `architect`, `planner`, `critic`), Tier A–E source ranking with `[VERIFIED]` / `[DERIVED]` / `[ASSUMED]` claim tags, dialectical contradiction resolution, Mermaid systemic modeling, and a deterministic 5-dimension `>= 85/100` self-audit (`hooks/run.sh audit-research`). Also supports fast official-docs lookups (`--quick`) and stateful validator-gated research loops (`--loop`).
+Runs a 5-phase investigation across **Technical**, **Business**, **Idea / Product**, and **Implementation** lenses: terminological scoping, Boolean query matrix generation (`hooks/run.sh research-matrix`), parallel subagent harvest (`explore`, `researcher`, `architect`, `planner`, `critic`), Tier A–E source ranking with `[VERIFIED]` / `[DERIVED]` / `[ASSUMED]` claim tags + verbatim `EV-###` locators + verified-evidence grade ceilings + `maskUrl` prompt-injection event logging (`.omagy/artifacts/research/<slug>-injection-report.json`), dialectical contradiction resolution, Mermaid systemic modeling, and a deterministic 5-dimension `>= 85/100` self-audit (`hooks/run.sh audit-research`). Also supports fast official-docs lookups (`--quick`) and stateful validator-gated research loops (`--loop` with `protected_paths` tamper checks).
 - **Flags**:
   - `--technical`: Architecture tradeoffs, algorithms, scaling benchmarks, failure modes, and RFCs/standards.
   - `--business`: TAM/SAM/SOM, ICP & pain points, competitive moats, unit economics, pricing, and GTM risk.
@@ -125,6 +125,7 @@ Runs an **Explore-First** codebase pass, computes a weighted ambiguity score acr
   - `--standard` (default): Threshold `<= 0.20`, max 12 rounds
   - `--deep`: Threshold `<= 0.15`, max 20 rounds
   - `--ideate`: Divergent-to-convergent concept shaping (`How Might We` reframing, `5–8` variations across 7 lenses, `Painkiller vs Vitamin` + 6-Tier Differentiation, `Must/Should/Might Be True` assumption audit) saved to `.omagy/artifacts/ideas/<slug>.md` before converging into Phase 2 Socratic crystallization
+  - `--frontier`: Exploratory horizon mode for open-ended/ambitious systems (widens lateral option mapping before converging; paired with bounded fast paths in `references/scoring-and-templates.md`)
   - `--autoresearch`: Interviews specifically to define a validator-gated `/deep-research --loop` contract
 - **Outputs**: `.omagy/artifacts/ideas/<slug>.md` (`--ideate`), `.omagy/interviews/<slug>-<UTC>.md`, and `.omagy/specs/deep-interview-<slug>.md`
 - **Examples**:
@@ -161,7 +162,7 @@ Queries a locally installed `claude`, `gemini`, or `codex` CLI in non-interactiv
 ### 3.2 Planning & Consensus
 
 #### `/ralplan` — Consensus, Hostile, Lightweight (`--light`) & Migration (`--migrate`) Planning
-Unified planning skill scaling from fast single-lane feature plans to multi-agent consensus and strangler-fig migrations. Full consensus runs a sequential subagent loop (`planner` -> `architect` with steelman antithesis + Demolition/ADR checks -> `critic` gate) until `APPROVE`, writes `.omagy/plans/ralplan-<slug>.md`, `.omagy/plans/prd-<slug>.md`, and `.omagy/plans/test-spec-<slug>.md`, and binds both human (`.md`) and cryptographic SHA-256 + fake-timeline-checked (`.omagy/plans/ralplan-review-<slug>.json`) receipts via `hooks/run.sh plan-hash`.
+Unified planning skill scaling from fast single-lane feature plans to multi-agent consensus and strangler-fig migrations. Full consensus runs a sequential subagent loop (`planner` -> `architect` with steelman antithesis + Demolition/ADR checks + contract-first `references/api-design.md` -> `critic` gate, with Round-2+ / Architect loopback / Planner continuity in `references/consensus-review-protocol.md`) until `APPROVE`, writes `.omagy/plans/ralplan-<slug>.md`, `.omagy/plans/prd-<slug>.md`, and `.omagy/plans/test-spec-<slug>.md`, and binds both human (`.md`) and cryptographic SHA-256 + fake-timeline-checked (`.omagy/plans/ralplan-review-<slug>.json`) receipts via `hooks/run.sh plan-hash` (checked on subsequent turns via `plan-attestation-guard` using checkbox-normalized `prd_normalized_hash`).
 - **Flags**:
   - `--light`: Explore-first single-lane plan without `architect`/`critic` tournament overhead, writing `.omagy/plans/plan-<slug>.md` (guarded by `.omagy/state/plan-state.json`).
   - `--interview`: Up to 3 Socratic clarification rounds via `ask_question` before drafting a lightweight plan.
@@ -194,7 +195,7 @@ Chains **`/deep-interview -> /ralplan -> /ultragoal`** with durable state in `.o
 Turns a brief or plan into `.omagy/ultragoal/goals.json`, verifies `.omagy/plans/ralplan-review-<slug>.json` via `hooks/run.sh plan-hash verify` when handed off from `/ralplan`, maintains compaction-resilient working notes in `.omagy/ultragoal/notepad.md` (`## Priority`, `## Working`, `## Manual`), creates stash-free shadow git checkpoints (`hooks/run.sh checkpoint create`), and records verified goal completions via `hooks/run.sh goal-done` into `.omagy/evidence/goal-<id>.json` and append-only `.omagy/ultragoal/ledger.jsonl`.
 - **Key Features**:
   - **Rigor Tiering**: `"rigor": "light"` (fast inline check) or `"rigor": "heavy"` (independent `verifier` subagent pass).
-  - **Test-Gated `goal-done` & Index-Preserving Shadow `checkpoint`**: Rejects no-op commands (`echo ok`), writes `.omagy/evidence/goal-<id>.json`, and snapshots working tree + `.git/index` + untracked set under `refs/omagy/checkpoints/*` without touching `HEAD` or `git stash`.
+  - **Test-Gated `goal-done` & Index-Preserving Shadow `checkpoint`**: Rejects no-op commands (`echo ok`), writes `.omagy/evidence/goal-<id>.json` with `dirty_hash` state binding, and snapshots working tree + `.git/index` + untracked set under `refs/omagy/checkpoints/*` without touching `HEAD` or `git stash`.
   - **Blind-Claim `AdversarialVerify` & 4-Tier `RECONCILE`**: Strips persuasive executor narratives, distinguishes `product` vs `harness` failures, reconciles findings across `(1) Contract gap -> (2) Actionable defect -> (3) Explicit Ruling -> (4) Context noise`, and halts `Doubt/Review theater` after `>= 2` clean cycles.
   - **Final Quality Gate**: Runs `architect` (`CLEAR`) + `verifier` (`PASS`) before marking the run `complete`.
 - **Examples**:
@@ -218,7 +219,7 @@ Dispatches up to 6 concurrent `executor` subagent workers across wave-scheduled 
   ```
 
 #### `/visual-ralph` — Visual Reference Loop & Google Stitch 2-Layer `DESIGN.md` (`--design`)
-Operates in two modes: (1) iteratively building or restyling a UI against a visual reference using Playwright screenshots (`await document.fonts.ready` + double-`requestAnimationFrame` settle + DOM/cookie quarantine) and the `vision` subagent's 6-category rubric (`>= 90` overall, every category `>= 80`), or (2) authoring and validating the repository's durable Google Stitch 2-Layer `DESIGN.md` (`--design`).
+Operates in two modes: (1) iteratively building or restyling a UI against a visual reference using Playwright screenshots (`await document.fonts.ready` + double-`requestAnimationFrame` settle, `hover-layout-shift` `F8` checks, and DOM/cookie quarantine) and the `vision` subagent's 6-category rubric (`>= 90` overall, every category `>= 80`), or (2) authoring and validating the repository's durable Google Stitch 2-Layer `DESIGN.md` (`--design`).
 - **Flags**:
   - `--design`: Launches the Google Stitch 2-Layer `DESIGN.md` workflow (`references/design-system-stitch.md`):
     - **Layer 1 (3-Level Nested YAML Frontmatter)**: `colors`, `typography`, `spacing`, `shapes` (`elevation` optional), supporting `{ value, role }` token leaves.
@@ -232,7 +233,9 @@ Operates in two modes: (1) iteratively building or restyling a UI against a visu
   ```
 
 #### `/performance-goal` — Evaluator-Gated Performance Optimization Loop
-Requires an upfront benchmark evaluator command and quantitative target, captures a baseline (`checkpoint-0.json`), and applies small, single-hypothesis reversible patches recorded in `checkpoints.jsonl` until the target is met (consulting `references/domain-playbooks.md` for Core Web Vitals Field CrUX vs Lab Lighthouse **Metric-Honesty Rule**, `EXPLAIN (ANALYZE, BUFFERS)` 3-signal triage, connection pool sizing, viewer-keyed caching, and *"Neutral is a revert"*).
+Requires an upfront benchmark evaluator command and quantitative target, captures a baseline (`checkpoint-0.json`), records `protected_paths` digests to prevent evaluator tampering, and applies small, single-hypothesis reversible patches recorded in `checkpoints.jsonl` until the target is met (consulting `references/domain-playbooks.md` for Core Web Vitals Field CrUX vs Lab Lighthouse **Metric-Honesty Rule**, `EXPLAIN (ANALYZE, BUFFERS)` 3-signal triage, connection pool sizing, viewer-keyed caching, and *"Neutral is a revert"*).
+- **Flags**:
+  - `--audit <url-or-json>`: Produces a read-only CWV scorecard from CrUX/PSI/Lighthouse JSON or Chrome DevTools CLI (`measured` vs `not measured`) without modifying repository files.
 - **Example**:
   ```text
   /performance-goal Reduce p95 bundle parse latency below 45ms using `npm run bench:parse`
@@ -249,6 +252,7 @@ Runs `code-reviewer` and `architect` in parallel across **Axis 1 (Spec Complianc
   - `--audit [path]`: Read-only whole-repo (or subtree) quality & lean audit (`codebase-map` + `scan-debt`).
   - `--ship`: Production ship-readiness checklist (`references/ship-readiness.md`, `quality-gate`, and `floor-guard`).
   - `--security`: Dispatches `security-reviewer` for a dedicated `STRIDE` + `OWASP` Top 10 / LLM01–LLM10 audit paired with `hooks/run.sh lookout` destructive-command/SQL hazard scanning.
+  - `--a11y [path]`: Dispatches `accessibility-auditor` in parallel to audit WCAG 2.2 AA/AAA, ARIA APG state machines, keyboard/focus traps, and `aria-live` semantics.
 - **Examples**:
   ```text
   /code-review Review the current branch diff against main
@@ -258,7 +262,7 @@ Runs `code-reviewer` and `architect` in parallel across **Axis 1 (Spec Complianc
   ```
 
 #### `/ultraqa` — 9-Class Adversarial End-to-End QA
-Builds a scenario matrix mapping all **9 adversarial failure classes** (Empty/Null, Boundary/Scale, Malformed/Unexpected Type, Permission/AuthZ, Retry/Idempotency, Partial Failure/Rollback, Concurrent/Race, Config/Env Drift, Regression Lock) to explicit trigger conditions, deduplicates repeated failures via `hooks/run.sh failure-sig`, enforces browser font/rAF settle + console/network triage + untrusted DOM/cookie quarantine (`references/browser-verification-safety.md`), and runs up to 5 diagnose-fix-retest cycles.
+Builds a scenario matrix mapping all **9 adversarial failure classes** (Empty/Null, Boundary/Scale, Malformed/Unexpected Type, Permission/AuthZ, Retry/Idempotency, Partial Failure/Rollback, Concurrent/Race, Config/Env Drift, Regression Lock) to explicit trigger conditions, deduplicates repeated failures via `hooks/run.sh failure-sig`, enforces browser font/rAF settle + `hover-layout-shift` (`F8`) + console/network triage + untrusted DOM/cookie quarantine (`references/browser-verification-safety.md`, dispatching `accessibility-auditor` for WCAG/ARIA audits), and runs up to 5 diagnose-fix-retest cycles.
 - **Flags**: `--tests`, `--build`, `--lint`, `--typecheck`, `--interactive`, `--custom "<cmd>"`
 - **Example**:
   ```text
@@ -267,18 +271,24 @@ Builds a scenario matrix mapping all **9 adversarial failure classes** (Empty/Nu
 
 #### `/ai-slop-cleaner` — Anti-Slop Refactor & Simplification Pass
 Locks behavior with regression tests first, classifies fallbacks (`Essential | Speculative | Bug-Hiding`), executes 4 separated cleanup passes (Dead Code -> Duplication -> Naming/Error-Handling -> Test Lock with `check-test-junk`), and runs `executor`'s simplification protocol (Chesterton's Fence `git log -S`, Rule of 500, and `omagy-ignore` / `simplify-ignore` preservation).
-- **Flags**: `--review` (report-only mode without editing files)
+- **Flags**:
+  - `--review`: Report-only mode without editing files.
+  - `--comments`: Lexical JS/TS comment audit removing narrating noise while preserving SPDX/JSDoc/`fail open:`/`shortcut:`/suppression comments (`quality-audit --comments`).
+  - `--agent-docs`: Enforce-first `AGENTS.md`/`SKILL.md` pruning with blinded A/B/C ablation (`quality-audit --agent-docs`).
+  - `--unslop`: Lexical Markdown prose-slop audit stripping AI clichés outside code spans (`quality-audit --unslop`).
 - **Examples**:
   ```text
   /ai-slop-cleaner Clean up src/services/billing/
   /ai-slop-cleaner --review Audit src/api/ for speculative fallbacks and dead abstractions
   ```
 
-#### `/pr` — Assemble a Review-Ready PR Body, Ship Gate (`--ship`) & Watch Open PRs (`--watch`)
-Reads `.omagy/plans/`, `.omagy/ultragoal/`, `.omagy/evidence/`, and review artifacts to generate `.omagy/artifacts/pr-body-<slug>.md` with a 1-line summary, architecture visual, Before/After verification commands, `Decision:` / `Rejected:` / `Constraint:` trailers, and ADR-tested reversibility notes.
+#### `/pr` — Assemble a Review-Ready PR Body, Ship Gate (`--ship`), Watch (`--watch`), Loop (`--loop`) & Program (`--program`)
+Reads `.omagy/plans/`, `.omagy/ultragoal/`, `.omagy/evidence/`, and review artifacts to generate `.omagy/artifacts/pr-body-<slug>.md` with a 1-line summary, architecture visual, Before/After verification commands, `Decision:` / `Rejected:` / `Constraint:` trailers, and ADR-tested reversibility notes (pre-checked with `hooks/run.sh co-change`).
 - **Flags**:
   - `--ship`: Appends the production ship-readiness & rollout checklist (`quality-gate`, `floor-guard`, `git diff --staged --name-only` audit).
   - `--watch`: Classifies PR state (`ready | waiting | blocked | gone` via `watch-pr`), triages CI logs (`real / flaky / environmental`) without mutating workflow runs, and resolves review threads across all 3 GitHub review surfaces + GraphQL `reviewThreads`.
+  - `--loop [--provider auto|github|bitbucket|gitlab|generic]`: Provider-agnostic remote PR/MR review/fix loop (`references/pr-loop-and-program.md`) with Ask-First upfront confirmation before any remote write, settled decision tracking, and incremental fix commits.
+  - `--program [--provider auto|github|bitbucket|gitlab|generic] --id <slug>`: Multi-PR portfolio monitoring backed by `hooks/run.sh pr-program --snapshot <file>` with truncation locking and material-delta reporting.
 - **Examples**:
   ```text
   /pr Draft the PR description for this branch
@@ -306,9 +316,11 @@ Maps trust boundaries and data flows, enumerates `STRIDE` and OWASP Agentic/LLM 
 
 #### `/release` — End-to-End Versioned Release Engineering
 Runs pre-release quality gates (`selftest`, `skill-validate --strict`, `docs-drift`, `dep-license-diff`, `wiki-lint`), classifies SemVer bumps, synchronizes `plugin.json` / `CHANGELOG.md` / docs / wiki, validates cross-host dry-run bundles (`host-setup --dry-run`), and prepares rollout/rollback playbooks with explicit confirmation gates before tagging or publishing (`references/rollout-and-compliance.md`).
+- **Flags**:
+  - `--blue-green`: Operator-gated two-color preflight (`build_commit`, `schema.pending`), explicit `Operator runs:` cutover/rollback handoff commands, and post-swap health verification (`references/blue-green-deploy.md`).
 - **Example**:
   ```text
-  /release Prepare v0.9.0 release notes, manifest sync, and dry-run bundle validation
+  /release Prepare v0.15.0 release notes, manifest sync, and dry-run bundle validation
   ```
 
 #### `/ci` — CI/CD Pipeline Lifecycle (Scaffold, Run, Triage & Harden)
@@ -365,14 +377,17 @@ Cleanly terminates active workflow modes (`autopilot`, `deep-interview`, `ralpla
 
 #### `/doctor` — Diagnostics, Setup, Notifications, Deep Init & Session Forensics
 All-in-one operational health, setup, notification, and transcript forensics toolkit:
-- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 24 · agents 20`), `hooks/run.sh selftest` (`113/113`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`24` skills, `99.1%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H31`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 93.7 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 20-agent `tools:` YAML frontmatter, `plugin.json` `v0.14.0` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
+- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 24 · agents 21`), `hooks/run.sh selftest` (`119/119`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`24` skills, `100%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `co-change`, `guidance-inspect`, `evidence-sweep --dry-run`, `quality-audit`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H31`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 93.7 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 21-agent `tools:` YAML frontmatter, `plugin.json` `v0.15.0` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
 - **Flags**:
   - `--setup`: Verifies user/project plugin installation, safely bootstraps project `AGENTS.md`, and updates `.gitignore` (`references/setup-and-init-deep.md`).
+  - `--guidance`: Audits `AGENTS.md` / `AGENTS.override.md` shadowing, symlink safety, and managed-block integrity via `hooks/run.sh guidance-inspect`.
   - `--init-deep`: Runs `hooks/run.sh init-deep-scan` to score subdirectories by code density, git churn, and infra/migration/CI boundaries (`migrations`, `workflows`, `containers`, `infra`) and generates non-duplicative child `AGENTS.md` files where warranted.
-  - `--notifications`: Configures stop/idle notifications in `.omagy/notifications.json` or `~/.gemini/config/oh-my-agy/notifications.json` (macOS local, Slack, Discord, Telegram, or HTTPS webhook; `references/notifications.md`).
-  - `--session [conversationId|path]`: 7-dimension JSONL transcript forensics + scrubbed `--export [skeleton|evidence|full]` (`references/session-forensics.md`).
+  - `--notifications`: Configures stop/idle notifications in `.omagy/notifications.json` or `~/.gemini/config/oh-my-agy/notifications.json` (macOS local, Slack, Discord, Telegram, or HTTPS webhook with opt-in `sendNames`; `references/notifications.md`).
+  - `--session [conversationId|path]`: 7-dimension JSONL transcript forensics with prompt-injection quarantine + scrubbed `--export [skeleton|evidence|full]` (`references/session-forensics.md`).
+  - `--session-turns <transcript.jsonl>`: Per-turn wall time, merged tool duration, peak parallel tools, late results, and failure breakdown (`hooks/run.sh session-turns`).
   - `--session-compare <baseline.jsonl> <candidate.jsonl>`: Privacy-safe A/B transcript regression comparison (`session-compare`, subtracting `> 30m` idle gaps).
-  - `--session-scan [dirOrFile]`: Runs `hooks/run.sh session-scan` across up to 100 transcripts to report privacy-safe step totals, compactions, orphan tool calls, and top normalized failure clusters.
+  - `--session-scan [dirOrFile] [--signature <sig>]`: Runs `hooks/run.sh session-scan` across up to 100 deduplicated transcripts to report privacy-safe step totals, compactions, orphan tool calls, and top normalized failure clusters / signature matches.
+  - `--supervision`: Read-only triage of `.omagy/state/*-state.json`, `.omagy/logs/`, continuation nudges, `evidence-sweep --dry-run`, and `guidance-inspect`.
 - **Examples**:
   ```text
   /doctor
@@ -399,9 +414,9 @@ Self-contained skill authoring, SDO governance, supply-chain hardening (blocking
 
 ---
 
-## 4. All 20 Role Subagents & How Delegation Works
+## 4. All 21 Role Subagents & How Delegation Works
 
-`oh-my-agy` ships 20 specialized subagents in [`agents/`](agents/), each carrying verified `subagent: true`, `mainAgent: false`, Gemini 4 `inherit`-first model routing (`model: flash` on `explore` & `doc-steward` only, zero hardcoded `model: pro` pins), `commandExecutionPolicy: sandbox` on repo-inspecting read-only roles, and a 3-tier `tools:` YAML allowlist. Skills invoke them via `invoke_subagent`, or you can request them directly in chat.
+`oh-my-agy` ships 21 specialized subagents in [`agents/`](agents/), each carrying verified `subagent: true`, `mainAgent: false`, Gemini 4 `inherit`-first model routing (`model: flash` on `explore` & `doc-steward` only, zero hardcoded `model: pro` pins), `commandExecutionPolicy: sandbox` on repo-inspecting read-only roles, and a 3-tier `tools:` YAML allowlist. Skills invoke them via `invoke_subagent`, or you can request them directly in chat.
 
 | Subagent (`TypeName`) | Role & Folded Capabilities | Default Model | `tools:` Tier |
 |---|---|---|---|
@@ -420,6 +435,7 @@ Self-contained skill authoring, SDO governance, supply-chain hardening (blocking
 | `database-specialist` | Read-only `EXPLAIN (ANALYZE, BUFFERS)` query-plan, composite index selectivity, `CONCURRENTLY` lock-safe migrations, ORM N+1, and `RPO`/`RTO` restore-drill verification (`PASS \| WATCH \| BLOCK`) | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `sre-engineer` | Read-only SLO/SLI error-budget, alert signal-to-noise hygiene, customer-impact triage, deploy correlation, Ask-First containment & rollback plans (`HEALTHY \| DEGRADED \| INCIDENT_CONTAINMENT_REQUIRED`) | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `supply-chain-auditor` | Read-only SPDX `dep-license-diff`, `mcp-audit`, `skill-validate` Trojan checks, lockfile provenance & pinned CI workflow audits | `inherit` | Repo-inspecting read-only (`sandbox`) |
+| `accessibility-auditor` | Read-only WCAG 2.2 AA/AAA, WAI-ARIA APG state machines, keyboard/focus-trap, live-region semantics, and `~30-40%` automated floor vs `manual` AT triage | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `runtime-qa` | Read-only black-box CLI/process/API edge-case probing, Required-State Matrix, Dead-Control, Keyboard & ARIA sweeps, `coverage-map` gaps, zero-assertion test audits, and timeout/signal repros | `inherit` | Repo-inspecting read-only (`sandbox`) |
 | `devops-engineer` | CI/CD pipelines (`ci-audit`/`ci-triage`), Docker/Terraform/Kubernetes Normal/Failure/Rollback parity, runtime alignment, dry-run `host-setup` packaging, and canary/rollback automation | `inherit` | Implementation write |
 | `doc-steward` | Documentation drift (`docs-drift --git-staleness`), `wiki-lint` cross-link hygiene (`0` `isolatedPages`), Zero-Hallucination Verbatim extraction, Tier 1–3 Cliché filter, append-only changelogs, README/CLI sync, key-only `.env.example`, and release notes | `flash` | Implementation write |
@@ -499,7 +515,7 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
    - **Governance & Diagnostics Cards**: View `Code Health & Technical Debt` (symbol reuse, orphaned callers, `shortcut:` ledger, cached `floor-guard` counters, `verificationFreshness`), Google Stitch `DESIGN.md` WCAG audit, `Session Forensics & Notification Readiness` (default-collapsed collapsible `Top Failure Clusters`, `slack`, `discord`, `telegram`, `webhook`, `command`), and `Diagnostics & Runtime Health` (`Skill Eval` score, configured quality gates, recent hook errors).
 2. **Workflows**: Interactive blueprints for all **12** `oh-my-agy` workflows with live active-phase highlights, horizontally scrollable single-line step pipelines, state/artifact paths, and inline editable prompt boxes (`Run in Chat`, `Copy`).
 3. **Skills**: Live-searchable catalog of all **24 skills** with category tabs, `<mark>` search highlights, mutually exclusive or toggleable **`--flag` composer chips**, inline editable command launcher (`Run in Chat`, `Copy`), and a **`Preview`** button on every card (`GET /api/skill-doc`) that opens that skill's `SKILL.md` in `#artifact-drawer`—with top drawer chip tabs to switch between `SKILL.md` and any bundled `references/*.md` playbooks.
-4. **Subagents**: Lane-filtered cards for all **20 role subagents** with **`Model` tier pills** (`inherit` | `flash_lite` | `flash` | `pro`), editable task prompts, `invoke_subagent(...)` preview, **`Dispatch into Active Chat`**, and **`Copy Snippet`**.
+4. **Subagents**: Lane-filtered cards for all **21 role subagents** with **`Model` tier pills** (`inherit` | `flash_lite` | `flash` | `pro`), editable task prompts, `invoke_subagent(...)` preview, **`Dispatch into Active Chat`**, and **`Copy Snippet`**.
 5. **Wiki**: Switch mutually between the interactive **3D Canvas Mind-Map** (`3D Map`: Fibonacci-sphere + 3D force relaxation, inertial drag orbit, node focus) and the filtered **`List`** view; search across pages via server-indexed `GET /api/wiki-search`; navigate headings with fence-stripped **TOC jump chips**; jump through `[[slug]]` wikilinks and computed **Backlinks**; review left-rule **Working Agreements** (`omagy_wiki/agreements.md`), recent `omagy_wiki/log.md` entries, and `wiki-lint` issues.
 
 ### 7.3 Keyboard Shortcuts
@@ -525,26 +541,27 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
 
 ---
 
-## 8. Lifecycle Hooks & CLI Utilities (41 Total)
+## 8. Lifecycle Hooks & CLI Utilities (47 Total)
 
-`oh-my-agy` wires its 4 hooks through [`hooks.json`](hooks.json) -> [`hooks/run.sh`](hooks/run.sh) (pure POSIX Node `>= 18` numeric nvm/mise/asdf/nodenv locator) -> [`hooks/omagy-hook.mjs`](hooks/omagy-hook.mjs) (`< 170 KB`), dynamically importing [`hooks/omagy-skill.mjs`](hooks/omagy-skill.mjs) for non-lifecycle CLI dispatch + `skill-validate`/`skill-init`, [`hooks/omagy-host-setup.mjs`](hooks/omagy-host-setup.mjs) for `host-setup`/`host-validate`, [`hooks/omagy-cli.mjs`](hooks/omagy-cli.mjs) (`< 93.7 KB`) for `COLD_CLI_EVENTS`, [`hooks/omagy-audit.mjs`](hooks/omagy-audit.mjs) for static, supply-chain & CI audit commands (`docs-drift`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`, `ci-audit`, `ci-triage`), and [`hooks/omagy-selftest.mjs`](hooks/omagy-selftest.mjs) for `selftest`, alongside the zero-dep strictly read-only stdio MCP server in [`mcp_config.json`](mcp_config.json) -> [`mcp/run.sh`](mcp/run.sh) -> [`mcp/server.mjs`](mcp/server.mjs):
+`oh-my-agy` wires its 4 hooks through [`hooks.json`](hooks.json) -> [`hooks/run.sh`](hooks/run.sh) (pure POSIX Node `>= 18` numeric nvm/mise/asdf/nodenv locator) -> [`hooks/omagy-hook.mjs`](hooks/omagy-hook.mjs) (`~155.7 KB < 170 KB`), dynamically importing [`hooks/omagy-skill.mjs`](hooks/omagy-skill.mjs) for non-lifecycle CLI dispatch + `skill-validate`/`skill-init`, [`hooks/omagy-host-setup.mjs`](hooks/omagy-host-setup.mjs) for `host-setup`/`host-validate`, [`hooks/omagy-cli.mjs`](hooks/omagy-cli.mjs) (`< 93.7 KB`) for `COLD_CLI_EVENTS`, [`hooks/omagy-audit.mjs`](hooks/omagy-audit.mjs) for static, supply-chain, CI & quality audit commands (`docs-drift`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`, `ci-audit`, `ci-triage`, `co-change`, `session-turns`, `guidance-inspect`, `evidence-sweep`, `quality-audit`, `pr-program`), and [`hooks/omagy-selftest.mjs`](hooks/omagy-selftest.mjs) for `selftest`, alongside the zero-dep strictly read-only stdio MCP server in [`mcp_config.json`](mcp_config.json) -> [`mcp/run.sh`](mcp/run.sh) -> [`mcp/server.mjs`](mcp/server.mjs):
 
 - **`SessionStart` & `PreInvocation` (`oh-my-agy-routing`, Enabled by default)**:
   - Emits `{ systemMessage: { systemMessage, metadata? } }` steps (with `metadata.user_markdown` on user-facing notices; zero deprecated `ephemeralMessage`), strips UTF-8 BOMs (`stripUtf8Bom`), and sanitizes relayed `[Message ...]` / `<SYSTEM_MESSAGE>` / `<CONTEXT_SUMMARY>` blocks (`sanitizeRelayedText`), fenced/inline code, comments, blockquotes, URLs, quotes, negations, and help queries before `/skill` / `$skill` detection.
+  - Embeds 3 zero-config session guards: `.omagy/evidence/.gitignore` auto-creation + 30-day TTL sweep (`sweepExpiredEvidence`), `plan-attestation-guard` (`checkPlanAttestationDrift` checking checkbox-normalized `prd_normalized_hash` and emitting `[PLAN CHANGED]` on un-attested PRD edits), and one-shot SHA-256 `handoff` takeover (`claimOneShotHandoff`).
   - Detects `<CONTEXT_SUMMARY>` compaction epochs (`compactionEpoch`) even when the user says `"continue"`, re-injecting `omagy_wiki/` (`<= 3,500` chars) + `.omagy/ultragoal/notepad.md` (`<= 2,000` chars), merges canonicalized lazy `transcriptPath` read paths (`extractTranscriptReadPaths`) for subdirectory `AGENTS.md` / child-wiki discovery, and enforces a deterministic `<= 6,000`-char ceiling (`routing + modes` > `compaction recovery` > `wiki` > `subdir AGENTS.md` > `codebase-map`).
 - **`Stop` (`oh-my-agy-continuation`, Enabled by default)**:
   - Bails out immediately (`{ decision: "stop" }`) on context-overflow markers (`isContextOverflowStop`) or repeated/idle `continuationActive: true` turns, honors `awaiting_confirmation` holds, caps continuation nudges at 2 without a state update, and enforces user-refusal finality (`blocked`).
   - Runs **`checkVerificationFreshness`** (`<= 512 KB` transcript tail scan, isolated on `runtimeFile(conv, 'freshness')` and exempting `.omagy/**`, `omagy_wiki/**`, and `<appDataDir>/brain/**`) to nudge once when source files changed after the last passing test (`stale`) or when the last test failed (`fail`), alongside **`scanDiffBlockers`** (`runtimeFile(conv, 'drift')`).
 - **`PreToolUse` (`oh-my-agy-write-guards` Enabled by default + `oh-my-agy-planning-guard` Opt-in)**:
-  - **`oh-my-agy-write-guards`** (`enabled: true`, write-only matcher, `--guard-scope=write`): zero `read_file`/`view_file` hot-path overhead; lazily scans `transcriptPath` via `extractTranscriptReadPaths` and enforces `notifications-guard` (including `PLUGIN_DATA/notifications.json`), `append-only-guard` (blocking `Overwrite: true` on non-empty `.omagy/ultragoal/ledger.jsonl` and `omagy_wiki/log.md`), `agreements-guard` (`[by:human]`), `protected-block-guard`, and `write-existing-file-guard`.
+  - **`oh-my-agy-write-guards`** (`enabled: true`, write-only matcher, `--guard-scope=write`): zero `read_file`/`view_file` hot-path overhead; lazily scans `transcriptPath` via `extractTranscriptReadPaths` and enforces `notifications-guard` (including `PLUGIN_DATA/notifications.json`), `append-only-guard` (blocking `Overwrite: true` on non-empty `.omagy/ultragoal/ledger.jsonl` and `omagy_wiki/log.md`), `agreements-guard` (`[by:human]`), `generated-file-guard` (`decision: "force_ask"` on `.pb.go`, `_pb2.py`, `.g.dart`, `.freezed.dart`, `.generated.*`, `.gen.go`, or `DO NOT EDIT` / `@generated` headers), `protected-block-guard`, and `write-existing-file-guard`.
   - **`oh-my-agy-planning-guard`** (`enabled: false` opt-in, write-only matcher, `--guard-scope=planning`): enforces planning-phase and `ralplan_gate` write boundaries cleanly without double-prompting write guards.
 - **Read-Only MCP Server (`oh-my-agy_state` in `mcp_config.json`)**:
   - Exposes **6 strictly read-only, zero-shell, zero-mutation tools** over stdio JSON-RPC 2.0 (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) wrapping existing hook/CLI read-only exports with canonical workspace & symlink containment; `sh <plugin>/hooks/run.sh` remains available as the universal CLI fallback.
 
-### Built-In Hook CLI Commands (41 Total)
+### Built-In Hook CLI Commands (47 Total)
 
 ```bash
-# 1. Run the 113-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
+# 1. Run the 119-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh selftest
 
 # 2. Evaluate TF-IDF skill routing accuracy, owner-negative survival, and cosine collisions across all 24 skills (>=95% default)
@@ -668,6 +685,24 @@ sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh ci-audit . --json
 
 # 41. Classify CI failure logs across 9 precedence tiers with provider auto-detect, bounded 2 MiB tail reads, and secret/home scrubbing
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh ci-triage /tmp/ci-fail.log --provider auto --json
+
+# 42. Check .omagy/co-change.json companion-file rules and material triggers across changed files (exit 0|1|2)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh co-change . --base main --json
+
+# 43. Inspect per-turn wall time, merged tool duration, peak parallel tools, and failures in a transcript (/doctor --session-turns)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh session-turns transcript.jsonl --sort duration --json
+
+# 44. Inspect AGENTS.md / AGENTS.override.md shadowing, symlink safety, and managed-block integrity (/doctor --guidance)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh guidance-inspect . --json
+
+# 45. Sweep expired .omagy/evidence/ subdirectories beyond retention days (or preview with --dry-run)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh evidence-sweep . --days 30 --dry-run --json
+
+# 46. Run lexical comment, agent-doc, and prose-unslop quality audits (/ai-slop-cleaner --comments|--agent-docs|--unslop)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh quality-audit . --comments --agent-docs --unslop --json
+
+# 47. Diff a normalized PR/MR portfolio snapshot across providers with truncation locking (/pr --program)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh pr-program --snapshot prs.json --provider auto --id default --json
 ```
 
 ---
