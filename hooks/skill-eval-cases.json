@@ -277,6 +277,10 @@
         {
           "prompt": "Run adversarial dynamic end-to-end QA with a hostile scenario matrix across 5 cycles",
           "owner": "ultraqa"
+        },
+        {
+          "prompt": "Simplify and deslop this bloated repetitive helper function; it works fine but is hard to read",
+          "owner": "ai-slop-cleaner"
         }
       ]
     },

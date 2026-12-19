@@ -13,7 +13,7 @@ instructions always take precedence.
 - If blocked by a technical error, try an alternative approach before asking.
 - **Permission denial or user refusal is final**: never work around a refusal with another tool, command, path, or host; mark the task/goal blocked and ask the user.
 - Ask only for destructive, irreversible, credential-gated, external-production, or materially scope-changing actions, or when missing info would materially change the result.
-- Use `invoke_subagent` for independent, bounded parallel subtasks when it materially improves throughput or quality.
+- Use `invoke_subagent` for independent read-only parallel lookups; serialize writers unless each owns disjoint files in an isolated worktree.
 
 ## Operating principles
 
@@ -45,7 +45,7 @@ instructions always take precedence.
 - **Solo (default)** when scope is clear: `understand -> execute -> verify -> report`.
 - **`$autopilot`**: mandatory supervised chain `$deep-interview -> $ralplan -> $ultragoal`.
 - **`$deep-interview`**: intent, scope, non-goals, or decision boundaries are materially ambiguous.
-- **`$ralplan`**: Planner -> Architect -> Critic consensus planning (or **`$ralplan --light`** for lightweight single-lane planning).
+- **`$ralplan`**: Planner -> Architect -> Critic consensus planning when consequential decisions are open (not step count alone; or **`$ralplan --light`**).
 - **`$ultragoal`**: durable multi-goal execution with ledger and resume semantics.
 - **`$team`**: coordinated parallel execution across multiple subagent lanes on an approved plan.
 - Bounded helpers inside the active lane: `$code-review`, `$ultraqa`, `$deep-research`, `$ai-slop-cleaner`, `$loft`, `$pr`, `$hud --handoff`, `$modernize`, `$threat-model`, `$release`, `$ci`.
@@ -54,8 +54,8 @@ instructions always take precedence.
 ## Role subagents
 
 Invoke plugin role agents under `agents/` with `invoke_subagent` using the role name as `TypeName`:
-- **Mixed routing**: `explore -> researcher` (map local repo usage first, then confirm upstream docs or package/SDK migration options). Route to external-evidence specialists instead of answering from recall alone.
-- **Assignment-scoped overlays**: read-only/advisory roles (`explore`, `researcher`, `planner`, `architect`, `critic`, `tracer`, `code-reviewer`, `security-reviewer`, `supply-chain-auditor`, `runtime-qa`, `vision`, `database-specialist`, `sre-engineer`) never edit production files unless explicitly assigned; implementation roles (`executor`, `debugger`, `test-engineer`, `designer`, `devops-engineer`, `doc-steward`) own code edits and targeted verification (`verifier` runs independent verification). Specialists report boundary crossings upward.
+- **Mixed routing**: `explore -> researcher` (batch bulk read-only repo/PR/issue lookups in one `explore` pass, then confirm official docs via `researcher`).
+- **Assignment-scoped overlays**: read-only roles (`explore`, `researcher`, `planner`, `architect`, `critic`, `tracer`, `code-reviewer`, `security-reviewer`, `supply-chain-auditor`, `runtime-qa`, `vision`, `database-specialist`, `sre-engineer`, `accessibility-auditor`) never edit production files unless explicitly assigned; write roles (`executor`, `debugger`, `test-engineer`, `designer`, `devops-engineer`, `doc-steward`) own edits and verification (`verifier` runs independent checks). Report boundary crossings upward.
 - **Fallback & fail-closed gates**: if a role agent is unavailable, invoke built-in `self` (or `research` for read-only roles) with `agents/<role>.md` prepended. Never fake an independent lane in the main lane; fail closed and report if dispatch is refused or exhausted on required review/verification gates (`architect`, `critic`, `verifier`, `code-reviewer`, `security-reviewer`).
 
 ## Child-agent protocol
@@ -86,8 +86,8 @@ Invoke plugin role agents under `agents/` with `invoke_subagent` using the role 
 ## Hooks (bounded and fail-open)
 
 - `Stop`: re-enters active non-terminal owned loops (up to 2 nudges without progress; honors `continuationActive` and `awaiting_confirmation`). On completion claims, `scanDiffBlockers` flags `test.skip`/`test.only`, stubs, protected-block edits, and zero-definition open callers. Write `current_phase: "blocked"`, `active: false` when blocked on the user.
-- `PreToolUse`: split into `oh-my-agy-write-guards` (enabled by default, write-only matcher: protects `notifications.json`, append-only `ledger.jsonl`, `[by:human]` `agreements.md`, protected blocks, and unread overwrites via lazy transcript read-tracking) and `oh-my-agy-planning-guard` (opt-in, gates writes outside `.omagy/` and `omagy_wiki/` during planning/`ralplan_gate`).
-- `SessionStart` / `PreInvocation`: emits `systemMessage` steps for `$name` routing, active-mode reminders, once-per-conversation bounded `omagy_wiki/agreements.md` + `index.md` (`<=3,500` chars) and `codebase-map` (`<=1,800` chars, opt-out `OMAGY_MAP=0`), plus unseen subdirectory `AGENTS.md` / child `omagy_wiki/`.
+- `PreToolUse`: split into `oh-my-agy-write-guards` (enabled by default: protects `notifications.json`, append-only `ledger.jsonl`, `[by:human]` `agreements.md`, generated files, protected blocks, and unread overwrites via lazy transcript read-tracking) and `oh-my-agy-planning-guard` (opt-in, gates writes outside `.omagy/` and `omagy_wiki/` during planning/`ralplan_gate`).
+- `SessionStart` / `PreInvocation`: emits `systemMessage` steps for `$name` routing, active-mode reminders, plan-drift / one-shot handoff recovery, evidence TTL sweeps, bounded `agreements.md` + `index.md` (`<=3,500` chars), `codebase-map` (`<=1,800` chars, `OMAGY_MAP=0`), and subdir `AGENTS.md` / `omagy_wiki/`.
 
 ## Verification
 

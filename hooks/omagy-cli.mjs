@@ -14,7 +14,7 @@ import {
   redactSecrets, scanRepoCodeHygiene, stateRoot, stripCodeStrings, stripUtf8Bom,
   transformOutsideCodeSpans, validateCompletionEvidence,
 } from './omagy-hook.mjs';
-import { execGitSafe, writeFileAtomicWithMode } from './omagy-host.mjs';
+import { blankFencedLines, computeTreeDirtyHash, execGitSafe, normalizePlanCheckboxes, writeFileAtomicWithMode } from './omagy-host.mjs';
 import { githubSlugger, lintWikiPages, scanInitDeepCandidates, scanSessionTranscripts, walkWikiMd } from './omagy-audit.mjs';
 export { githubSlugger, lintWikiPages, scanInitDeepCandidates, scanSessionTranscripts };
 
@@ -22,7 +22,7 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const UNTRACKED_MAX_FILES = 200;
 const ASSERTION_LINE_RE = /\b(?:expect|assert(?:\.[A-Za-z_]\w*|_[a-z_]+!?)?|should)\s*(?:\(|\.)|^\s*assert\s+\S/;
 const THRESHOLD_TOKEN_RE = /(?<![-=])(<=|>=|<|>|≤|≥)\s*(\d[\d,]*(?:\.\d+)?)\s*(%|(?:bytes?|kb|mb|gb|b|ms|secs?|s|pct|chars?|lines?)\b)?/gi;
-const CANONICAL_OMAGY_SUBROOTS = new Set('state logs context interviews specs plans drafts ultragoal goals evidence artifacts config.json notifications.json'.split(' '));
+const CANONICAL_OMAGY_SUBROOTS = new Set('state logs context interviews specs plans drafts ultragoal goals evidence artifacts config.json notifications.json co-change.json'.split(' '));
 const STOPWORDS = new Set('a an and are as ask asks at be before after by can do does for from has have how if in into is it its let lets make me my need needs no not of oh agy antigravity on one only or our out over please run runs running set should so some supports that the their them then there these this through to up use used user users using via want wants we what when where which while with without you your flags default mode modes'.split(' '));
 const SKILL_QUERY_ALIASES = Object.fromEntries([
   ['deslop', 'slop,cleanup,refactor,dead'], ['bloat', 'bloated,slop,cleanup'], ['messy', 'bloated,repetitive,cleanup'],
@@ -370,18 +370,6 @@ export function evaluateQualityGate(reportPaths = []) {
   return { ok: exitCode === 0, exitCode, reportsChecked, blockingFindings, invalidReasons };
 }
 
-function blankFencedLines(markdown) {
-  const out = []; let ch = ''; let len = 0;
-  for (const line of String(markdown || '').replace(/\r\n/g, '\n').split('\n')) {
-    const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fm) {
-      if (!ch) { ch = fm[1][0]; len = fm[1].length; out.push(''); continue; }
-      if (fm[1][0] === ch && fm[1].length >= len && /^ {0,3}(?:`+|~+)\s*$/.test(line)) { ch = ''; len = 0; out.push(''); continue; }
-    }
-    out.push(ch ? '' : line);
-  }
-  return out;
-}
 function stripFencedCodeBlocks(md) { return blankFencedLines(md).join('\n'); }
 
 function unquoteYamlScalar(rawVal, errTag, errors) {
@@ -788,10 +776,11 @@ const TERMINAL_GOAL_STATUSES = new Set(['cancelled', 'canceled', 'blocked', 'sup
     return fail(1, `concurrent_terminal_goal_state:${latestStatus}`, code, headSha);
   }
 
+  const dirtyHash = computeTreeDirtyHash(absCwd);
   const out = redactSecrets(`${proc.stdout || ''}${proc.stderr ? `\n${proc.stderr}` : ''}`.trim()).slice(0, 8000) || '(exit 0; 0 bytes output)';
   const relEv = `.omagy/evidence/goal-${id}.json`; const absEv = path.join(workDir, relEv); const at = new Date().toISOString();
   try {
-    writeJsonStrict(absEv, { goal_id: id, summary: redactSecrets(`Verified goal ${id} via ${cmdStr}`).slice(0, 500), verdict: 'unit-test-verified', ...(headSha ? { verified_head: headSha } : {}), at, verification: [{ command: cmdStr, result: 'passed', exit_code: 0, output: out }], unverified: [] });
+    writeJsonStrict(absEv, { goal_id: id, summary: redactSecrets(`Verified goal ${id} via ${cmdStr}`).slice(0, 500), verdict: 'unit-test-verified', ...(headSha ? { verified_head: headSha } : {}), ...(dirtyHash ? { dirty_hash: dirtyHash } : {}), at, verification: [{ command: cmdStr, result: 'passed', exit_code: 0, output: out }], unverified: [] });
     validateCompletionEvidence(workDir, relEv);
   } catch (err) {
     try { fs.rmSync(absEv, { force: true }); } catch { /* fail open: cleanup rejected evidence */ }
@@ -799,8 +788,8 @@ const TERMINAL_GOAL_STATUSES = new Set(['cancelled', 'canceled', 'blocked', 'sup
   }
   latestGoal.status = 'complete'; latestGoal.evidence = relEv; latestGoals.updated_at = at;
   writeJsonStrict(goalsPath, latestGoals);
-  appendJsonlRecord(path.join(workDir, '.omagy', 'ultragoal', 'ledger.jsonl'), { at, goal_id: id, event: 'checkpoint', status: 'complete', criteria_revision: latestGoals.criteria_revision ?? 1, verdict: 'unit-test-verified', ...(headSha ? { verified_head: headSha } : {}), evidence: relEv, evidence_path: relEv });
-  return { ok: true, exitCode: 0, goalId: id, commandExitCode: 0, evidencePath: relEv, headSha };
+  appendJsonlRecord(path.join(workDir, '.omagy', 'ultragoal', 'ledger.jsonl'), { at, goal_id: id, event: 'checkpoint', status: 'complete', criteria_revision: latestGoals.criteria_revision ?? 1, verdict: 'unit-test-verified', ...(headSha ? { verified_head: headSha } : {}), ...(dirtyHash ? { dirty_hash: dirtyHash } : {}), evidence: relEv, evidence_path: relEv });
+  return { ok: true, exitCode: 0, goalId: id, commandExitCode: 0, evidencePath: relEv, headSha, ...(dirtyHash ? { dirtyHash } : {}) };
 }
 
 function readShadowCheckpoints(repoDir) {
@@ -917,9 +906,11 @@ export function generateHandoffArtifact(workspaceRoot = process.cwd(), slug = ''
   const artDir = path.join(sRoot, '.omagy', 'artifacts');
   const artifactPath = path.join(artDir, `handoff-${safeSlug}-${nowIso.replace(/[-:.]/g, '')}.md`);
   const latestPath = path.join(artDir, 'handoff-latest.md');
-  try { fs.mkdirSync(artDir, { recursive: true }); fs.writeFileSync(artifactPath, md, 'utf8'); fs.writeFileSync(latestPath, md, 'utf8'); }
+  const handoffSha = crypto.createHash('sha256').update(md, 'utf8').digest('hex');
+  const signedMd = `${md}\n<!-- omagy-handoff-sha256: ${handoffSha} -->\n`;
+  try { fs.mkdirSync(artDir, { recursive: true }); fs.writeFileSync(artifactPath, signedMd, 'utf8'); fs.writeFileSync(latestPath, signedMd, 'utf8'); }
   catch (err) { return fail(`handoff_write_failed:${errMsg(err)}`); }
-  return { ok: true, exitCode: 0, artifactPath, latestPath, activeModes, pendingGoals };
+  return { ok: true, exitCode: 0, artifactPath, latestPath, handoffSha, activeModes, pendingGoals };
 }
 
 export function scanLookoutHazards(inputs = [], baseDir = process.cwd()) {
@@ -975,6 +966,7 @@ export function verifyPlanHash(mode, planPath, receiptPath = '', meta = {}) {
   const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
   const prdNorm = readUtf8(absPlan);
   const planHash = sha(prdNorm.replace(/\r\n/g, '\n').trim());
+  const prdNormalizedHash = sha(normalizePlanCheckboxes(prdNorm));
   const resolveRelRec = (relPath) => {
     for (const b of [meta?.baseDir ? path.resolve(meta.baseDir) : process.cwd(), path.dirname(absPlan), path.resolve(path.dirname(absPlan), '..', '..')]) {
       const c = path.resolve(b, String(relPath || '').trim()); if (isFile(c)) return c;
@@ -1019,6 +1011,7 @@ export function verifyPlanHash(mode, planPath, receiptPath = '', meta = {}) {
         test_spec_file: absSpec ? relOf(absSpec) : null,
         ...(absSourceSpec ? { source_spec_file: relOf(absSourceSpec), source_spec_hash: sourceSpecHash } : {}),
         prd_hash: planHash,
+        prd_normalized_hash: prdNormalizedHash,
         spec_hash: specHash || null,
         plan_hash: combinedHash,
         critic_verdict: strArg(meta?.verdict) || 'APPROVE',
@@ -1148,15 +1141,32 @@ export function handleColdCliCommand(event, rawArgs = [], defaultRoot = '') {
   }
   if (event === 'skill-eval') {
     const ab = dashC ? path.resolve(dashC) : process.cwd();
-    let minRank1 = 95; let casesPath = ''; const sp = [];
+    let minRank1 = 95; let sawMinRank1 = false; let casesPath = ''; let sawCases = false; const sp = [];
+    const badOpt = (msg) => emit(jm, { ok: false, exitCode: 2, error: msg }, `SKILL-EVAL: INVALID (${msg})`);
     for (let i = 0; i < filtered.length; i += 1) {
       const a = filtered[i];
       if (a === '--json' || a === '--') continue;
-      if (a === '--min-rank1' && i + 1 < filtered.length) minRank1 = Number(filtered[++i]);
-      else if (a.startsWith('--min-rank1=')) minRank1 = Number(a.slice(12));
-      else if (a === '--cases' && i + 1 < filtered.length) casesPath = path.resolve(ab, filtered[++i]);
-      else sp.push(a);
+      if (a === '--min-rank1' || a.startsWith('--min-rank1=')) {
+        if (sawMinRank1) return badOpt('duplicate_option:--min-rank1');
+        sawMinRank1 = true;
+        const rawVal = a.startsWith('--min-rank1=') ? a.slice(12) : filtered[++i];
+        if (rawVal === undefined || !String(rawVal).trim() || String(rawVal).startsWith('-')) return badOpt('invalid_min_rank1');
+        const num = Number(String(rawVal).trim());
+        if (!Number.isFinite(num) || num < 0 || num > 100 || /\s/.test(String(rawVal))) return badOpt(`invalid_min_rank1:${rawVal}`);
+        minRank1 = num;
+      } else if (a === '--cases' || a.startsWith('--cases=')) {
+        if (sawCases) return badOpt('duplicate_option:--cases');
+        sawCases = true;
+        const rawVal = a.startsWith('--cases=') ? a.slice(8) : filtered[++i];
+        if (!rawVal || String(rawVal).startsWith('-')) return badOpt('missing_cases_value');
+        casesPath = path.resolve(ab, rawVal);
+      } else if (a.startsWith('-')) {
+        return badOpt(`unknown_option:${a}`);
+      } else {
+        sp.push(a);
+      }
     }
+    if (sp.length > 1) return badOpt(`unexpected_positional:${sp[1]}`);
     const r = evaluateSkillRouting(sp[0] ? path.resolve(ab, sp[0]) : baseDir, { minRank1, ...(casesPath ? { casesPath } : {}) });
     return emit(jm, r, [`SKILL-EVAL: ${r.ok ? 'PASS' : 'FAIL'} (skills=${r.skillCount}, rank1=${r.rank1Pct}% [min ${r.minRank1}%], negSurvival=${r.negativeSurvivalPct}%, collisions=${r.collisionErrors.length})`, ...r.schemaErrors.map((s) => `SCHEMA: ${s}`), ...r.collisionErrors.map((c) => `COLLISION_ERROR: ${c.pair.join(' <-> ')} (${c.cosine})`), ...r.collisionWarnings.map((c) => `COLLISION_WARN: ${c.pair.join(' <-> ')} (${c.cosine})`), ...r.failures.map((f) => (f.kind === 'positive' ? `MISS [positive] ${f.skill}: "${f.prompt}" -> top=${f.topSkill} (${f.topScore} vs ${f.selfScore})` : `MISS [negative] ${f.skill} vs owner ${f.owner}: "${f.prompt}" (${f.ownerScore} vs ${f.selfScore})`))].join('\n'));
   }

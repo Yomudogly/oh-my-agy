@@ -5,6 +5,7 @@ Lazy-loaded release-readiness checklist for `$code-review --ship` and `$pr --shi
 ## 1. Structured Observability: requestId, entryPoint, RED/USE Metrics, and Cardinality Guard
 
 - **Structured Log Attribution (`requestId` + `entryPoint`)**: every production request, RPC, webhook, queue consumer, cron job, or CLI entrypoint must emit structured JSON logs carrying correlation `requestId` (or W3C `traceparent`), `entryPoint` (normalized route/handler name), `actor`/`tenantId` (with secrets/PII redacted), `durationMs`, and deterministic `status` / `errorCode`. Unstructured string-concatenated `console.log` calls without correlation context fail `--ship` on production request paths.
+- **4xx vs. 500 API Error-Handler Isolation**: verify domain, validation, auth, and conflict exceptions map deterministically to structured `4xx` error envelopes (never falling through into a catch-all `500 Internal Server Error` handler or leaking stack traces/SQL errors to callers; see [api-design.md](../../ralplan/references/api-design.md)). Keep `5xx` alerts clean by reserving `500` strictly for genuine unhandled server faults.
 - **RED & USE Golden Signals**:
   - **Request-driven endpoints (RED)**: **R**ate (requests/sec), **E**rrors (failed requests/sec by class), **D**uration (latency histogram exposing p50/p95/p99).
   - **Resource pools & queues (USE)**: **U**tilization (`%` active workers/connections), **S**aturation (queue depth / wait latency), **E**rrors (timeouts, drops, evictions, OOMs).

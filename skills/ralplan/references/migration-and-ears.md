@@ -135,6 +135,9 @@ sh <plugin>/hooks/run.sh plan-hash verify .omagy/plans/prd-<slug>.md .omagy/plan
 ### Write-Set Dependency Matrix & Wave Sizing
 - Include a compact dependency table in every multi-goal PRD:
   `| Todo | Writes (files, shared state) | Depends on (reason) | Blocks |`
+- **Target Specification & Commit Neutrality**: In `Modify:` targets, name files by repository-relative path + symbol/function/section name (`path/to/file.ts` -> `parseSession`) rather than brittle line numbers that drift after the first edit. Do not hardcode a `feat:` commit prefix in plan templates; inherit the repository's actual commit convention (or plain imperative subject lines).
+- **API & Public Contract Reference**: Whenever a task adds or alters REST/RPC endpoints, DTOs, error envelopes, or exported TypeScript interfaces, apply [api-design.md](api-design.md) before locking acceptance criteria.
+- **Open-Decision Consultation Trigger**: If drafting a goal surfaces a material open product, schema, or compatibility fork that repository evidence cannot settle, surface it to the user via `ask_question` instead of baking a speculative guess into the PRD.
 - **Size waves to the request**: never impose arbitrary per-wave task-count minimums that coerce over-splitting. Two tasks share a wave unless one reads what the other produces or both mutate the same file, schema, artifact, port, or branch; shared setup is one foundational task; every dependency edge names its concrete reason.
 - **Inline vs separate verification**: keep single-command verification inline on the owning goal (`rigor: "light"`), reserving separate independent `verifier` (`AdversarialVerify`) passes for multi-file, schema, security, or state-machine changes (`rigor: "heavy"`).
 

@@ -29,18 +29,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
-  buildCompactClaudeContract, checkHostBundleDrift, cleanGitEnv, defaultPluginDataDir, defaultRuntimeDir,
-  desktopHudRegistryFile, detectHost, ensureDesktopHudDaemon, ensureSecureRuntimeDir, execGitSafe,
-  expandTranscriptRecordForFreshness, extractHostTranscriptRecords, extractTranscriptReadPaths,
-  formatSystemMessageStep, hasClaudeRulesFile, isCancelIntentText, isDesktopAppSession, isResumeIntentText,
-  normalizeLifecycleEvent, normalizeLifecyclePayload, parseGuardScope, PAUSE_FILENAME, pauseWorkspaceExecution,
-  readPauseState, readTranscriptTailSlice, readTranscriptTailText, redactKeyShapeSecrets, renameSyncAtomic,
-  resolveBundleRoot, resolveCodexVersion, resolvePluginRoot, resumeWorkspaceExecution,
-  sanitizeUntrustedContext, serializeHookOutcome, walkKernelPath, writeFileAtomicWithMode,
+  blankFencedLines, buildCompactClaudeContract, checkGeneratedFileGuard, checkHostBundleDrift,
+  checkPlanAttestationDrift, claimOneShotHandoff, cleanGitEnv, computeTreeDirtyHash, countWordsCjkAware,
+  defaultPluginDataDir, defaultRuntimeDir, desktopHudRegistryFile, detectHost, ensureDesktopHudDaemon,
+  ensureSecureRuntimeDir, execGitSafe, expandTranscriptRecordForFreshness, extractHostTranscriptRecords,
+  extractTranscriptReadPaths, formatSystemMessageStep, hasClaudeRulesFile, isCancelIntentText,
+  isDesktopAppSession, isResumeIntentText, isSafeIpOrHost, maskUrl, mergeTighterSecurityConfig,
+  normalizeLifecycleEvent, normalizeLifecyclePayload, normalizePlanCheckboxes, parseGuardScope,
+  PAUSE_FILENAME, pauseWorkspaceExecution, readJsonStrictUtf8, readPauseState, readTranscriptTailSlice,
+  readTranscriptTailText, redactKeyShapeSecrets, renameSyncAtomic, resolveBundleRoot, resolveCodexVersion,
+  resolvePluginRoot, resumeWorkspaceExecution, sanitizeUntrustedContext, serializeHookOutcome,
+  sweepExpiredEvidence, walkKernelPath, wrapUntrustedContent, writeFileAtomicWithMode,
 } from './omagy-host.mjs';
 export {
-  cleanGitEnv, PAUSE_FILENAME, pauseWorkspaceExecution, readPauseState, readTranscriptTailSlice,
-  readTranscriptTailText, renameSyncAtomic, resumeWorkspaceExecution, sanitizeUntrustedContext, writeFileAtomicWithMode,
+  blankFencedLines, checkGeneratedFileGuard, checkPlanAttestationDrift, claimOneShotHandoff, cleanGitEnv,
+  computeTreeDirtyHash, countWordsCjkAware, isSafeIpOrHost, maskUrl, mergeTighterSecurityConfig,
+  normalizePlanCheckboxes, PAUSE_FILENAME, pauseWorkspaceExecution, readJsonStrictUtf8, readPauseState,
+  readTranscriptTailSlice, readTranscriptTailText, renameSyncAtomic, resumeWorkspaceExecution,
+  sanitizeUntrustedContext, sweepExpiredEvidence, wrapUntrustedContent, writeFileAtomicWithMode,
 };
 
 export function hardenWindowsExeSearch() {
@@ -126,8 +132,35 @@ function runtimeDir() {
     return target;
   }
 }
-export function readStdin() {
-  try { return fs.readFileSync(0, 'utf8'); } catch { /* fail open: missing stdin returns empty string */ return ''; }
+export function readStdin({ maxBytes = Infinity } = {}) {
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : Infinity;
+  const chunks = [];
+  let total = 0;
+  let retries = 0;
+  const buf = Buffer.alloc(16384);
+  try {
+    while (true) {
+      let n = 0;
+      try {
+        n = fs.readSync(0, buf, 0, buf.length, null);
+        retries = 0;
+      } catch (err) {
+        if (err && (err.code === 'EAGAIN' || err.code === 'EINTR')) {
+          if (++retries > 256) break;
+          continue;
+        }
+        if (err && err.code === 'EOF') break;
+        return '';
+      }
+      if (n <= 0) break;
+      total += n;
+      if (total > limit) return '';
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return chunks.length ? Buffer.concat(chunks, total).toString('utf8') : '';
+  } catch { /* fail open: missing stdin returns empty string */
+    return '';
+  }
 }
 export function stripUtf8Bom(text) {
   return String(text ?? '').replace(/^\uFEFF/, '');
@@ -417,16 +450,18 @@ export function activeStates(roots, modes, convId = '') {
 // ---------- wiki & working agreements summary (expiry filtering & secret redaction) ----------
 export function redactSecrets(text) {
   return redactKeyShapeSecrets(String(text || ''))
-    .replace(/\b(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})\b/g, '[REDACTED_KEY]')
-    .replace(/\b(?:(?:gh[pousr]|github_pat|pypi)_[A-Za-z0-9_-]{16,}|(?:glpat|xox[baprs]|pypi)-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[0-9A-Za-z]{36})\b/g, '[REDACTED_TOKEN]')
+    .replace(/(^|[^A-Za-z0-9])_?(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9_-]{16,})\b/g, '$1[REDACTED_KEY]')
+    .replace(/(^|[^A-Za-z0-9])_?(?:(?:gh[pousr]|github_pat|pypi)_[A-Za-z0-9_-]{16,}|(?:glpat|xox[baprs]|pypi)-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[0-9A-Za-z]{36})\b/g, '$1[REDACTED_TOKEN]')
     .replace(/\bA(?:KIA|SIA)[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]')
     .replace(/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g, '[REDACTED_PEM_KEY]')
     .replace(/\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss):\/\/[^/\s:@]{0,64}:)(?!\$|\{\{|\[REDACTED|<)[^/\s@]{3,}(@)/gi, '$1[REDACTED_SECRET]$2')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
     .replace(/(\b(?:set-cookie|cookie)\s*:\s*)(?!\[REDACTED)([^\r\n]+)/gi, '$1[REDACTED_COOKIE]')
     .replace(/(\bcurl\b[^\r\n]*?(?:\s--user=|\s--user\s+|\s-u\s*)(["']?)(?!\$)([^"'\s:]+):)(?!\$|\{\{|\[REDACTED)([^"'\s]+)(\2)/gi, '$1[REDACTED_SECRET]$5')
+    .replace(/(\bsshpass\b[^\r\n]*?(?:\s-p\s*|\s--password=)(["']?))(?!\$|\{\{|\[REDACTED)([^"'\s]+)(\2)/gi, '$1[REDACTED_SECRET]$4')
+    .replace(/(\bmysql\b[^\r\n]*?(?:\s-p|\s--password=)(["']?))(?!\$|\{\{|\[REDACTED|[\s-])([^"'\s]+)(\2)/gi, '$1[REDACTED_SECRET]$4')
     .replace(/(--(?:api[-_]?key|access[-_]?token|auth[-_]?token|token|client[-_]?secret|secret|password)=['"]?)(?!\$|\{\{|\[REDACTED|process\.env\.|null\b|example\b|placeholder\b)[A-Za-z0-9._~+/=-]{12,}(['"]?)/gi, '$1[REDACTED_SECRET]$2')
-    .replace(/(\bAuthorization\s*:\s*Bearer\s+)(?!\$|\{\{|\[REDACTED|process\.env\.|null\b|example\b|placeholder\b)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
+    .replace(/(\b(?:Proxy-)?Authorization\s*:\s*Bearer\s+)(?!\$|\{\{|\[REDACTED|process\.env\.|null\b|example\b|placeholder\b)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
     .replace(/(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|password|secret|token)\b['"]?\s*[:=]\s*['"])(?!\$|\{\{|\[REDACTED|process\.env\.|null\b|example\b|placeholder\b)[^'"\r\n]{12,}(['"])/gi, '$1[REDACTED_SECRET]$2');
 }
 function filterAndRedactWikiLines(raw, maxLines, nowMs = Date.now()) {
@@ -779,8 +814,15 @@ export function appendJsonlRecord(filePath, rawRecord, opts = {}) {
       const backup = `${resolved}.1`;
       const bSt = fs.lstatSync(backup, { throwIfNoEntry: false });
       if (bSt?.isSymbolicLink()) throw new Error('Refusing to rotate over symlinked JSONL backup.');
-      renameSyncAtomic(resolved, backup);
-      rotated = true;
+      const curSt = fs.lstatSync(resolved, { throwIfNoEntry: false });
+      if (curSt && curSt.ino === st.ino && curSt.dev === st.dev && curSt.size >= rotateAt) {
+        try {
+          renameSyncAtomic(resolved, backup);
+          rotated = true;
+        } catch (rotErr) {
+          if (!rotErr || rotErr.code !== 'ENOENT') throw rotErr;
+        }
+      }
     } else if (st.size > 0) {
       const fd = fs.openSync(resolved, 'r');
       try {
@@ -896,7 +938,7 @@ function isMapSourceFile(relFile) {
   return MAP_SRC_RE.test(norm) && !MAP_SKIP_DIR_RE.test(norm) && !MAP_SKIP_FILE_RE.test(norm);
 }
 
-const gitExec = (args, opts) => execGitSafe(args, opts);
+const gitExec = (args, opts) => execGitSafe(args, { readOnly: true, ...(opts || {}) });
 
 function listRepoSourceFiles(root) {
   try {
@@ -1612,7 +1654,7 @@ export function buildReviewPackage(cwd, baseRef, headRef = 'HEAD', outPath = '')
   }
   const base7 = baseSha.slice(0, 7);
   const head7 = headSha.slice(0, 7);
-  const log = gitExec(['log', '--oneline', `${baseSha}..${headSha}`], {
+  const log = gitExec(['log', '--format=medium', `${baseSha}..${headSha}`], {
     cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
   }).trimEnd();
   const stat = gitExec(['diff', '--stat', `${baseSha}..${headSha}`], {
@@ -1649,6 +1691,7 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
   let extracted = '';
   let resolvedId = rawId;
   let title = '';
+  let metaStoppedAtHeading = '';
 
   const trimmed = raw.trim();
   if (resolvedSource.endsWith('.json') || trimmed.startsWith('{')) {
@@ -1693,9 +1736,13 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
     let swallowedTaskHeading = false;
     let capturing = false;
     let captureLevel = 0;
+    let sawFirstTaskOrGroup = false;
+    let stoppedAtHeading = '';
+    const preambleLines = [];
     const outLines = [];
     const englishTaskHeadings = [];
     const taskShapedHeadings = [];
+    const groupHeadingRe = /^#{2,3}\s+(?:Phase|Chunk|Wave)\s+\S/i;
 
     for (let idx = 0; idx < lines.length; idx += 1) {
       const line = lines[idx];
@@ -1719,14 +1766,19 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
       if (inFence) {
         if (taskHeadingRe.test(line)) swallowedTaskHeading = true;
         if (capturing) outLines.push(line);
+        else if (!sawFirstTaskOrGroup) preambleLines.push(line);
         continue;
       }
       const tMatch = line.match(taskHeadingRe);
       const candId = tMatch ? (tMatch[2] || tMatch[3] || tMatch[4] || '') : '';
       if (tMatch && candId) {
         englishTaskHeadings.push(line.trim());
+        sawFirstTaskOrGroup = true;
       } else if (nonEnglishTaskShapeRe.test(line)) {
         taskShapedHeadings.push(line.trim());
+        sawFirstTaskOrGroup = true;
+      } else if (groupHeadingRe.test(line)) {
+        sawFirstTaskOrGroup = true;
       }
       if (!capturing) {
         if (tMatch && candId && (normalizeTaskId(candId) === reqNorm || candId.toLowerCase() === rawId.toLowerCase())) {
@@ -1737,6 +1789,7 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
           outLines.push(line);
           continue;
         }
+        if (!sawFirstTaskOrGroup) preambleLines.push(line);
       } else {
         const nextH = line.match(anyHeadingRe);
         if (nextH) {
@@ -1744,6 +1797,7 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
           const isChildSubtask = Boolean(tMatch && candId && isSubtaskOf(candId, reqNorm));
           const isSiblingTask = Boolean(tMatch && candId && !isChildSubtask && normalizeTaskId(candId) !== reqNorm);
           if ((nextLevel <= captureLevel && !isChildSubtask) || isSiblingTask) {
+            if (!isSiblingTask && !groupHeadingRe.test(line)) stoppedAtHeading = line.trim();
             break;
           }
         }
@@ -1763,7 +1817,15 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
         : '';
       return { ok: false, exitCode: 1, error: `Section for '${rawId}' not found in ${resolvedSource}.${hint}` };
     }
-    extracted = `${outLines.join('\n').trimEnd()}\n`;
+    const cleanPreamble = preambleLines
+      .filter((l) => !/^>\s*\*\*For agentic workers:/i.test(l.trim()))
+      .join('\n')
+      .replace(/(?:\r?\n---\s*)+$/g, '')
+      .trim();
+    const nonTitlePreambleLines = cleanPreamble.split(/\r?\n/).filter((l) => l.trim() && !/^#\s+\S/.test(l.trim()));
+    const headerBlock = nonTitlePreambleLines.length > 0 ? `> **From the plan header.**\n\n${cleanPreamble}\n\n` : '';
+    extracted = `${headerBlock}${outLines.join('\n').trimEnd()}\n`;
+    if (stoppedAtHeading) metaStoppedAtHeading = stoppedAtHeading;
   }
 
   const target = outPath && String(outPath).trim()
@@ -1782,328 +1844,12 @@ export function extractGoalBrief(sourcePath, targetId, outPath = '') {
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, extracted, { encoding: 'utf8', mode: 0o600 });
-  return { ok: true, exitCode: 0, path: target, id: resolvedId, title };
+  return { ok: true, exitCode: 0, path: target, id: resolvedId, title, ...(metaStoppedAtHeading ? { stoppedAtHeading: metaStoppedAtHeading } : {}) };
 }
 
 export const TEST_FILE_NAME_RE = /(?:^|[/\\])(?:__tests__|tests)[/\\].+\.(?:[cm]?[jt]sx?|py|rs|go)$|\.(?:test|spec)\.(?:[cm]?[jt]sx?)$|_test\.(?:py|go|rs)$|(?:^|[/\\])test_[^/\\]+\.py$/i;
 
-// ---------- deep-research helpers (research-matrix & audit-research) ----------
-const RESEARCH_LENS_FACETS = {
-  technical: [
-    'system architecture and algorithmic tradeoffs',
-    'latency throughput and scaling benchmarks',
-    'failure modes reliability and security boundaries',
-    'standards protocols and empirical limits',
-    'state of the art vs production bottlenecks',
-  ],
-  business: [
-    'market sizing TAM SAM SOM and growth drivers',
-    'ideal customer profile ICP and acute pain points',
-    'competitive landscape moat and switching costs',
-    'unit economics pricing model and margin structure',
-    'go-to-market distribution and regulatory risk',
-  ],
-  idea: [
-    'first-principles problem validation and jobs to be done',
-    'non-obvious user behavior and contrarian thesis',
-    'minimum viable wedge and adoption friction',
-    'prior failed attempts and structural why-now catalysts',
-    'falsification criteria and kill signals',
-  ],
-  implementation: [
-    'SDK package ecosystem maintenance and license comparison',
-    'API surface version compatibility and breaking changes',
-    'codebase integration boundaries and data schema migration',
-    'testing strategy observability and rollback plan',
-    'edge cases concurrency and security hardening',
-  ],
-  general: [
-    'theoretical and architectural foundations',
-    'empirical evidence and measured benchmarks',
-    'business and economic unit dynamics',
-    'implementation patterns and operational risks',
-    'regulatory governance and failure modes',
-  ],
-};
-
-export function buildResearchMatrix(topic, rawLens = 'general', customFacets = []) {
-  const topicClean = String(topic || '').trim().replace(/^["']|["']$/g, '');
-  if (!topicClean) {
-    return { ok: false, exitCode: 1, error: 'Research topic is required.' };
-  }
-  const normLens = String(rawLens || 'general').trim().replace(/^--/, '').toLowerCase();
-  const lens = RESEARCH_LENS_FACETS[normLens] ? normLens : 'general';
-  const facets = Array.isArray(customFacets) && customFacets.length
-    ? customFacets.map((f) => String(f).trim()).filter(Boolean)
-    : RESEARCH_LENS_FACETS[lens];
-
-  const terminologicalBlueprint = {
-    coreTopic: topicClean,
-    lens,
-    recommendedTermClusters: [
-      `${topicClean} Core Mechanics & Canonical Definitions`,
-      `${topicClean} ${lens.charAt(0).toUpperCase() + lens.slice(1)} Drivers & Constraints`,
-      `${topicClean} Counter-Theories, Failure Modes & Critiques`,
-      `${topicClean} Cross-Domain Analogues & Prior Art`,
-    ],
-  };
-
-  const queryMatrix = {
-    foundational: [
-      `"${topicClean}" AND ("systematic review" OR "meta-analysis" OR "benchmark" OR "specification")`,
-      `"${topicClean}" AND ("state of the art" OR "architecture" OR "first principles")`,
-      `"${topicClean}" AND ("evolution" OR "paradigm shift" OR "postmortem" OR "case study")`,
-    ],
-    facets: facets.map((facet) => `"${topicClean}" AND "${facet}"`),
-    relationalAndCausal: [
-      `("${topicClean}") AND ("causal mechanism" OR "feedback loop" OR "second-order effects")`,
-      `("${topicClean}") AND ("bottleneck" OR "scaling limit" OR "tradeoff")`,
-      `("${topicClean}") AND ("quantitative metrics" OR "effect size" OR "unit economics" OR "latency")`,
-    ],
-    contradictionAndCritique: [
-      `+"${topicClean}" AND ("criticism" OR "rebuttal" OR "limitations" OR "paradox")`,
-      `+"${topicClean}" AND ("competing alternatives" OR "failure modes" OR "anti-pattern")`,
-      `+"${topicClean}" AND ("unintended consequences" OR "migration pain" OR "post-mortem")`,
-    ],
-  };
-
-  const sourceTierFilters = {
-    Tier_A_Primary_Standards_And_Benchmarks: [
-      `site:.gov OR site:.edu OR site:ietf.org OR site:w3.org "${topicClean}"`,
-      `"${topicClean}" ("official documentation" OR "RFC" OR "systematic review" OR "reproducible benchmark")`,
-    ],
-    Tier_B_Peer_Reviewed_And_Primary_Filings: [
-      `"${topicClean}" ("peer reviewed" OR "10-K" OR "empirical dataset" OR "production postmortem")`,
-      `"${topicClean}" ("architecture decision record" OR "reference implementation")`,
-    ],
-  };
-
-  const mdLines = [
-    `# Search Strategy & Boolean Matrix: ${topicClean} (Lens: ${lens})`,
-    '',
-    '## 1. Terminological Apparatus Clusters',
-    ...terminologicalBlueprint.recommendedTermClusters.map((c) => `- [ ] **Cluster:** ${c}`),
-    '',
-    '## 2. Foundational Queries (Tier A / B)',
-    ...queryMatrix.foundational.map((q) => `- \`${q}\``),
-    '',
-    `## 3. Lens Facet Queries (${lens})`,
-    ...queryMatrix.facets.map((q) => `- \`${q}\``),
-    '',
-    '## 4. Relational & Causal Mechanism Queries',
-    ...queryMatrix.relationalAndCausal.map((q) => `- \`${q}\``),
-    '',
-    '## 5. Contradiction, Critique & Falsification Queries',
-    ...queryMatrix.contradictionAndCritique.map((q) => `- \`${q}\``),
-  ];
-
-  return {
-    ok: true,
-    exitCode: 0,
-    topic: topicClean,
-    lens,
-    terminologicalBlueprint,
-    queryMatrix,
-    sourceTierFilters,
-    markdown: `${mdLines.join('\n')}\n`,
-  };
-}
-
-const REQUIRED_RESEARCH_SECTIONS = [
-  { name: 'Executive Summary', re: /^##\s+.*Executive Summary/im },
-  { name: 'Introduction & Context', re: /^##\s+.*(?:Introduction|Context|Scope)/im },
-  { name: 'Research Methodology', re: /^##\s+.*(?:Methodology|Evidentiary|Source)/im },
-  { name: 'Multidimensional Analysis', re: /^##\s+.*(?:Analysis|Investigation|Lens)/im },
-  { name: 'Interpretation & Synthesis', re: /^##\s+.*(?:Interpretation|Synthesis|Systemic)/im },
-  { name: 'Gaps, Risks & Limitations', re: /^##\s+.*(?:Gaps|Limitations|Uncertainty|Risks|Falsification)/im },
-  { name: 'Conclusions & Recommendations', re: /^##\s+.*(?:Conclusion|Recommendations|Action Matrix)/im },
-  { name: 'Self-Assessment Scorecard', re: /^##\s+.*(?:Self-Assessment|Scorecard)/im },
-];
-
-const RESEARCH_RUBRIC_DIMENSIONS = [
-  { key: 'depth', label: 'Depth of Analysis', re: /Depth\s+of\s+Analysis/i },
-  { key: 'systemicity', label: 'Systemicity', re: /Systemicity/i },
-  { key: 'criticalThinking', label: 'Critical Thinking', re: /Critical\s+Thinking/i },
-  { key: 'interdisciplinarity', label: 'Interdisciplinarity / Lens Rigor', re: /(?:Interdisciplinarity|Lens\s*(?:&|and)?\s*Cross-Domain\s+Rigor|Cross-Domain)/i },
-  { key: 'practicalApplicability', label: 'Practical Applicability', re: /Practical\s+(?:Applicability|Actionability)/i },
-];
-
-export function auditResearchReport(reportPath) {
-  const rawPath = String(reportPath || '').trim();
-  const resolved = rawPath ? path.resolve(rawPath) : '';
-  if (!resolved || !fs.existsSync(resolved)) {
-    return { ok: false, exitCode: 1, error: `Report file not found: ${rawPath}`, errors: [`Report file not found: ${rawPath}`], warnings: [] };
-  }
-  const st = fs.lstatSync(resolved);
-  if (st.isSymbolicLink() || !st.isFile()) {
-    return { ok: false, exitCode: 1, error: 'Refusing to audit symlinked or non-regular file.', errors: ['Refusing to audit symlinked or non-regular file.'], warnings: [] };
-  }
-  const content = fs.readFileSync(resolved, 'utf8');
-  const words = content.trim().split(/\s+/).filter(Boolean);
-  const wordCount = words.length;
-  const errors = [];
-  const warnings = [];
-
-  for (const sec of REQUIRED_RESEARCH_SECTIONS) {
-    if (!sec.re.test(content)) {
-      errors.push(`Missing required section: '${sec.name}'`);
-    }
-  }
-  if (!/^##\s+.*Glossary/im.test(content)) {
-    warnings.push("Optional section not found: 'Glossary' (encouraged for domain-dense topics)");
-  }
-  if (!/```mermaid/i.test(content)) {
-    warnings.push("Optional element not found: 'Mermaid diagram' (encouraged for systemic modeling)");
-  }
-  if (wordCount < 600) {
-    warnings.push(`Report is relatively concise (${wordCount} words). Target for deep research is 1,200-5,000+ words.`);
-  }
-
-  let execSummaryWords = 0;
-  const execMatch = content.match(/^##\s+.*Executive Summary[^\r\n]*\r?\n([\s\S]*?)(?=^##\s+|(?![\s\S]))/im);
-  if (execMatch) {
-    execSummaryWords = execMatch[1].trim().split(/\s+/).filter(Boolean).length;
-    if (execSummaryWords < 100) {
-      warnings.push(`Executive Summary is brief (${execSummaryWords} words). Target is 250-500 words.`);
-    }
-  }
-
-  const claimCounts = {
-    verified: (content.match(/\[VERIFIED\]/g) || []).length,
-    derived: (content.match(/\[DERIVED\]/g) || []).length,
-    assumed: (content.match(/\[ASSUMED\]/g) || []).length,
-  };
-  if (claimCounts.verified + claimCounts.derived + claimCounts.assumed === 0) {
-    warnings.push('No [VERIFIED], [DERIVED], or [ASSUMED] claim-kind tags found in report.');
-  }
-
-  // Detect HTML-to-markdown footnote digits glued onto numbers (e.g. "42¹" or "100[1]")
-  const proseWithoutCode = content.replace(/^ {0,3}(?:`{3,}|~{3,})[\s\S]*?^ {0,3}(?:`{3,}|~{3,})/gm, '').replace(/`[^`\r\n]+`/g, '');
-  const conversionMatches = proseWithoutCode.match(/\b\d+(?:[¹²³⁴⁵⁶⁷⁸⁹⁰]+|\[\d+\])/g) || [];
-  if (conversionMatches.length > 0) {
-    errors.push(`conversion_altered_number: detected ${conversionMatches.length} number(s) with glued footnote marker(s) (${conversionMatches.slice(0, 3).join(', ')})`);
-  }
-
-  const scores = {};
-  const lines = content.split(/\r?\n/);
-  for (const dim of RESEARCH_RUBRIC_DIMENSIONS) {
-    const candidateRows = lines.filter((l) => l.includes('|') && dim.re.test(l));
-    if (candidateRows.length === 0) {
-      errors.push(`Missing scorecard row for dimension: '${dim.label}'`);
-      continue;
-    }
-    let achievedScore = null;
-    for (const rowLine of candidateRows) {
-      const cells = rowLine.split('|').map((c) => c.trim()).filter(Boolean);
-      // Skip cell[0] (dimension name). Look through remaining cells, skipping target cells like ">= 85" or "\\ge 85".
-      for (let i = 1; i < cells.length; i += 1) {
-        const cell = cells[i].replace(/[`*_~]/g, '').trim();
-        if (/(?:>=|≤|>=|\\ge|\\le|target)/i.test(cell)) continue;
-        const numMatch = /^(\d{1,3})(?:\s*\/\s*100|\s*%)?$/.exec(cell);
-        if (numMatch) {
-          const val = Number(numMatch[1]);
-          if (val >= 0 && val <= 100) {
-            achievedScore = val;
-            break;
-          }
-        }
-      }
-      if (achievedScore !== null) break;
-    }
-    if (achievedScore === null) {
-      errors.push(`Could not parse numeric score (0-100) for dimension: '${dim.label}'`);
-    } else {
-      scores[dim.key] = achievedScore;
-      if (achievedScore < 85) {
-        errors.push(`Dimension '${dim.label}' scored ${achievedScore}/100 (target benchmark is >= 85).`);
-      }
-    }
-  }
-
-  const scoreVals = Object.values(scores);
-  const compositeScore = scoreVals.length === RESEARCH_RUBRIC_DIMENSIONS.length
-    ? Math.round((scoreVals.reduce((a, b) => a + b, 0) / scoreVals.length) * 10) / 10
-    : null;
-
-  const ok = errors.length === 0;
-  return {
-    ok,
-    exitCode: ok ? 0 : 1,
-    file: resolved,
-    wordCount,
-    execSummaryWords,
-    scores,
-    compositeScore,
-    claimCounts,
-    conversionAlteredNumbers: conversionMatches.length,
-    errors,
-    warnings,
-  };
-}
-
-// ---------- watch-pr verdict policy, failure signature normalizer, session compare & wiki link repair ----------
-export const DEFAULT_NO_CHECKS_CONFIRM_MS = 60_000;
-export function decideWatchVerdict(rawFacts = {}, options = {}) {
-  const f = rawFacts && typeof rawFacts === 'object' ? rawFacts : {};
-  const norm = (v) => String(v ?? '').trim().toLowerCase();
-  const state = norm(f.state ?? f.prState ?? 'open');
-  if (state === 'merged' || state === 'closed') {
-    return { verdict: 'gone', reasons: [`pr_${state}`] };
-  }
-  const mergeable = norm(f.mergeable);
-  const mergeStateStatus = norm(f.mergeStateStatus);
-  const reviewDecision = norm(f.reviewDecision);
-  const reviewRequired = Boolean(f.reviewRequired);
-  const checks = f.checks && typeof f.checks === 'object' ? f.checks : {};
-  const failed = Number(checks.failed ?? f.checksFailed ?? 0);
-  const canceled = Number(checks.canceled ?? f.checksCanceled ?? 0);
-  const pending = Number(checks.pending ?? f.checksPending ?? 0);
-  const passed = Number(checks.passed ?? f.checksPassed ?? 0);
-  const rawTotal = checks.total ?? f.checksTotal;
-  const total = rawTotal !== undefined ? Number(rawTotal) : (failed + canceled + pending + passed);
-
-  const blocked = [];
-  if (mergeable === 'conflicting') blocked.push('merge_conflicting');
-  if (mergeStateStatus === 'blocked') blocked.push('merge_state_blocked');
-  if (mergeStateStatus === 'dirty') blocked.push('merge_state_dirty');
-  if (mergeStateStatus === 'behind') blocked.push('merge_state_behind');
-  if (failed > 0) blocked.push('checks_failed');
-  if (canceled > 0) blocked.push('checks_canceled');
-  if (mergeStateStatus === 'unstable' && pending === 0) blocked.push('merge_state_unstable');
-  if (reviewDecision === 'changes_requested') blocked.push('changes_requested');
-  if (reviewRequired && reviewDecision !== 'approved') blocked.push('review_required');
-  if (blocked.length > 0) {
-    return { verdict: 'blocked', reasons: [...new Set(blocked)] };
-  }
-
-  const waiting = [];
-  if (f.isDraft === true || mergeStateStatus === 'draft') waiting.push('draft_pr');
-  if (mergeable === 'unknown') waiting.push('mergeable_unknown');
-  if (mergeStateStatus === 'unknown') waiting.push('merge_state_unknown');
-  if (pending > 0 || (mergeStateStatus === 'unstable' && pending > 0)) waiting.push('checks_pending');
-  if (total === 0) {
-    // GitHub post-push check-suite registration race: require a 60s confirmation window when 0 checks are reported.
-    const confirmMs = Number(options.noChecksConfirmMs ?? DEFAULT_NO_CHECKS_CONFIRM_MS);
-    const nowMs = Number(options.nowMs ?? f.nowMs ?? Date.now());
-    const firstSeen = Number(f.noChecksFirstSeenAtMs);
-    const elapsedAttr = Number(f.elapsedSinceFirstZeroChecksMs);
-    const elapsedMs = Number.isFinite(elapsedAttr)
-      ? elapsedAttr
-      : (Number.isFinite(firstSeen) ? (nowMs - firstSeen) : NaN);
-    if (!Number.isFinite(elapsedMs) || elapsedMs < confirmMs) {
-      waiting.push('no_checks_confirm_window');
-    }
-  }
-  if (waiting.length > 0) {
-    return { verdict: 'waiting', reasons: [...new Set(waiting)] };
-  }
-  return {
-    verdict: 'ready',
-    reasons: [],
-    proof: { headSha: String(f.headSha || '') },
-  };
-}
-
+// ---------- failure signature normalizer & markdown span transform (cold CLI helpers live in omagy-skill.mjs) ----------
 export function normalizeFailureSignature(text) {
   const raw = String(text || '');
   const lines = raw.split(/\r?\n/);
@@ -2141,95 +1887,6 @@ export function transformOutsideCodeSpans(markdown, replacer) {
     out += replacer(markdown.slice(lastIdx));
   }
   return out;
-}
-
-export function repairWikiLinks(wikiDir, changes = {}) {
-  const dir = path.resolve(String(wikiDir || ''));
-  if (!dir || !fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()) {
-    return { ok: false, exitCode: 1, filesUpdated: 0, linksRewritten: 0, error: 'Invalid or symlinked wiki directory.' };
-  }
-  const moved = {};
-  const archivedList = [];
-  const deletedList = [];
-  if (Array.isArray(changes)) {
-    for (const item of changes) {
-      if (!item || typeof item !== 'object') continue;
-      const act = String(item.action || '').trim().toLowerCase();
-      const oldSlug = String(item.oldSlug || item.slug || '').trim().replace(/\.md$/i, '');
-      const newSlug = String(item.newSlug || item.to || '').trim().replace(/\.md$/i, '');
-      if (!oldSlug) continue;
-      if ((act === 'move' || act === 'moved' || act === 'rename') && newSlug) moved[oldSlug] = newSlug;
-      else if (act === 'archive' || act === 'archived') archivedList.push(oldSlug);
-      else if (act === 'delete' || act === 'deleted') deletedList.push(oldSlug);
-    }
-  } else if (changes && typeof changes === 'object') {
-    if (changes.moved && typeof changes.moved === 'object') {
-      for (const [k, v] of Object.entries(changes.moved)) {
-        moved[String(k).replace(/\.md$/i, '')] = String(v).replace(/\.md$/i, '');
-      }
-    }
-    if (Array.isArray(changes.archived)) archivedList.push(...changes.archived.map((s) => String(s).replace(/\.md$/i, '')));
-    if (Array.isArray(changes.deleted)) deletedList.push(...changes.deleted.map((s) => String(s).replace(/\.md$/i, '')));
-  }
-  const archived = new Set(archivedList);
-  const deleted = new Set(deletedList);
-  const movedMap = new Map(Object.entries(moved));
-
-  let filesUpdated = 0;
-  let linksRewritten = 0;
-  const entries = fs.readdirSync(dir);
-  for (const name of entries) {
-    if (!name.endsWith('.md')) continue;
-    const full = path.join(dir, name);
-    let st;
-    try { st = fs.lstatSync(full); } catch { continue; }
-    if (st.isSymbolicLink() || !st.isFile()) continue;
-    const orig = fs.readFileSync(full, 'utf8');
-    let fileRewrites = 0;
-    const updated = transformOutsideCodeSpans(orig, (segment) => {
-      let s = segment.replace(/\[\[([^\]|#\r\n]+)(#[^\]|\r\n]*)?(?:\|([^\]\r\n]+))?\]\]/g, (fullMatch, rawTarget, anchor = '', alias = '') => {
-        const slug = rawTarget.trim().replace(/\.md$/i, '');
-        const label = (alias || slug).trim();
-        if (movedMap.has(slug)) {
-          fileRewrites += 1;
-          const nextSlug = movedMap.get(slug);
-          return `[[${nextSlug}${anchor}${alias ? `|${alias}` : ''}]]`;
-        }
-        if (archived.has(slug)) {
-          fileRewrites += 1;
-          return `[[ARCHIVE.md|${label} (archived)]]`;
-        }
-        if (deleted.has(slug)) {
-          fileRewrites += 1;
-          return label;
-        }
-        return fullMatch;
-      });
-      s = s.replace(/\[([^\]\r\n]+)\]\((?:\.\/)?([^)\s#]+?)\.md(#[^)\s]*)?\)/g, (fullMatch, label, rawSlug, anchor = '') => {
-        const slug = rawSlug.trim();
-        if (movedMap.has(slug)) {
-          fileRewrites += 1;
-          return `[${label}](${movedMap.get(slug)}.md${anchor})`;
-        }
-        if (archived.has(slug)) {
-          fileRewrites += 1;
-          return `[${label} (archived)](ARCHIVE.md)`;
-        }
-        if (deleted.has(slug)) {
-          fileRewrites += 1;
-          return label;
-        }
-        return fullMatch;
-      });
-      return s;
-    });
-    if (fileRewrites > 0 && updated !== orig) {
-      fs.writeFileSync(full, updated, 'utf8');
-      filesUpdated += 1;
-      linksRewritten += fileRewrites;
-    }
-  }
-  return { ok: true, exitCode: 0, filesUpdated, linksRewritten };
 }
 
 export function nextAvailableWikiSlug(wikiDir, rawSlug) {
@@ -2446,7 +2103,7 @@ function stripQuotedAndNegatedRegions(text) {
     .replace(/\bhttps?:\/\/\S+/gi, ' ')
     .replace(/"[^"\n]{1,200}"/g, ' ')
     .replace(/(?<![\w'])'[^'\n]{1,200}'(?![\w'])/g, ' ');
-  const negLeadRe = /\b(?:do\s+not|don't|dont|never|avoid(?:ing)?|without|instead\s+of|rather\s+than|skip(?:ping)?|stop|no\s+need\s+to|no|not)\s+(?:(?:load|use|run|invoke|call|activate|trigger|start)(?:ing)?\s+)?(?:the\s+)?/gi;
+  const negLeadRe = /\b(?:do\s+not|don't|dont|never|avoid(?:ing)?|without|instead\s+of|rather\s+than|skip(?:ping)?|stop|no\s+need\s+to|no|not)\s+(?:(?:load|use|run|invoke|call|activate|trigger|start)(?:ing)?\s+)?(?:(?:a|an|the)\s+)?/gi;
   const skillTokRe = /^[$/](?:oh-my-agy:)?[a-z][a-z0-9-]*(?:\s+(?:skill|mode))?/i;
   const listSepRe = /^(?:\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+)/i;
   let masked = '';
@@ -2690,6 +2347,30 @@ export function sessionStart(payload) {
     if (wikiMsg) { messages.push(wikiMsg); wikiInjected = true; }
   }
   const isSubagent = Boolean(record.isSubagent) || isSubagentPayload(payload);
+  const warnedPlanDrifts = Array.isArray(record.warnedPlanDrifts) ? [...record.warnedPlanDrifts] : [];
+  if (!isSubagent) {
+    for (const r of roots) {
+      const sr = stateRoot(r);
+      try {
+        const cfg = readJson(path.join(sr, '.omagy', 'config.json')) || {};
+        const retentionDays = cfg?.evidence?.retentionDays !== undefined ? Number(cfg.evidence.retentionDays) : 30;
+        sweepExpiredEvidence(sr, { retentionDays });
+      } catch { /* fail open: evidence sweep optional */ }
+      try {
+        const driftRes = checkPlanAttestationDrift(sr, { alreadyWarned: warnedPlanDrifts });
+        for (const d of driftRes.drifts) {
+          messages.push(d.message);
+          warnedPlanDrifts.push(d.key);
+        }
+      } catch { /* fail open: plan drift check optional */ }
+      try {
+        const claimed = claimOneShotHandoff(sr, conv);
+        if (claimed.claimed && claimed.content) {
+          messages.push(`[oh-my-agy] Handoff resumed (${claimed.path}):\n${sanitizeUntrustedContext(redactSecrets(claimed.content)).slice(0, 2200)}`);
+        }
+      } catch { /* fail open: handoff takeover optional */ }
+    }
+  }
   let mapInjected = Boolean(record.mapInjected);
   let candMap = null;
   if (!isSubagent && !mapInjected && process.env.OMAGY_MAP !== '0') {
@@ -2704,6 +2385,7 @@ export function sessionStart(payload) {
     wikiInjected,
     mapInjected,
     isSubagent,
+    warnedPlanDrifts: warnedPlanDrifts.slice(-20),
     compactionEpoch: detectedEpoch || record.compactionEpoch || '',
     workspaces: roots,
     transcriptPath,
@@ -2757,6 +2439,7 @@ export function preInvocation(payload) {
   let wikiInjected = Boolean(record.wikiInjected);
   let mapInjected = Boolean(record.mapInjected);
   let candMap = null;
+  const warnedPlanDrifts = Array.isArray(record.warnedPlanDrifts) ? [...record.warnedPlanDrifts] : [];
   let skills = Array.isArray(record.skills) ? record.skills : [];
   if (!isSubagent) {
     const disabledSkills = loadDisabledSkills(roots);
@@ -2771,6 +2454,15 @@ export function preInvocation(payload) {
     }
     const activeMsg = buildActiveModeMessage(roots, conv);
     if (activeMsg) messages.push(activeMsg);
+    for (const r of roots) {
+      try {
+        const driftRes = checkPlanAttestationDrift(stateRoot(r), { alreadyWarned: warnedPlanDrifts });
+        for (const d of driftRes.drifts) {
+          messages.push(d.message);
+          warnedPlanDrifts.push(d.key);
+        }
+      } catch { /* fail open: plan drift check optional */ }
+    }
     if (compactionChanged) {
       const parts = [`[oh-my-agy] Context compaction recovery (epoch ${detectedEpoch}):`];
       const w = loadWikiSummary(roots);
@@ -2809,6 +2501,7 @@ export function preInvocation(payload) {
   writeJson(recordFile, {
     host: record.host || host,
     lastUserKey: userKey, wikiInjected, mapInjected, isSubagent, workspaces: roots,
+    warnedPlanDrifts: warnedPlanDrifts.slice(-20),
     compactionEpoch: detectedEpoch || record.compactionEpoch || '',
     ...(isSubagent ? {} : { skills }),
     seenAgents: subdir.seen, transcriptPath, artifactDirectoryPath, at: new Date().toISOString(),
@@ -3025,6 +2718,16 @@ export function preToolUse(payload, opts = {}) {
         return {
           decision: 'force_ask',
           reason: `oh-my-agy: symlink-escape-guard — ${toolName} on ${rawTarget} traverses a workspace symlink to ${targetResolved} outside safe roots. Approve explicitly if intended.`,
+        };
+      }
+      const incomingBody = /^(?:write_file|write_to_file)$/i.test(toolName) && args.Append !== true && args.append !== true
+        ? String(args.Content ?? args.content ?? args.CodeContent ?? '')
+        : '';
+      const genCheck = checkGeneratedFileGuard(targetResolved, { incomingContent: incomingBody });
+      if (genCheck.generated) {
+        return {
+          decision: 'force_ask',
+          reason: `oh-my-agy: generated-file-guard — ${toolName} on ${targetResolved} targets a generated file (${genCheck.reason}). Edit the generator/source schema instead or approve explicitly.`,
         };
       }
       let prevText = null;
@@ -3365,25 +3068,7 @@ export function isSafeNotificationUrl(rawUrl) {
     return false;
   }
   if (u.protocol !== 'https:' || u.username || u.password) return false;
-  const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    return false;
-  }
-  if (host.includes(':')) {
-    if (host === '::1' || host === '::' || /^0+(?::0+)*:0*1$/.test(host) || /^0+(?::0+)+$/.test(host)) return false;
-    if (/^fe[89ab][0-9a-f]*:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host) || host.startsWith('::ffff:')) return false;
-    return true;
-  }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 0 || a === 10 || a === 127) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && b === 168) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-  }
-  return true;
+  return isSafeIpOrHost(u.hostname);
 }
 function shellQuote(v) {
   return `'${String(v).replace(/'/g, `'\\''`)}'`;
@@ -3407,7 +3092,8 @@ async function notify(payload, roots) {
   const rec = readJson(recFile) || {};
   if (rec.at && Date.now() - Date.parse(rec.at) < cooldown) return;
 
-  const project = roots[0] ? path.basename(roots[0]) : 'unknown';
+  const sendNames = cfg.sendNames === true || cfg.webhook?.sendNames === true;
+  const project = sendNames ? (roots[0] ? path.basename(roots[0]) : 'unknown') : 'workspace';
   const blocked = roots.flatMap(loadModeStates).find((s) => String(s.data.current_phase || '') === 'blocked' && s.data.active === false
     && Date.now() - updatedMs(s) < 10 * 60 * 1000);
   const event = payload.error ? 'error' : blocked ? 'needs-input' : 'session-idle';
@@ -3424,7 +3110,10 @@ async function notify(payload, roots) {
     jobs.push(post(`https://api.telegram.org/bot${cfg.telegram.botToken}/sendMessage`, { chat_id: cfg.telegram.chatId, text: message }));
   }
   if (cfg.webhook?.enabled && cfg.webhook.url) {
-    jobs.push(post(cfg.webhook.url, { event, message, project, projectPath: roots[0] || '', conversationId: conv },
+    const webhookBody = sendNames
+      ? { event, message, project, projectPath: roots[0] || '', conversationId: conv }
+      : { event, message, project, conversationId: conv };
+    jobs.push(post(cfg.webhook.url, webhookBody,
       cfg.webhook.headers || {}, cfg.webhook.method === 'PUT' ? 'PUT' : 'POST'));
   }
   if (cfg.command?.enabled && cfg.command.command) {
@@ -3454,9 +3143,10 @@ async function main() {
     process.exitCode = await runNonLifecycleCli(event, rawArgs);
     return;
   }
-  const rawPayload = parseJson(readStdin());
-  const host = detectHost(rawPayload, process.env, rawArgs);
   const normEvent = normalizeLifecycleEvent(event);
+  const stdinLimit = normEvent === 'pre-tool-use' ? Infinity : 1024 * 1024;
+  const rawPayload = parseJson(readStdin({ maxBytes: stdinLimit }));
+  const host = detectHost(rawPayload, process.env, rawArgs);
   const payload = normalizeLifecyclePayload(rawPayload, host);
   let result = {};
   try {

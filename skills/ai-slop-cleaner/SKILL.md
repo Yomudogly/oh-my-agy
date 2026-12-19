@@ -16,7 +16,14 @@ the user requests cleanup/refactor/deslop; or a follow-up left duplicate/dead co
 weak boundaries, missing tests, fallback-like paths, or wrappers. Inputs are the requested
 feature/files and behavior to preserve. A file list scope is valid; keep the pass bounded
 to it. Limit the pass to the calling task's changed files unless broader cleanup was requested.
-Supports `--review` for a read-only reviewer pass (separated from the writer pass) and delegates targeted post-edit simplification to the `executor` subagent (in simplification pass mode) when appropriate.
+Supports `--review` for a read-only reviewer pass (separated from the writer pass), targeted lexical audit modes (`--comments`, `--agent-docs`, `--unslop` backed by `sh <plugin>/hooks/run.sh quality-audit`; see [references/quality-audit.md](references/quality-audit.md)), and delegates targeted post-edit simplification to the `executor` subagent (in simplification pass mode) when appropriate.
+
+## Focused Quality Audit Modes (`--comments`, `--agent-docs`, `--unslop`)
+
+When invoked with one or more audit flags, run `sh <plugin>/hooks/run.sh quality-audit <path> [--comments] [--agent-docs] [--unslop] --json` first and follow [references/quality-audit.md](references/quality-audit.md):
+- **`--comments`**: Lexical JS/TS comment audit removing narrating noise while preserving legal/SPDX, JSDoc, external-constraint invariants, `fail open:`, `shortcut:`, and linter/typecheck/protected-block suppression comments.
+- **`--agent-docs`**: Enforce-first `AGENTS.md`/`SKILL.md` pruning with a blinded A/B/C ablation contract before trimming load-bearing behavioral rules.
+- **`--unslop`**: Lexical Markdown prose-slop audit stripping AI clichés outside fenced/inline code spans in favor of concrete engineering facts.
 
 ## Before editing
 

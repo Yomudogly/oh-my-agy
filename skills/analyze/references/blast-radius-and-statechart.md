@@ -2,9 +2,21 @@
 
 Reference playbook for [`skills/analyze/SKILL.md`](../SKILL.md). Load this reference when `$analyze` is invoked with `--blast-radius <symbolOrFile>` (pre-change dependency & regression-gap mapping) or `--statechart <moduleOrFlow>` (explicit/implicit state-machine extraction and transition-gap auditing). Both modes are strictly **read-only** and never modify repository files.
 
+## Contents
+
+- [1. Change Impact & Regression Mapping (`$analyze --blast-radius <symbolOrFile>`)](#1-change-impact--regression-mapping-analyze---blast-radius-symbolorfile)
+- [2. State-Machine Extraction & Transition Audit (`$analyze --statechart <moduleOrFlow>`)](#2-state-machine-extraction--transition-audit-analyze---statechart-moduleorflow)
+- [3. Delegation & Evidence Discipline Across Both Modes](#3-delegation--evidence-discipline-across-both-modes)
+
 ## 1. Change Impact & Regression Mapping (`$analyze --blast-radius <symbolOrFile>`)
 
 Use `--blast-radius` before changing a shared function signature, refactoring a module boundary, altering a `.omagy/state/*` or database schema, or removing exports so every downstream caller and test gap is proven with `file:line` citations.
+
+### Step 0: Safety-Fact-First Framing & Non-Call-Graph Consumers
+1. **Lead With 1–2 Load-Bearing Safety Facts**: Before dumping a wide call graph, identify and state the 1–2 load-bearing invariants that determine whether the change is safe (e.g., wire-format backward compatibility, lock/transaction ordering, or public CLI/ABI stability).
+2. **Inspect Pinned Dependencies & Lifecycle/Teardown/Wire Consumers**:
+   - Inspect pinned dependency manifests (`package.json`, lockfiles, `plugin.json`, schema/IDL files) when versioned runtime/library assumptions affect the symbol.
+   - Trace non-obvious consumers that plain import graphs miss: lifecycle hooks (`init`/`shutdown`/`dispose`/`teardown`), signal handlers, serialized wire/storage payloads, IPC messages, and scheduled/background workers.
 
 ### Step 1: 1-Call `codegraph_explore` Fast Path + Dirty-File Fallback
 1. **1-Call `codegraph_explore` Fast Path (when indexed)**:
@@ -30,9 +42,18 @@ Classify every discovered dependent into four concrete buckets, tagging each row
    - Run `sh <plugin>/hooks/run.sh coverage-map <workspace> --json` and locate existing unit/integration/selftest assertions covering each direct caller and entrypoint, then isolate **untested caller branches or failure paths** that could break silently; run `sh <plugin>/hooks/run.sh docs-drift <workspace> --json` when public CLI flags or environment variables are in the blast radius.
 
 ### `--blast-radius` Output Contract
-Include these two structured blocks inside the `$analyze` synthesis:
+Lead with the 1–2 load-bearing safety facts, then partition all inspected surfaces explicitly into **`Confirmed risks`**, **`Checked and cleared`**, and **`Unverified`** alongside the structured map and checklist:
 
 ```markdown
+### Load-Bearing Safety Facts
+1. <Primary invariant / safety fact with file:line>
+2. <Secondary invariant / pinned-dep or wire-format fact>
+
+### Risk Disposition Summary
+- **Confirmed risks**: `<file:line>` — <broken caller, lifecycle/teardown hazard, or untested branch>
+- **Checked and cleared**: `<file:line>` — <why verified safe>
+- **Unverified**: `<external caller / dynamic consumer>` — <exact read-only probe needed>
+
 ### Blast-Radius Map: `<symbolOrFile>`
 | Bucket | Dependent Surface (`file:line`) | Contract / Coupling Assumption | Confidence | Existing Test Coverage |
 | :--- | :--- | :--- | :---: | :--- |

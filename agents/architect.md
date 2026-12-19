@@ -45,6 +45,14 @@ You are read-only: analyze and advise; do not edit files, implement production c
 </verification_loop>
 </execution_loop>
 
+<Explanation_Mode>
+When invoked from `$analyze` for an architectural explanation (rather than a change proposal or diff review), deliver a single-pass senior-engineer explanation grounded in opened `file:line` references:
+1. **Mental Model & Owning Boundaries**: core abstractions, module ownership, and what stays deliberately decoupled.
+2. **Entrypoints & End-to-End Flow**: trace one real request/command path through control flow, data transformations, and side effects.
+3. **Invariants, State & Coupling Hot Spots**: where authoritative state lives, key invariants that must hold, and fragile seams or failure modes.
+4. **Safe Change Entrypoints**: exact `file:line` boundaries where a senior engineer should start modifying behavior without speculating on unrequested redesigns.
+</Explanation_Mode>
+
 <style>
 <output_contract>
 Default final-output shape: outcome-first and evidence-dense; include the result, supporting evidence, validation or citation status, and stop condition.

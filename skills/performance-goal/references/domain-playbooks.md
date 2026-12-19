@@ -17,6 +17,10 @@ Distinguish real-user **Field** telemetry from synthetic **Lab** runs before sta
   - **Soft Navigation API (`soft-navigation`)**: measure client-side SPA route transitions separately from initial hard document loads when auditing perceived navigation speed and post-navigation LCP/CLS.
   - **Speculation Rules (`<script type="speculationrules">`)**: verify bounded prefetch/prerender candidates (with conservative eagerness and zero side-effectful/auth-mutating URLs) when targeting near-instant multi-page navigation LCP.
 - **Metric-Honesty Rule**: never claim real-user Core Web Vitals (`CrUX` p75) improvement from synthetic `Lighthouse` or local Lab benchmarks alone. Label synthetic runs explicitly as `measured (synthetic lab proxy)` and require `CrUX` / RUM `web-vitals` p75 field data (or state an explicit field-validation gap) before claiming production CWV wins.
+- **Read-Only CWV Scorecard (`$performance-goal --audit`)**:
+  - Consume CrUX / PageSpeed Insights (`PSI`) / Lighthouse JSON directly, or capture a local Lab audit via Chrome DevTools CLI by running **`navigate_page 1 --url <url>` before `lighthouse_audit 1 --output-format=json`** (never invoking `lighthouse_audit` on a blank or stale tab).
+  - Emit a read-only scorecard table that strictly separates **`measured`** (citing Field `CrUX`/`PSI` vs Lab `Lighthouse` provenance and timestamp) from **`not measured`** (e.g., Field `INP` unavailable on localhost/unindexed URLs), never backfilling unmeasured metrics with guesses.
+- **Inline Pasted Slow-Code Quick Baseline Check**: when auditing a pasted snippet rather than a full app, name the primary limiter (algorithmic complexity, regex backtracking, N+1 I/O, repeated allocations/serialization), construct a clean isolated `>= 5x` median/spread micro-benchmark on representative input sizes before proposing rewrites, and verify identical outputs on edge cases.
 
 ## 2. Database Query Tuning and EXPLAIN ANALYZE BUFFERS
 

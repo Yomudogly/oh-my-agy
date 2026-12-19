@@ -2102,7 +2102,7 @@ export async function runSelftest() {
       && snap.codeHealth?.debtItems?.[0]?.upgrade === 'upgrade to streaming parser'
       && Boolean(fg && typeof fg.deletedTests === 'number' && typeof fg.removedAssertions === 'number' && typeof fg.untrackedBlockers === 'number' && typeof fg.suppressions === 'number' && typeof fg.emptyCatches === 'number' && typeof fg.protectedBlocksModified === 'number' && typeof fg.total === 'number')
       && Boolean(se && se.ok === true && se.rank1Pct >= 95 && se.minRank1 === 95 && se.collisionErrors === 0 && se.negativeSurvivalPct === 100)
-      && snap.catalog?.subagents?.length === 20
+      && snap.catalog?.subagents?.length === 21
       && snap.catalog.subagents.every((a) => Boolean(a.defaultPrompt))
       && Boolean(dbAgent && dbAgent.cliModel === '' && dbAgent.modelTier === 'inherit')
       && Boolean(sreAgent && sreAgent.cliModel === '' && sreAgent.modelTier === 'inherit')

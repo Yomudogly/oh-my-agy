@@ -1084,13 +1084,16 @@ export function resolveGitBin(opts = {}) {
 
 /** Execute git with isolated hook/fsmonitor config, non-CWD binary resolution, and sanitized env (preserving extraEnv). */
 export function execGitSafe(args, opts = {}) {
-  const { env, extraEnv, ...rest } = opts || {};
+  const { env, extraEnv, readOnly = false, ...rest } = opts || {};
   const baseEnv = env || process.env;
   const gitBin = resolveGitBin({ env: baseEnv, cwd: rest.cwd || process.cwd() });
+  const mergedExtra = readOnly && !(extraEnv && Object.prototype.hasOwnProperty.call(extraEnv, 'GIT_OPTIONAL_LOCKS'))
+    ? { ...(extraEnv || {}), GIT_OPTIONAL_LOCKS: '0' }
+    : extraEnv;
   return execFileSync(
     gitBin,
     ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
-    { windowsHide: true, ...rest, env: cleanGitEnv(baseEnv, extraEnv) },
+    { windowsHide: true, ...rest, env: cleanGitEnv(baseEnv, mergedExtra) },
   );
 }
 
@@ -1123,16 +1126,20 @@ export function renameSyncAtomic(tmpPath, destPath) {
 let _atomicWriteSeq = 0;
 
 /** Atomically write UTF-8 content preserving existing regular-file mode (default 0o600) and refusing symlinks. */
-export function writeFileAtomicWithMode(destPath, content, { defaultMode = 0o600 } = {}) {
+export function writeFileAtomicWithMode(destPath, content, { defaultMode = 0o600, allowHardlink = false } = {}) {
   let targetMode = defaultMode;
   try {
     const st = fs.lstatSync(destPath);
     if (st.isSymbolicLink()) {
       throw new Error(`refusing_symlink_overwrite:${destPath}`);
     }
-    if (st.isFile()) {
-      targetMode = st.mode & 0o777;
+    if (!st.isFile()) {
+      throw new Error(`refusing_non_regular_overwrite:${destPath}`);
     }
+    if (!allowHardlink && typeof st.nlink === 'number' && st.nlink > 1) {
+      throw new Error(`refusing_hardlink_overwrite:${destPath}`);
+    }
+    targetMode = st.mode & 0o777;
   } catch (err) {
     if (err && err.code !== 'ENOENT') throw err;
   }
@@ -1312,14 +1319,14 @@ export function walkKernelPath(rawPath, baseDir = process.cwd(), { maxHops = 40,
   return { ok: true, path: finalPath, leafPath: leafPath || finalPath, leafIsSymlink, sawWatchedSymlink, hops };
 }
 
-const KEY_SHAPE_NAME_RE = /^(?:[A-Za-z0-9_-]*(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|session[_-]?secret|password|passwd)|secret|token)$/i;
+const KEY_SHAPE_NAME_RE = /^(?:[A-Za-z0-9_-]*(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|session[_-]?secret|password|passwd)|authorization|proxy-authorization|set-cookie|cookie|secret|token)$/i;
 const PLACEHOLDER_VAL_RE = /^(?:\$|\{\{|\[REDACTED|<|process\.env\.|os\.environ|null\b|undefined\b|true\b|false\b|example\b|placeholder\b|your[_-]|changeme\b|dummy\b)/i;
-const TRUNC_TOKEN_PFX_RE = /^(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{12,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|gh[pousr]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|hf_[A-Za-z0-9]{12,})/;
+const TRUNC_TOKEN_PFX_RE = /^(?:_?(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{12,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|gh[pousr]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|hf_[A-Za-z0-9]{12,}|gsk_[A-Za-z0-9]{12,}|xai-[A-Za-z0-9_-]{12,}|npm_[0-9A-Za-z]{16,}))/;
 const JWT_FULL_RE = /^eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
 const classifyRedactedLabel = (val) => {
   if (JWT_FULL_RE.test(val)) return '[REDACTED_JWT]';
-  if (/^(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})$/.test(val)) return '[REDACTED_KEY]';
-  if (/^(?:(?:gh[pousr]|github_pat|pypi)_[A-Za-z0-9_-]{16,}|(?:glpat|xox[baprs]|pypi)-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[0-9A-Za-z]{36})$/.test(val)) return '[REDACTED_TOKEN]';
+  if (/^_?(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9_-]{16,})$/.test(val)) return '[REDACTED_KEY]';
+  if (/^_?(?:(?:gh[pousr]|github_pat|pypi)_[A-Za-z0-9_-]{16,}|(?:glpat|xox[baprs]|pypi)-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[0-9A-Za-z]{36})$/.test(val)) return '[REDACTED_TOKEN]';
   if (/^A(?:KIA|SIA)[0-9A-Z]{16}$/.test(val)) return '[REDACTED_AWS_KEY]';
   return '[REDACTED_SECRET]';
 };
@@ -1340,7 +1347,7 @@ export function redactKeyShapeSecrets(text) {
       let end = i + 1;
       let closed = false;
       while (end < n && s[end] !== '\n' && s[end] !== '\r') {
-        if (q === '"' && s[end] === '\\' && end + 1 < n) { end += 2; continue; }
+        if (s[end] === '\\' && end + 1 < n) { end += 2; continue; }
         if (s[end] === q) { closed = true; break; }
         end += 1;
       }
@@ -1367,14 +1374,34 @@ export function redactKeyShapeSecrets(text) {
             let vEnd = p + 1;
             let closed = false;
             while (vEnd < n && s[vEnd] !== '\n' && s[vEnd] !== '\r') {
-              if (q === '"' && s[vEnd] === '\\' && vEnd + 1 < n) { vEnd += 2; continue; }
+              if (s[vEnd] === '\\' && vEnd + 1 < n) { vEnd += 2; continue; }
               if (s[vEnd] === q) { closed = true; break; }
               vEnd += 1;
             }
             const val = s.slice(p + 1, vEnd);
+            const keyLower = key.toLowerCase();
+            const isCookieHeader = keyLower === 'cookie' || keyLower === 'set-cookie';
             if (val.length >= 8 && !PLACEHOLDER_VAL_RE.test(val)) {
-              out.push(s.slice(i, p + 1), classifyRedactedLabel(val), closed ? q : '');
+              const label = isCookieHeader ? '[REDACTED_COOKIE]' : classifyRedactedLabel(val.replace(/^Bearer\s+/i, ''));
+              out.push(s.slice(i, p + 1), label, closed ? q : '');
               i = closed ? vEnd + 1 : vEnd;
+              continue;
+            }
+          } else if (p < n && (s[p] === '\n' || s[p] === '\r')) {
+            // Split-line secret value: KEY:\n  <secret-token> or KEY=\n<secret-token>
+            let nlEnd = p;
+            if (s[nlEnd] === '\r' && nlEnd + 1 < n && s[nlEnd + 1] === '\n') nlEnd += 2;
+            else nlEnd += 1;
+            while (nlEnd < n && (s[nlEnd] === ' ' || s[nlEnd] === '\t')) nlEnd += 1;
+            let vEnd = nlEnd;
+            while (vEnd < n && !/[\r\n\s,;'"`()[\]{}<>:=]/.test(s[vEnd])) vEnd += 1;
+            const val = s.slice(nlEnd, vEnd);
+            const restOfLine = s.slice(vEnd, s.indexOf('\n', vEnd) === -1 ? n : s.indexOf('\n', vEnd)).trim();
+            const label = classifyRedactedLabel(val);
+            const looksPlainWord = label === '[REDACTED_SECRET]' && val.length <= 48 && /^[A-Za-z_$][A-Za-z_$]*$/.test(val);
+            if (val.length >= 12 && !restOfLine && !PLACEHOLDER_VAL_RE.test(val) && !looksPlainWord) {
+              out.push(s.slice(i, nlEnd), label);
+              i = vEnd;
               continue;
             }
           } else if (p < n && s[p] !== '\n' && s[p] !== '\r') {
@@ -1702,4 +1729,502 @@ export function resumeWorkspaceExecution(rootDir, opts = {}) {
     }
   }
   return { ok: true, wasPaused, resumedAt: nowIso, resumedModes };
+}
+
+// ---------- SSRF IPv4/IPv6 validation, URL masking, untrusted envelopes & shared utilities ----------
+function isPrivateIpv4Octets(a, b, c, d) {
+  if (![a, b, c, d].every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6ToGroups(rawHost) {
+  let h = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = h.indexOf('%');
+  if (zoneIdx >= 0) h = h.slice(0, zoneIdx);
+  if (!h || !h.includes(':')) return null;
+  let embedded = null;
+  const lastColon = h.lastIndexOf(':');
+  const tail = h.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail);
+    if (!m) return null;
+    const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (octets.some((o) => o > 255)) return null;
+    embedded = [((octets[0] << 8) | octets[1]), ((octets[2] << 8) | octets[3])];
+    h = h.slice(0, lastColon);
+    if (h.endsWith(':')) h += ':';
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (s) => (s === '' ? [] : s.split(':').map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN)));
+  const left = parseSide(halves[0]);
+  const right = halves.length === 2 ? parseSide(halves[1]) : [];
+  if (left.some(Number.isNaN) || right.some(Number.isNaN)) return null;
+  const targetLen = embedded ? 6 : 8;
+  let groups;
+  if (halves.length === 2) {
+    const fill = targetLen - (left.length + right.length);
+    if (fill < 0) return null;
+    groups = [...left, ...Array(fill).fill(0), ...right];
+  } else {
+    if (left.length !== targetLen) return null;
+    groups = left;
+  }
+  if (embedded) groups = [...groups, ...embedded];
+  return groups.length === 8 ? groups : null;
+}
+
+export function isSafeIpOrHost(rawHost) {
+  const host = String(rawHost || '').trim().replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return false;
+  }
+  if (host.includes(':')) {
+    const g = parseIpv6ToGroups(host);
+    if (!g) return false;
+    const allZero6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+    const isLoopbackOrUnspec = allZero6 && g[6] === 0 && (g[7] === 0 || g[7] === 1);
+    if (isLoopbackOrUnspec) return false;
+    // Link-local fe80::/10, ULA fc00::/7, multicast ff00::/8
+    if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff00) === 0xff00) return false;
+    // NAT64 local-use 64:ff9b:1::/48 -> block unconditionally
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return false;
+    // Embedded IPv4 prefixes: ::a.b.c.d (allZero6), ::ffff:a.b.c.d, ::ffff:0:a.b.c.d (RFC 6145), 64:ff9b::/96 (NAT64 well-known)
+    const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
+    const isV4Translated = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0;
+    const isNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+    if (allZero6 || isV4Mapped || isV4Translated || isNat64) {
+      const a = (g[6] >> 8) & 0xff; const b = g[6] & 0xff;
+      const c = (g[7] >> 8) & 0xff; const d = g[7] & 0xff;
+      if (isV4Mapped || isPrivateIpv4Octets(a, b, c, d)) return false;
+    }
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    return !isPrivateIpv4Octets(Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4]));
+  }
+  return true;
+}
+
+const SENSITIVE_QUERY_KEY_RE = /^(?:token|access_token|refresh_token|id_token|api[_-]?key|apikey|key|secret|client_secret|password|passwd|auth|authorization|signature|sig|x-amz-signature|x-amz-security-token|session|cookie|jwt|code)$/i;
+
+export function maskUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.username || u.password) {
+      u.username = u.username ? 'REDACTED' : '';
+      u.password = u.password ? 'REDACTED' : '';
+    }
+    for (const k of [...u.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_KEY_RE.test(k)) u.searchParams.set(k, 'REDACTED');
+    }
+    return u.toString();
+  } catch { /* fail open: regex fallback for partial URLs */
+    return s
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1REDACTED:REDACTED@')
+      .replace(/([?&](?:token|access_token|refresh_token|api[_-]?key|apikey|secret|password|auth|sig|signature|jwt|code)=)[^&#\s]*/gi, '$1REDACTED');
+  }
+}
+
+export function wrapUntrustedContent(content, { origin = '' } = {}) {
+  const body = String(content ?? '');
+  const boundary = crypto.createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 16);
+  const safeOrigin = origin ? ` origin=${maskUrl(origin)}` : '';
+  return `[BEGIN UNTRUSTED CONTENT boundary=${boundary}${safeOrigin}]\n${body}\n[END UNTRUSTED CONTENT boundary=${boundary}]`;
+}
+
+export function readJsonStrictUtf8(filePath) {
+  const resolved = path.resolve(String(filePath || ''));
+  let buf;
+  try {
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink()) return { ok: false, missing: false, data: null, error: 'symlink_refused' };
+    if (!st.isFile()) return { ok: false, missing: false, data: null, error: 'non_regular_file' };
+    buf = fs.readFileSync(resolved);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, missing: true, data: null, error: '' };
+    return { ok: false, missing: false, data: null, error: `read_failed:${err?.code || 'error'}` };
+  }
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, '');
+  } catch { /* fail closed on invalid UTF-8 */
+    return { ok: false, missing: false, data: null, error: 'invalid_utf8' };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, missing: false, data: null, error: 'non_object_json' };
+    }
+    return { ok: true, missing: false, data: parsed, error: '' };
+  } catch { /* fail closed on malformed JSON */
+    return { ok: false, missing: false, data: null, error: 'invalid_json' };
+  }
+}
+
+export function mergeTighterSecurityConfig(userCfg = {}, projectCfg = {}) {
+  const u = userCfg && typeof userCfg === 'object' ? userCfg : {};
+  const p = projectCfg && typeof projectCfg === 'object' ? projectCfg : {};
+  const out = { ...u, ...p };
+  for (const boolKey of ['strictWriteGuards', 'blockGeneratedFiles', 'requirePlanAttestation', 'redactWebhookNames']) {
+    if (typeof u[boolKey] === 'boolean' || typeof p[boolKey] === 'boolean') {
+      out[boolKey] = Boolean(u[boolKey]) || Boolean(p[boolKey]);
+    }
+  }
+  for (const capKey of ['hardMaxIterations', 'maxRetentionDays', 'maxStdinBytes']) {
+    const uv = Number(u[capKey]);
+    const pv = Number(p[capKey]);
+    if (Number.isFinite(uv) && uv > 0 && Number.isFinite(pv) && pv > 0) out[capKey] = Math.min(uv, pv);
+    else if (Number.isFinite(uv) && uv > 0) out[capKey] = uv;
+    else if (Number.isFinite(pv) && pv > 0) out[capKey] = pv;
+  }
+  return out;
+}
+
+function visualColumnAfter(str, endIdx) {
+  let col = 0;
+  for (let i = 0; i < endIdx && i < str.length; i += 1) {
+    col = str[i] === '\t' ? col + (4 - (col % 4)) : col + 1;
+  }
+  return col;
+}
+
+/** CommonMark-aware fenced code block blanker supporting list-item-indented fences and §4.5 backtick info-string rules. */
+export function blankFencedLines(markdown) {
+  const out = [];
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  let open = null; // { ch, len, container }
+  const listCols = []; // stack of active list content columns
+
+  for (const line of lines) {
+    if (!line.trim()) {
+      out.push('');
+      continue;
+    }
+    const leadWs = /^([ \t]*)/.exec(line)[1];
+    const leadCol = visualColumnAfter(leadWs, leadWs.length);
+    const rest = line.slice(leadWs.length);
+
+    if (open) {
+      const closeRe = open.ch === '`' ? /^(`{3,})[ \t]*$/ : /^(~{3,})[ \t]*$/;
+      const cm = closeRe.exec(rest);
+      if (cm && cm[1].length >= open.len && leadCol <= open.container + 3) {
+        open = null;
+      }
+      out.push('');
+      continue;
+    }
+
+    while (listCols.length > 0 && leadCol < listCols[listCols.length - 1]) {
+      listCols.pop();
+    }
+    const listMatch = /^(?:[-+*]|\d{1,9}[.)])([ \t]+)(.*)$/.exec(rest);
+    if (listMatch) {
+      const markerEnd = leadWs.length + (rest.length - listMatch[2].length);
+      const contentCol = visualColumnAfter(line, markerEnd);
+      const container = listCols.length ? listCols[listCols.length - 1] : 0;
+      if (leadCol <= container + 3) {
+        listCols.push(contentCol);
+      }
+      const afterItem = listMatch[2];
+      const fm = /^(`{3,}|~{3,})(.*)$/.exec(afterItem);
+      if (fm && !(fm[1][0] === '`' && fm[2].includes('`'))) {
+        open = { ch: fm[1][0], len: fm[1].length, container: contentCol };
+        out.push('');
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+
+    const container = listCols.length ? listCols[listCols.length - 1] : 0;
+    const fm = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+    if (fm && leadCol <= container + 3 && !(fm[1][0] === '`' && fm[2].includes('`'))) {
+      open = { ch: fm[1][0], len: fm[1].length, container };
+      out.push('');
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+export function normalizePlanCheckboxes(text) {
+  return String(text ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^([ \t]*(?:[-+*]|\d+[.)])[ \t]+)\[[ xX]\]/gm, '$1[ ]')
+    .trim();
+}
+
+export function computeTreeDirtyHash(repoDir) {
+  if (!repoDir || !fs.existsSync(repoDir)) return '';
+  try {
+    const absDir = path.resolve(repoDir);
+    const diffOut = execGitSafe(['diff', '--binary', 'HEAD', '--', '.', ':(exclude).omagy'], {
+      cwd: absDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024, timeout: 4000, readOnly: true,
+    });
+    const untracked = execGitSafe(['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude).omagy'], {
+      cwd: absDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 2 * 1024 * 1024, timeout: 4000, readOnly: true,
+    }).split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort();
+    if (!diffOut && untracked.length === 0) return '';
+    const h = crypto.createHash('sha256');
+    h.update('diff:\n');
+    h.update(diffOut);
+    for (const rel of untracked.slice(0, 200)) {
+      h.update(`\nuntracked:${rel}\n`);
+      const full = path.join(absDir, rel);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isFile() && !st.isSymbolicLink() && st.size <= 256 * 1024) {
+          h.update(fs.readFileSync(full));
+        } else {
+          h.update(`size:${st.size}`);
+        }
+      } catch { /* fail open: unreadable untracked file */ }
+    }
+    return h.digest('hex').slice(0, 24);
+  } catch { /* fail open: non-git or diff too large */
+    return '';
+  }
+}
+
+export function countWordsCjkAware(text) {
+  const s = String(text || '').trim();
+  if (!s) return 0;
+  const cjkRe = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g;
+  const cjkCount = (s.match(cjkRe) || []).length;
+  const nonCjk = s.replace(cjkRe, ' ').trim();
+  const latinCount = nonCjk ? nonCjk.split(/\s+/).filter(Boolean).length : 0;
+  return cjkCount + latinCount;
+}
+
+// ---------- embedded lifecycle guards (evidence-sweep, generated-file, plan-attestation, one-shot handoff) ----------
+function isDangerousSweepRoot(absRoot) {
+  const norm = path.resolve(absRoot);
+  const parsed = path.parse(norm);
+  if (norm === parsed.root) return true;
+  const home = path.resolve(os.homedir());
+  if (norm === home || home.startsWith(norm + path.sep)) return true;
+  return false;
+}
+
+function newestMtimeUnder(dirPath, depth = 0) {
+  let newest = 0;
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink()) return -1;
+    newest = st.mtimeMs;
+    if (!st.isDirectory() || depth > 4) return newest;
+    for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      const full = path.join(dirPath, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      const sub = ent.isDirectory() ? newestMtimeUnder(full, depth + 1) : (() => {
+        try { return fs.lstatSync(full).mtimeMs; } catch { return 0; }
+      })();
+      if (sub > newest) newest = sub;
+    }
+  } catch { /* fail open */ }
+  return newest;
+}
+
+export function sweepExpiredEvidence(rootDir, { retentionDays = 30, dryRun = false, nowMs = Date.now() } = {}) {
+  const absRoot = path.resolve(String(rootDir || ''));
+  if (!absRoot || isDangerousSweepRoot(absRoot)) {
+    return { ok: false, exitCode: 2, error: 'unsafe_sweep_root', evidenceDir: '', gitignoreCreated: false, removed: [], skipped: [] };
+  }
+  const omagyDir = path.join(absRoot, '.omagy');
+  const evidenceDir = path.join(omagyDir, 'evidence');
+  try {
+    const oSt = fs.lstatSync(omagyDir, { throwIfNoEntry: false });
+    if (!oSt) return { ok: true, exitCode: 0, evidenceDir, gitignoreCreated: false, retentionDays, dryRun, removed: [], skipped: [] };
+    if (oSt.isSymbolicLink() || !oSt.isDirectory()) {
+      return { ok: false, exitCode: 2, error: 'symlink_or_non_dir_omagy', evidenceDir, gitignoreCreated: false, removed: [], skipped: [] };
+    }
+    const eSt = fs.lstatSync(evidenceDir, { throwIfNoEntry: false });
+    if (!eSt) return { ok: true, exitCode: 0, evidenceDir, gitignoreCreated: false, retentionDays, dryRun, removed: [], skipped: [] };
+    if (eSt.isSymbolicLink() || !eSt.isDirectory()) {
+      return { ok: false, exitCode: 2, error: 'symlink_or_non_dir_evidence', evidenceDir, gitignoreCreated: false, removed: [], skipped: [] };
+    }
+  } catch (err) {
+    return { ok: false, exitCode: 2, error: `stat_failed:${err?.code || 'error'}`, evidenceDir, gitignoreCreated: false, removed: [], skipped: [] };
+  }
+
+  let gitignoreCreated = false;
+  const giPath = path.join(evidenceDir, '.gitignore');
+  if (!dryRun) {
+    try {
+      const giSt = fs.lstatSync(giPath, { throwIfNoEntry: false });
+      if (!giSt) {
+        const fd = fs.openSync(giPath, 'wx', 0o600);
+        try { fs.writeFileSync(fd, '*\n', 'utf8'); gitignoreCreated = true; } finally { fs.closeSync(fd); }
+      }
+    } catch { /* fail open: concurrent create or read-only fs */ }
+  }
+
+  const removed = [];
+  const skipped = [];
+  const days = Number(retentionDays);
+  if (Number.isFinite(days) && days > 0) {
+    const cutoff = nowMs - (days * 24 * 60 * 60 * 1000);
+    let entries = [];
+    try { entries = fs.readdirSync(evidenceDir, { withFileTypes: true }); } catch { entries = []; }
+    for (const ent of entries) {
+      if (ent.name === '.gitignore') continue;
+      const full = path.join(evidenceDir, ent.name);
+      if (ent.isSymbolicLink()) { skipped.push({ name: ent.name, reason: 'symlink' }); continue; }
+      if (!ent.isDirectory()) continue;
+      const newest = newestMtimeUnder(full);
+      if (newest < 0) { skipped.push({ name: ent.name, reason: 'symlink' }); continue; }
+      if (newest > 0 && newest < cutoff) {
+        if (!dryRun) {
+          try { fs.rmSync(full, { recursive: true, force: true }); removed.push(ent.name); }
+          catch { skipped.push({ name: ent.name, reason: 'rm_failed' }); }
+        } else {
+          removed.push(ent.name);
+        }
+      }
+    }
+  }
+  return { ok: true, exitCode: 0, evidenceDir, gitignoreCreated, retentionDays: days, dryRun, removed, skipped };
+}
+
+const GENERATED_FILENAME_RE = /(?:\.pb\.go|_pb2(?:_grpc)?\.py|\.g\.dart|\.freezed\.dart|\.generated\.[^/\\]+|\.gen\.go)$/i;
+const GENERATED_HEADER_RE = /^\s*(?:\/\/|\/\*|\*|#|;|--)\s*.*(?:DO\s+NOT\s+EDIT|@generated\b|auto[- ]?generated\b|Code\s+generated\s+by\b)/i;
+const GENERATED_EXEMPT_PATH_RE = /(?:^|[/\\])(?:\.omagy|omagy_wiki)(?:[/\\]|$)|\.(?:md|markdown|txt)$/i;
+
+export function checkGeneratedFileGuard(targetPath, { incomingContent = '' } = {}) {
+  const p = String(targetPath || '').trim();
+  if (!p || GENERATED_EXEMPT_PATH_RE.test(p)) return { generated: false, reason: '' };
+  if (GENERATED_FILENAME_RE.test(p)) {
+    return { generated: true, reason: `filename:${path.basename(p)}` };
+  }
+  let sample = '';
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isFile() && !st.isSymbolicLink() && st.size > 0) {
+      const fd = fs.openSync(p, 'r');
+      try {
+        const buf = Buffer.alloc(Math.min(st.size, 4096));
+        const n = fs.readSync(fd, buf, 0, buf.length, 0);
+        sample = buf.subarray(0, n).toString('utf8');
+      } finally { fs.closeSync(fd); }
+    }
+  } catch { /* fail open: new file */ }
+  if (!sample && incomingContent) {
+    sample = String(incomingContent).slice(0, 4096);
+  }
+  if (sample) {
+    const headLines = sample.replace(/^\uFEFF/, '').split(/\r?\n/).slice(0, 40);
+    for (const line of headLines) {
+      if (GENERATED_HEADER_RE.test(line)) {
+        return { generated: true, reason: `header:${line.trim().slice(0, 80)}` };
+      }
+    }
+  }
+  return { generated: false, reason: '' };
+}
+
+export function checkPlanAttestationDrift(rootDir, { alreadyWarned = [] } = {}) {
+  const absRoot = path.resolve(String(rootDir || ''));
+  const plansDir = path.join(absRoot, '.omagy', 'plans');
+  const warnedSet = new Set(Array.isArray(alreadyWarned) ? alreadyWarned : []);
+  let entries = [];
+  try {
+    const st = fs.lstatSync(plansDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return { drifted: false, drifts: [] };
+    entries = fs.readdirSync(plansDir, { withFileTypes: true });
+  } catch { return { drifted: false, drifts: [] }; }
+
+  const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+  const drifts = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.isSymbolicLink() || !/^ralplan-review-.+\.json$/i.test(ent.name)) continue;
+    const recPath = path.join(plansDir, ent.name);
+    const r = readJsonStrictUtf8(recPath);
+    if (!r.ok || r.missing || !r.data) continue;
+    const rec = r.data;
+    if (String(rec.critic_verdict || '').toUpperCase() !== 'APPROVE' || !rec.prd_file) continue;
+    const prdAbs = path.resolve(absRoot, String(rec.prd_file));
+    if (!prdAbs.startsWith(absRoot + path.sep)) continue;
+    let prdRaw = '';
+    try {
+      const pst = fs.lstatSync(prdAbs);
+      if (!pst.isFile() || pst.isSymbolicLink() || pst.size > 2 * 1024 * 1024) continue;
+      prdRaw = fs.readFileSync(prdAbs, 'utf8').replace(/^\uFEFF/, '');
+    } catch { continue; }
+    const normHash = sha(normalizePlanCheckboxes(prdRaw));
+    const rawHash = sha(prdRaw.replace(/\r\n/g, '\n').trim());
+    const expectedNorm = String(rec.prd_normalized_hash || '');
+    const expectedRaw = String(rec.prd_hash || '');
+    const intact = expectedNorm
+      ? normHash === expectedNorm
+      : (rawHash === expectedRaw || normHash === expectedRaw);
+    if (!intact) {
+      const slug = String(rec.slug || ent.name.replace(/^ralplan-review-|\.json$/gi, ''));
+      const key = `${slug}:${normHash.slice(0, 16)}`;
+      if (!warnedSet.has(key)) {
+        drifts.push({
+          key,
+          slug,
+          prdFile: String(rec.prd_file),
+          message: `[oh-my-agy] [PLAN CHANGED] Approved plan ${rec.prd_file} (slug: ${slug}) changed outside checkbox ticks after attestation. Re-verify or re-run plan-hash compute if this edit was intentional.`,
+        });
+      }
+    }
+  }
+  return { drifted: drifts.length > 0, drifts };
+}
+
+const HANDOFF_SHA_RE = /\r?\n?<!--\s*omagy-handoff-sha256:\s*([0-9a-f]{64})\s*-->\s*$/i;
+const HANDOFF_CLAIMED_RE = /<!--\s*omagy-handoff-claimed:/i;
+
+export function claimOneShotHandoff(rootDir, convId, { maxAgeMs = 60 * 60 * 1000, nowMs = Date.now(), dryRun = false } = {}) {
+  const absRoot = path.resolve(String(rootDir || ''));
+  const artDir = path.join(absRoot, '.omagy', 'artifacts');
+  let entries = [];
+  try {
+    const st = fs.lstatSync(artDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return { claimed: false, path: '', content: '' };
+    entries = fs.readdirSync(artDir, { withFileTypes: true });
+  } catch { return { claimed: false, path: '', content: '' }; }
+
+  const candidates = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.isSymbolicLink()) continue;
+    if (!/^handoff-.+\.md$/i.test(ent.name) || ent.name.toLowerCase() === 'handoff-latest.md') continue;
+    const full = path.join(artDir, ent.name);
+    try {
+      const st = fs.lstatSync(full);
+      if (st.size > 0 && st.size <= 256 * 1024 && (nowMs - st.mtimeMs) <= maxAgeMs) {
+        candidates.push({ full, name: ent.name, mtimeMs: st.mtimeMs });
+      }
+    } catch { /* fail open: ignore unreadable handoff candidate */ }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+
+  for (const cand of candidates) {
+    let raw = '';
+    try { raw = fs.readFileSync(cand.full, 'utf8').replace(/^\uFEFF/, ''); } catch { continue; }
+    if (HANDOFF_CLAIMED_RE.test(raw)) continue;
+    const m = HANDOFF_SHA_RE.exec(raw);
+    if (!m) continue;
+    const body = raw.slice(0, m.index);
+    const actualSha = crypto.createHash('sha256').update(body, 'utf8').digest('hex');
+    if (actualSha !== m[1].toLowerCase()) continue;
+    if (!dryRun) {
+      const stamp = `\n<!-- omagy-handoff-claimed: ${String(convId || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_')} at ${new Date(nowMs).toISOString()} -->\n`;
+      try { fs.appendFileSync(cand.full, stamp, 'utf8'); } catch { continue; }
+    }
+    return { claimed: true, path: `.omagy/artifacts/${cand.name}`, content: body.trim() };
+  }
+  return { claimed: false, path: '', content: '' };
 }

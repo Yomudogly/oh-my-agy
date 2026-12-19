@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@39370e3970a6d050c480ffad7ff0ed4d3fdee5af # v4.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: "npm"
@@ -103,6 +103,7 @@ jobs:
   gh run view <run-id> --log-failed | sh <plugin>/hooks/run.sh ci-triage - --provider github --json
   gh run watch <run-id> --exit-status
   ```
+  *(Distinguish an empty/0-byte log fetch as `empty_log` rather than `unknown` or a green build, and enforce Agent-First CLI exit semantics: `rg`/`grep` exit `1` = no matches vs exit `2` = error; never turn an exit `2` tool crash into `0 findings`.)*
 - **Ask-First remote mutation boundary**:
   - Do NOT run `gh workflow run`, `gh run rerun`, `gh run cancel`, or `git push` without explicit user approval in the active turn.
 

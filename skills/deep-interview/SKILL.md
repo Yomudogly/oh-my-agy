@@ -25,10 +25,11 @@ Deep Interview is an intent-first Socratic clarification loop that runs before p
 - **Quick (`--quick`)**: fast pre-PRD pass; threshold `<= 0.30`; max 5 rounds.
 - **Standard (`--standard`, default)**: full requirement interview; threshold `<= 0.20`; max 12 rounds.
 - **Deep (`--deep`)**: high-rigor exploration; threshold `<= 0.15`; max 20 rounds.
-- **Ideate (`--ideate`, profile or modifier)**: pre-Phase-2 divergent/convergent concept shaping (`How Might We` reframing, domain-term ranking + analogies, `5–8` variations across 7 lenses, `Painkiller vs Vitamin` + 6-Tier Differentiation, `Must/Should/Might Be True` audit) saved to `.omagy/artifacts/ideas/{slug}.md` with a single-answer `ask_question` bridge into Phase 2 Socratic convergence; see [ideation-lenses.md](./references/ideation-lenses.md#ideation-lenses-and-concept-shaping).
+- **Ideate (`--ideate`, profile or modifier)**: pre-Phase-2 divergent/convergent concept shaping (`How Might We`, `5–8` variations across 7 lenses, `Painkiller vs Vitamin`, `Must/Should/Might Be True`) saved to `.omagy/artifacts/ideas/{slug}.md`; see [ideation-lenses.md](./references/ideation-lenses.md#ideation-lenses-and-concept-shaping).
+- **Frontier (`--frontier`, opt-in)**: exploratory horizon mode for open-ended/ambitious systems; widens lateral option mapping before converging (see [scoring-and-templates.md](./references/scoring-and-templates.md#6-fast-paths-low-friction-reading-and-frontier-mode)).
 - **Autoresearch (`--autoresearch`)**: Standard rigor, specialized for `$deep-research --loop` mission readiness (see below).
 
-`max rounds` is a hard cap, not a target. Do not continue only to reach a round count. If no flag is given, use Standard. Optional per-repo overrides may live in `.omagy/config.json` under `deepInterview` (`defaultProfile`, `quickThreshold`, `standardThreshold`, `deepThreshold`, `quickMaxRounds`, `standardMaxRounds`, `deepMaxRounds`, `enableChallengeModes`). Ignore a malformed config. Explicit flags win.
+`max rounds` is a hard cap, not a target. Fast paths (one-file standalone & whole-change inline) and lower-friction `"I think..."` reading bypass heavy multi-round ceremony when scope is bounded ([scoring-and-templates.md](./references/scoring-and-templates.md#6-fast-paths-low-friction-reading-and-frontier-mode)). Optional per-repo overrides live in `.omagy/config.json` under `deepInterview`; explicit flags win.
 </Depth_Profiles>
 
 <Execution_Policy>
@@ -105,7 +106,7 @@ Use Antigravity's `ask_question` tool for every interview round.
   "updated_at": "<ISO>",
   "state": {
     "slug": "<slug>",
-    "profile": "quick|standard|deep|ideate|autoresearch",
+    "profile": "quick|standard|deep|ideate|frontier|autoresearch",
     "type": "greenfield|brownfield",
     "initial_idea": "<user input>",
     "rounds": [],

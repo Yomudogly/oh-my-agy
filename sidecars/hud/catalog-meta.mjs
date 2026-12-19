@@ -10,9 +10,9 @@ export const SKILL_GUIDE_META = {
   },
   'deep-interview': {
     category: 'Orchestration & Planning',
-    flags: ['--quick', '--standard', '--deep', '--autoresearch', '--ideate'],
+    flags: ['--quick', '--standard', '--deep', '--autoresearch', '--ideate', '--frontier'],
     quickStart: '/deep-interview I want to add role-based access control to this app',
-    howToUse: 'Runs Socratic clarification rounds via ask_question until ambiguity is <= 20% and writes an execution-ready spec to .omagy/specs/ (or divergent ideation artifacts to .omagy/artifacts/ideas/ with --ideate).',
+    howToUse: 'Runs Socratic clarification rounds via ask_question (or batched --frontier rounds) until ambiguity is <= 20% and writes an execution-ready spec to .omagy/specs/ (or divergent ideation artifacts to .omagy/artifacts/ideas/ with --ideate).',
   },
   ralplan: {
     category: 'Orchestration & Planning',
@@ -34,9 +34,9 @@ export const SKILL_GUIDE_META = {
   },
   'performance-goal': {
     category: 'Execution & Teams',
-    flags: [],
+    flags: ['--audit'],
     quickStart: '/performance-goal reduce cold-start latency by 25% using npm run bench',
-    howToUse: 'Evaluator-gated optimization loop that records baseline and small reversible patch checkpoints under .omagy/goals/performance/.',
+    howToUse: 'Evaluator-gated optimization loop with protected_paths tamper guards under .omagy/goals/performance/, plus read-only Core Web Vitals/Lighthouse scorecard auditing (--audit).',
   },
   modernize: {
     category: 'Execution & Teams',
@@ -70,9 +70,9 @@ export const SKILL_GUIDE_META = {
   },
   'code-review': {
     category: 'Review, QA & Cleanup',
-    flags: ['--re-review', '--audit', '--ship', '--security'],
+    flags: ['--re-review', '--audit', '--ship', '--security', '--a11y', '--publish', '--batch'],
     quickStart: '/code-review the changes on my current branch',
-    howToUse: 'Pre-assembles a git review package and dispatches independent code-reviewer and architect subagents for a deterministic APPROVE / REQUEST CHANGES / COMMENT verdict (plus --audit, --ship, or --security STRIDE/OWASP gates).',
+    howToUse: 'Pre-assembles a git review package and dispatches independent code-reviewer and architect subagents for a deterministic APPROVE / REQUEST CHANGES / COMMENT verdict (plus --audit, --ship, --security, --a11y, opt-in --publish, and --batch).',
   },
   ultraqa: {
     category: 'Review, QA & Cleanup',
@@ -82,15 +82,15 @@ export const SKILL_GUIDE_META = {
   },
   'ai-slop-cleaner': {
     category: 'Review, QA & Cleanup',
-    flags: ['--review'],
+    flags: ['--review', '--comments', '--agent-docs', '--unslop'],
     quickStart: '/ai-slop-cleaner clean up src/services/',
-    howToUse: 'Locks behavior with regression tests first, runs check-test-junk and R/F/C/D test hygiene checks, and removes dead code and duplicate wrappers in bounded passes.',
+    howToUse: 'Locks behavior with regression tests first, runs check-test-junk and quality-audit (--comments, --agent-docs, --unslop), and removes dead code and duplicate wrappers in bounded passes.',
   },
   pr: {
     category: 'Review, QA & Cleanup',
-    flags: ['--watch', '--ship'],
+    flags: ['--watch', '--ship', '--loop', '--program', '--provider'],
     quickStart: '/pr draft a pull request body for this branch',
-    howToUse: 'Assembles a review-ready PR description from the .omagy/ paper trail, runs pre-ship readiness gates (--ship), and triages/watches open PRs (--watch) across CI, review threads, and merge state.',
+    howToUse: 'Assembles a review-ready PR/MR description from the .omagy/ paper trail, runs pre-ship/co-change gates (--ship), watches open PRs (--watch), runs provider-agnostic review/fix loops (--loop --provider auto|github|bitbucket|gitlab|generic), and tracks multi-repo PR programs (--program).',
   },
   'threat-model': {
     category: 'Review, QA & Cleanup',
@@ -100,9 +100,9 @@ export const SKILL_GUIDE_META = {
   },
   release: {
     category: 'Review, QA & Cleanup',
-    flags: [],
-    quickStart: '/release prepare v0.8.0 changelog, manifest sync, and dry-run packaging',
-    howToUse: 'End-to-end release engineering workflow covering pre-release quality/license/docs-drift gates, SemVer classification, CHANGELOG sync, dry-run packaging validation, and human-confirmed tag/publish steps.',
+    flags: ['--blue-green'],
+    quickStart: '/release prepare v0.15.0 changelog, manifest sync, and dry-run packaging',
+    howToUse: 'End-to-end release engineering covering pre-release quality/license/docs-drift gates, SemVer classification, CHANGELOG sync, dry-run packaging, operator-gated two-color rollouts (--blue-green), and human-confirmed tag/publish steps.',
   },
   'visual-ralph': {
     category: 'Design & Prototyping',
@@ -136,9 +136,9 @@ export const SKILL_GUIDE_META = {
   },
   doctor: {
     category: 'Knowledge, Control & Setup',
-    flags: ['--setup', '--notifications', '--init-deep', '--session', '--session-compare', '--session-scan', '--export'],
+    flags: ['--setup', '--notifications', '--init-deep', '--session', '--session-compare', '--session-scan', '--session-turns', '--guidance', '--supervision', '--export'],
     quickStart: '/doctor',
-    howToUse: 'Audits plugin manifests, SDO skill compliance, hook selftests, and stale states; manages setup/AGENTS.md (--setup, --init-deep), stop/idle notifications in .omagy/notifications.json (--notifications), and session forensics (--session, --session-compare, --session-scan).',
+    howToUse: 'Audits plugin manifests, SDO skill compliance, hook selftests, AGENTS.md hierarchies (--guidance), and stale states; manages setup (--setup, --init-deep), stop/idle notifications (--notifications), and session forensics/profiling (--session, --session-compare, --session-scan, --session-turns, --supervision).',
   },
   skill: {
     category: 'Knowledge, Control & Setup',
@@ -238,6 +238,12 @@ export const SUBAGENT_GUIDE_META = {
     modelTier: 'inherit',
     defaultPrompt: 'Audit dependency licenses, lockfile provenance, .mcp.json servers, skills, and GitHub Actions SHA pinning',
     whenToUse: 'Read-only dependency, SPDX license (dep-license-diff), MCP config (mcp-audit), skill Trojan (skill-validate), and CI action-pinning audit.',
+  },
+  'accessibility-auditor': {
+    lane: 'Review & Verification',
+    modelTier: 'inherit',
+    defaultPrompt: 'Audit UI components and flows for WCAG 2.2 AA/AAA, ARIA APG state machines, keyboard focus traps, and live-region semantics',
+    whenToUse: 'Read-only WCAG 2.2 AA/AAA, ARIA APG widget state machine, keyboard/focus-trap, live-region, and automated-vs-manual screen-reader accessibility auditor for /code-review --a11y, /ultraqa, and /visual-ralph.',
   },
   'runtime-qa': {
     lane: 'Review & Verification',

@@ -2,11 +2,12 @@
 // Loaded lazily from `omagy-cli.mjs` and `omagy-skill.mjs`; never imported statically by `omagy-hook.mjs`.
 // Zero external npm dependencies (Node.js >= 18 built-in modules only).
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CODE_EXTENSIONS, hasSymlinkSegment, normalizeFailureSignature, readJsonlRecords, readStdin, redactSecrets, stripUtf8Bom } from './omagy-hook.mjs';
-import { defaultRuntimeDir, execGitSafe } from './omagy-host.mjs';
+import { blankFencedLines, defaultRuntimeDir, execGitSafe, readJsonStrictUtf8, sweepExpiredEvidence, writeFileAtomicWithMode } from './omagy-host.mjs';
 
 export function githubSlugger(rawHeading, seenCounts = null) {
   const stripped = String(rawHeading || '').replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '');
@@ -44,20 +45,8 @@ const isDir = (p) => { try { return Boolean(p) && fs.statSync(p).isDirectory(); 
 const isFile = (p) => { try { return Boolean(p) && fs.statSync(p).isFile(); } catch { /* fail open: missing file */ return false; } };
 const listEntries = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => !e.isSymbolicLink()); } catch { /* fail open: unreadable dir */ return []; } };
 const readUtf8 = (p) => stripUtf8Bom(fs.readFileSync(p, 'utf8'));
-const gitOut = (cwd, args, extra = {}) => execGitSafe(args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 16 * 1024 * 1024, ...extra });
+const gitOut = (cwd, args, extra = {}) => execGitSafe(args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 16 * 1024 * 1024, readOnly: true, ...extra });
 const scrubHome = (s) => redactSecrets(String(s || '')).replace(/\/(?:Users|home)\/[A-Za-z0-9._-]+/g, '<HOME>').replace(/[A-Za-z]:\\Users\\[A-Za-z0-9._-]+/gi, '<HOME>');
-
-function blankFencedLines(markdown) {
-  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
-  let fence = '';
-  return lines.map((line) => {
-    const trimmed = line.trim();
-    const open = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
-    if (!fence && open) { fence = open[1][0].repeat(open[1].length); return ''; }
-    if (fence && trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') { fence = ''; return ''; }
-    return fence ? '' : line;
-  });
-}
 
 function collectFiles(absRoot, filterFn, limit = 3000) {
   const out = [];
@@ -554,10 +543,21 @@ export function runDocsDrift(rootDir = process.cwd(), opts = {}) {
   if (checkGitStaleness && linkedRepoPairs.length > 0) {
     let isGitRepo = false;
     let isShallow = false;
+    const shallowBoundaries = new Set();
     try {
       isGitRepo = gitOut(absRoot, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
       if (isGitRepo) {
         isShallow = gitOut(absRoot, ['rev-parse', '--is-shallow-repository']).trim() === 'true';
+        if (isShallow) {
+          const shallowRel = gitOut(absRoot, ['rev-parse', '--git-path', 'shallow']).trim();
+          const shallowAbs = shallowRel ? path.resolve(absRoot, shallowRel) : '';
+          if (shallowAbs && isFile(shallowAbs)) {
+            for (const line of readUtf8(shallowAbs).split(/\r?\n/)) {
+              const sha = line.trim();
+              if (/^[0-9a-f]{40}$/i.test(sha)) shallowBoundaries.add(sha.toLowerCase());
+            }
+          }
+        }
       }
     } catch { /* fail open: non-git workspace */ }
     const lastCommitCache = new Map();
@@ -574,10 +574,14 @@ export function runDocsDrift(rootDir = process.cwd(), opts = {}) {
       try { gitOut(absRoot, ['merge-base', '--is-ancestor', anc, desc]); return true; } catch { /* fail open: not ancestor or divergent */ return false; }
     };
     gitStaleness = linkedRepoPairs.map(({ doc, target }) => {
-      if (!isGitRepo || isShallow) return { doc, target, status: "can't tell", docCommit: '', targetCommit: '' };
+      if (!isGitRepo) return { doc, target, status: "can't tell", docCommit: '', targetCommit: '' };
+      if (isShallow && shallowBoundaries.size === 0) return { doc, target, status: "can't tell", docCommit: '', targetCommit: '' };
       const docCommit = lastCommitOf(doc);
       const targetCommit = lastCommitOf(target);
       if (!docCommit || !targetCommit) return { doc, target, status: "can't tell", docCommit, targetCommit };
+      if (shallowBoundaries.has(docCommit.toLowerCase()) || shallowBoundaries.has(targetCommit.toLowerCase())) {
+        return { doc, target, status: "can't tell", docCommit, targetCommit };
+      }
       if (docCommit === targetCommit || isAncestor(targetCommit, docCommit)) {
         return { doc, target, status: 'current', docCommit, targetCommit };
       }
@@ -1053,39 +1057,46 @@ export function auditTmpdirTrust(targetDir = '') {
 
 export function scanSessionTranscripts(targetPath = process.cwd(), opts = {}) {
   const emptyUsage = () => ({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 0 });
-  const empty = (exitCode, error = '') => ({ ok: exitCode === 0, exitCode, filesScanned: 0, totalSteps: 0, compactions: 0, orphanToolCalls: 0, failedToolCalls: 0, topFailureClusters: [], tokenUsage: emptyUsage(), ...(error ? { error } : {}) });
+  const empty = (exitCode, error = '') => ({ ok: exitCode === 0, exitCode, filesScanned: 0, totalSteps: 0, compactions: 0, orphanToolCalls: 0, failedToolCalls: 0, topFailureClusters: [], tokenUsage: emptyUsage(), subagentTokenUsage: emptyUsage(), skippedEmptyProbes: 0, deduplicatedMessages: 0, ...(error ? { error } : {}) });
   if (!strArg(targetPath) || !fs.existsSync(path.resolve(targetPath))) return empty(2, 'missing_session_target');
   const absTarget = path.resolve(targetPath);
   const maxTailBytes = Number(opts?.maxTailBytes) > 0 ? Math.floor(Number(opts.maxTailBytes)) : 2 * 1024 * 1024;
+  const projectFilterReal = strArg(opts?.projectCwd)
+    ? (() => { try { return fs.realpathSync(path.resolve(opts.projectCwd)); } catch { return path.resolve(opts.projectCwd); } })()
+    : '';
 
-  const files = [];
-  if (isFile(absTarget)) files.push(absTarget);
+  const candidateFiles = [];
+  if (isFile(absTarget)) candidateFiles.push(absTarget);
   else if (isDir(absTarget)) {
     const skip = new Set(['.git', 'node_modules', 'dist', 'build']); const excl = new Set(['ledger.jsonl', 'hook-errors.jsonl']);
     const walk = (d, depth) => {
-      if (depth > 6 || files.length >= 100) return;
+      if (depth > 6 || candidateFiles.length >= 250) return;
       const entries = listEntries(d); const names = new Set(entries.map((e) => e.name));
       for (const e of entries) {
-        if (files.length >= 100) break;
+        if (candidateFiles.length >= 250) break;
         const full = path.join(d, e.name);
         if (e.isDirectory()) { if (!skip.has(e.name)) walk(full, depth + 1); }
-        else if (e.isFile() && e.name.endsWith('.jsonl') && !excl.has(e.name) && !(e.name === 'transcript_full.jsonl' && names.has('transcript.jsonl'))) files.push(full);
+        else if (e.isFile() && e.name.endsWith('.jsonl') && !excl.has(e.name) && !(e.name === 'transcript_full.jsonl' && names.has('transcript.jsonl'))) candidateFiles.push(full);
       }
     };
     walk(absTarget, 0);
   }
 
+  let filesScanned = 0; let skippedEmptyProbes = 0; let deduplicatedMessages = 0;
   let totalSteps = 0; let compactions = 0; let orphanToolCalls = 0; let failedToolCalls = 0;
   const tokenUsage = emptyUsage();
+  const subagentTokenUsage = emptyUsage();
   const posNum = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
-  const addTok = (u) => {
+  const addTok = (u, target = tokenUsage) => {
     const inp = posNum(u.input_tokens ?? u.inputTokens); const out = posNum(u.output_tokens ?? u.outputTokens);
     const cr = posNum(u.cache_read_input_tokens ?? u.cacheReadInputTokens ?? u.cached_input_tokens);
     const cw = posNum(u.cache_creation_input_tokens ?? u.cacheCreationInputTokens ?? u.cache_write_input_tokens);
-    tokenUsage.input_tokens += inp; tokenUsage.output_tokens += out; tokenUsage.cache_read_input_tokens += cr;
-    tokenUsage.cache_creation_input_tokens += cw;
-    tokenUsage.total_tokens += (posNum(u.total_tokens ?? u.totalTokens) || (inp + out + cr + cw));
+    target.input_tokens += inp; target.output_tokens += out; target.cache_read_input_tokens += cr;
+    target.cache_creation_input_tokens += cw;
+    target.total_tokens += (posNum(u.total_tokens ?? u.totalTokens) || (inp + out + cr + cw));
   };
+  const seenFileDigests = new Set();
+  const seenMessageKeys = new Set();
   const clusters = new Map();
   const bump = (tool, rawErr) => {
     const ct = String(tool || 'unknown').replace(/[^A-Za-z0-9_:-]/g, '') || 'unknown';
@@ -1102,9 +1113,44 @@ export function scanSessionTranscripts(targetPath = process.cwd(), opts = {}) {
       : '';
   };
 
-  for (const file of files) {
+  for (const file of candidateFiles) {
+    if (filesScanned >= 100) break;
     let records = [];
     try { records = readJsonlRecords(file, { maxTailBytes }).records || []; } catch { /* fail open: skip unreadable jsonl */ continue; }
+    if (projectFilterReal) {
+      const recCwds = records.map((r) => strArg(r?.cwd || r?.payload?.cwd)).filter(Boolean);
+      const matchesCwd = recCwds.some((c) => {
+        try { return fs.realpathSync(path.resolve(c)) === projectFilterReal; } catch { return path.resolve(c) === projectFilterReal; }
+      });
+      if (recCwds.length > 0 && !matchesCwd) continue;
+    }
+    if (records.length === 0) { skippedEmptyProbes += 1; continue; }
+    // Skip explicit 0-token, 0-tool, 0-error scripted probe transcripts in directory scans before counting toward 100-file cap
+    if (isDir(absTarget)) {
+      const hasExplicitUsage = records.some((r) => r && typeof r === 'object' && (r.usage || r.message?.usage || r.token_usage || r.payload?.info?.last_token_usage || r.payload?.info?.total_token_usage));
+      if (hasExplicitUsage) {
+        let probeTok = 0;
+        let hasActivity = false;
+        for (const r of records) {
+          if (!r || typeof r !== 'object') continue;
+          const u = r.usage || r.message?.usage || r.token_usage || r.payload?.info?.last_token_usage || r.payload?.info?.total_token_usage;
+          if (u && typeof u === 'object') {
+            probeTok += posNum(u.total_tokens ?? u.totalTokens) + posNum(u.input_tokens ?? u.inputTokens) + posNum(u.output_tokens ?? u.outputTokens);
+          }
+          if ((Array.isArray(r.tool_calls) && r.tool_calls.length > 0) || (Array.isArray(r.tool_results) && r.tool_results.length > 0) || r.error || r.is_error === true || r.isError === true || String(r.type || '').toUpperCase().includes('COMPACT')) {
+            hasActivity = true;
+          }
+        }
+        if (probeTok === 0 && !hasActivity) { skippedEmptyProbes += 1; continue; }
+      }
+    }
+    // Deduplicate identical worktree transcript copies by content digest
+    const fileDigest = crypto.createHash('sha256')
+      .update(JSON.stringify(records.slice(0, 20)) + '|' + JSON.stringify(records.slice(-5)) + `:${records.length}`)
+      .digest('hex');
+    if (seenFileDigests.has(fileDigest)) continue;
+    seenFileDigests.add(fileDigest);
+    filesScanned += 1;
     totalSteps += records.length;
     const pending = new Map(); const idToTool = new Map(); const unidQueue = []; const failedIds = new Set();
     const hasLastTok = records.some((r) => r && typeof r === 'object' && r.payload?.info?.last_token_usage);
@@ -1115,9 +1161,16 @@ export function scanSessionTranscripts(targetPath = process.cwd(), opts = {}) {
       const isUser = type === 'USER_INPUT' || rec.role === 'user' || rec.source === 'USER_EXPLICIT';
       if (isUser && unidQueue.length) { orphanToolCalls += unidQueue.length; unidQueue.length = 0; }
       if (type.includes('COMPACT') || (!Array.isArray(rec.tool_calls) && rec.role !== 'assistant' && rec.source !== 'MODEL' && typeof rec.content === 'string' && (rec.content.includes('<CONTEXT_SUMMARY') || /(?:^|\s)\/compact\b/i.test(rec.content)))) compactions += 1;
+      const isSubagentRec = rec.isSidechain === true || Boolean(strArg(rec.agentId || rec.subagent_id));
+      const msgKey = strArg(rec.message?.id || rec.uuid);
+      const isDupMsg = Boolean(msgKey && seenMessageKeys.has(msgKey));
+      if (msgKey) seenMessageKeys.add(msgKey);
+      if (isDupMsg) { deduplicatedMessages += 1; continue; }
       const tu = rec.usage || rec.message?.usage || rec.token_usage || rec.payload?.info?.last_token_usage || null;
-      if (tu && typeof tu === 'object') addTok(tu);
-      else if (!hasLastTok && rec.payload?.info?.total_token_usage && typeof rec.payload.info.total_token_usage === 'object') lastCumTok = rec.payload.info.total_token_usage;
+      if (tu && typeof tu === 'object') {
+        addTok(tu, tokenUsage);
+        if (isSubagentRec) addTok(tu, subagentTokenUsage);
+      } else if (!hasLastTok && rec.payload?.info?.total_token_usage && typeof rec.payload.info.total_token_usage === 'object') lastCumTok = rec.payload.info.total_token_usage;
 
       const respId = String(rec.tool_call_id || rec.call_id || '').trim();
       if (respId) pending.delete(respId);
@@ -1163,11 +1216,11 @@ export function scanSessionTranscripts(targetPath = process.cwd(), opts = {}) {
         failedToolCalls += 1; bump(rec.toolName || 'step', rec.error || `step_${status ? status.toLowerCase() : 'error'}`);
       }
     }
-    if (lastCumTok) addTok(lastCumTok);
+    if (lastCumTok) addTok(lastCumTok, tokenUsage);
     orphanToolCalls += pending.size + unidQueue.length;
   }
   const topFailureClusters = [...clusters.values()].sort((a, b) => b.count - a.count || a.signature.localeCompare(b.signature)).slice(0, 10);
-  return { ok: true, exitCode: 0, filesScanned: files.length, totalSteps, compactions, orphanToolCalls, failedToolCalls, topFailureClusters, tokenUsage };
+  return { ok: true, exitCode: 0, filesScanned, totalSteps, compactions, orphanToolCalls, failedToolCalls, topFailureClusters, tokenUsage, subagentTokenUsage, skippedEmptyProbes, deduplicatedMessages };
 }
 
 // ---------- ci-audit & ci-triage ----------
@@ -2574,6 +2627,399 @@ function parseCiTriageArgs(rawArgs = []) {
   return { ok: true, help, provider, json, inputSpec: positional[0] || '-' };
 }
 
+// ---------- co-change, session-turns, guidance-inspect, evidence-sweep, quality-audit, pr-program ----------
+function globToRegExp(glob) {
+  let re = '^';
+  const s = String(glob || '').replace(/\\/g, '/');
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === '*' && s[i + 1] === '*') {
+      if (s[i + 2] === '/') { re += '(?:.*/)?'; i += 2; }
+      else { re += '.*'; i += 1; }
+    } else if (s[i] === '*') re += '[^/]*';
+    else if (s[i] === '?') re += '[^/]';
+    else if (/[.+^${}()|[\]\\]/.test(s[i])) re += `\\${s[i]}`;
+    else re += s[i];
+  }
+  return new RegExp(`${re}$`);
+}
+
+export function runCoChange(rootDir = process.cwd(), { baseRef = '' } = {}) {
+  const absRoot = path.resolve(strArg(rootDir) || process.cwd());
+  if (!isDir(absRoot)) return { ok: false, exitCode: 2, root: absRoot, error: 'missing_root_dir', violations: [], materialTriggers: [] };
+  const cfgPath = path.join(absRoot, '.omagy', 'co-change.json');
+  const cfgRes = readJsonStrictUtf8(cfgPath);
+  if (!cfgRes.ok) return { ok: false, exitCode: 2, root: absRoot, error: `invalid_co_change_config:${cfgRes.error}`, violations: [], materialTriggers: [] };
+  if (cfgRes.missing) return { ok: true, exitCode: 0, root: absRoot, configured: false, changedFiles: [], violations: [], materialTriggers: [] };
+  const rules = Array.isArray(cfgRes.data?.rules) ? cfgRes.data.rules : null;
+  if (!rules) return { ok: false, exitCode: 2, root: absRoot, error: 'co_change_missing_rules_array', violations: [], materialTriggers: [] };
+
+  const changed = new Set();
+  const addLines = (out) => {
+    for (const l of String(out || '').split(/\r?\n/)) {
+      const p = toPosix(l.trim());
+      if (p) changed.add(p);
+    }
+  };
+  const tryGitLines = (gitArgs) => {
+    try { addLines(gitOut(absRoot, gitArgs)); } catch { /* fail open: unavailable ref or fresh repo */ }
+  };
+  if (baseRef) tryGitLines(['diff', '--name-only', `${baseRef}...HEAD`]);
+  tryGitLines(['diff', '--name-only', 'HEAD']);
+  tryGitLines(['diff', '--name-only', '--cached']);
+  tryGitLines(['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard']);
+  const changedList = [...changed].sort();
+
+  const violations = [];
+  const materialTriggers = [];
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (!rule || typeof rule !== 'object' || !Array.isArray(rule.when) || !Array.isArray(rule.also)) {
+      return { ok: false, exitCode: 2, root: absRoot, error: `invalid_co_change_rule:${i}`, violations: [], materialTriggers: [] };
+    }
+    const whenRes = rule.when.map((g) => ({ glob: String(g), re: globToRegExp(g) }));
+    const triggeredBy = changedList.filter((f) => whenRes.some((w) => w.re.test(f)));
+    if (!triggeredBy.length) continue;
+    const missingAlso = [];
+    for (const rawAlso of rule.also) {
+      const aGlob = String(rawAlso);
+      const aRe = globToRegExp(aGlob);
+      if (!changedList.some((f) => aRe.test(f))) missingAlso.push(aGlob);
+    }
+    if (missingAlso.length > 0) {
+      violations.push({
+        rule: String(rule.name || `rule-${i + 1}`),
+        triggeredBy: triggeredBy.slice(0, 10),
+        missingCompanions: missingAlso,
+        commands: Array.isArray(rule.commands) ? rule.commands.map(String) : [],
+      });
+    }
+    if (rule.material === true) {
+      materialTriggers.push({ rule: String(rule.name || `rule-${i + 1}`), triggeredBy: triggeredBy.slice(0, 10) });
+    }
+  }
+  const ok = violations.length === 0;
+  return { ok, exitCode: ok ? 0 : 1, root: absRoot, configured: true, changedFiles: changedList, violations, materialTriggers };
+}
+
+function mergeIntervalsMs(intervals) {
+  if (!intervals.length) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let total = 0;
+  let [curS, curE] = sorted[0];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [s, e] = sorted[i];
+    if (s <= curE) { if (e > curE) curE = e; }
+    else { total += Math.max(0, curE - curS); curS = s; curE = e; }
+  }
+  total += Math.max(0, curE - curS);
+  return total;
+}
+
+function computePeakParallel(intervals) {
+  const events = [];
+  for (const [s, e] of intervals) {
+    events.push([s, 1]);
+    events.push([e, -1]);
+  }
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let cur = 0; let peak = 0;
+  for (const [, d] of events) { cur += d; if (cur > peak) peak = cur; }
+  return peak;
+}
+
+export function runSessionTurns(targetPath = '', { sort = 'chronological', minDurationMs = 0, statusFilter = '', limit = 50 } = {}) {
+  const validSorts = new Set(['chronological', 'duration', 'tools', 'failures']);
+  if (!validSorts.has(sort)) return { ok: false, exitCode: 2, error: `invalid_sort:${sort}`, turns: [] };
+  const absTarget = path.resolve(strArg(targetPath) || '');
+  if (!strArg(targetPath) || !isFile(absTarget)) return { ok: false, exitCode: 2, error: 'missing_transcript_file', turns: [] };
+
+  let records = [];
+  try { records = readJsonlRecords(absTarget, { maxTailBytes: 4 * 1024 * 1024 }).records || []; }
+  catch { return { ok: false, exitCode: 2, error: 'unreadable_transcript', turns: [] }; }
+
+  const tsOf = (rec) => {
+    const raw = rec?.timestamp ?? rec?.at ?? rec?.created_at ?? rec?.ts ?? rec?.time;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'string' && raw.trim()) { const ms = Date.parse(raw); if (Number.isFinite(ms)) return ms; }
+    return null;
+  };
+
+  const turns = [];
+  let cur = null;
+  const openCalls = new Map(); // id -> { turn, startMs, tool }
+  const finalizeTurn = (t, endMs, st) => {
+    if (!t) return;
+    if (endMs !== null && (t.endMs === null || endMs > t.endMs)) t.endMs = endMs;
+    if (st && t.status === 'incomplete') t.status = st;
+    const wallMs = (t.startMs !== null && t.endMs !== null && t.endMs >= t.startMs) ? (t.endMs - t.startMs) : null;
+    const toolTimeMs = t.intervals.length ? mergeIntervalsMs(t.intervals) : 0;
+    const peakParallel = t.intervals.length ? computePeakParallel(t.intervals) : 0;
+    const allToolsTimed = t.toolCalls === 0 || t.intervals.length === t.toolCalls;
+    const otherTimeMs = (wallMs !== null && allToolsTimed) ? Math.max(0, wallMs - toolTimeMs) : null;
+    turns.push({
+      turn: t.index,
+      status: t.status,
+      wall_ms: wallMs,
+      tool_time_ms: toolTimeMs,
+      other_time_ms: otherTimeMs,
+      tool_calls: t.toolCalls,
+      peak_parallel_tools: peakParallel,
+      tool_failures: t.failures,
+      late_tool_results: t.lateResults,
+      tools: t.toolCounts,
+    });
+  };
+
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    const type = String(rec.type || '').toLowerCase();
+    const ts = tsOf(rec);
+    const isStart = type === 'turn_start' || type === 'user_input' || rec.role === 'user';
+    const isComplete = type === 'turn_complete' || type === 'turn_end';
+    const isAbort = type === 'turn_aborted' || type === 'aborted' || String(rec.status || '').toLowerCase() === 'aborted';
+
+    if (isStart) {
+      if (cur) finalizeTurn(cur, ts, cur.status);
+      cur = { index: turns.length + 1, status: 'complete', startMs: ts, endMs: ts, intervals: [], toolCalls: 0, failures: 0, lateResults: 0, toolCounts: {} };
+      continue;
+    }
+    if (!cur) {
+      cur = { index: turns.length + 1, status: 'incomplete', startMs: ts, endMs: ts, intervals: [], toolCalls: 0, failures: 0, lateResults: 0, toolCounts: {} };
+    }
+    if (ts !== null && (cur.endMs === null || ts > cur.endMs)) cur.endMs = ts;
+    if (isAbort) cur.status = 'aborted';
+    if (isComplete) { finalizeTurn(cur, ts, 'complete'); cur = null; continue; }
+
+    for (const tc of Array.isArray(rec.tool_calls) ? rec.tool_calls : []) {
+      if (!tc || typeof tc !== 'object') continue;
+      const tName = String(tc.name || tc.toolName || 'tool');
+      cur.toolCalls += 1;
+      cur.toolCounts[tName] = (cur.toolCounts[tName] || 0) + 1;
+      const sMs = tsOf(tc) ?? (typeof tc.start_ms === 'number' ? tc.start_ms : ts);
+      const eMs = typeof tc.end_ms === 'number' ? tc.end_ms : (typeof tc.duration_ms === 'number' && sMs !== null ? sMs + tc.duration_ms : null);
+      const cid = strArg(tc.id || tc.call_id);
+      if (sMs !== null && eMs !== null && eMs >= sMs) cur.intervals.push([sMs, eMs]);
+      else if (cid && sMs !== null) openCalls.set(cid, { turn: cur, startMs: sMs, tool: tName });
+      if (tc.is_error === true || tc.isError === true || String(tc.status || '').toUpperCase() === 'ERROR' || (typeof tc.exitCode === 'number' && tc.exitCode !== 0)) {
+        cur.failures += 1;
+      }
+    }
+    const respId = strArg(rec.tool_call_id || rec.call_id);
+    if (respId && openCalls.has(respId)) {
+      const opened = openCalls.get(respId);
+      openCalls.delete(respId);
+      if (ts !== null && ts >= opened.startMs) opened.turn.intervals.push([opened.startMs, ts]);
+      if (opened.turn !== cur) cur.lateResults += 1;
+    }
+    if ((type === 'tool_result' || rec.role === 'tool') && (rec.is_error === true || rec.isError === true || String(rec.status || '').toUpperCase() === 'ERROR' || (typeof rec.exitCode === 'number' && rec.exitCode !== 0))) {
+      cur.failures += 1;
+    }
+  }
+  if (cur) finalizeTurn(cur, cur.endMs, openCalls.size > 0 ? 'incomplete' : cur.status);
+
+  let filtered = turns.filter((t) => (t.wall_ms === null ? minDurationMs <= 0 : t.wall_ms >= minDurationMs));
+  if (statusFilter) filtered = filtered.filter((t) => t.status === statusFilter);
+  if (sort === 'duration') filtered.sort((a, b) => (b.wall_ms ?? -1) - (a.wall_ms ?? -1) || a.turn - b.turn);
+  else if (sort === 'tools') filtered.sort((a, b) => b.tool_calls - a.tool_calls || a.turn - b.turn);
+  else if (sort === 'failures') filtered.sort((a, b) => b.tool_failures - a.tool_failures || a.turn - b.turn);
+
+  const limited = filtered.slice(0, Math.max(1, Math.min(500, Number(limit) || 50)));
+  return { ok: true, exitCode: 0, file: absTarget, totalTurns: turns.length, matchedTurns: filtered.length, sort, turns: limited };
+}
+
+export function runGuidanceInspect(rootDir = process.cwd()) {
+  const absRoot = path.resolve(strArg(rootDir) || process.cwd());
+  if (!isDir(absRoot)) return { ok: false, exitCode: 2, root: absRoot, error: 'missing_root_dir', files: [], issues: [] };
+  const MAX_GUIDANCE_BYTES = 256 * 1024;
+  const files = [];
+  const issues = [];
+  const maskInline = (s) => s.replace(/`+[^`\r\n]*?`+/g, '');
+
+  const walk = (dir, depth) => {
+    if (depth > 5 || files.length >= 60) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const names = new Set(entries.map((e) => e.name));
+    if (names.has('AGENTS.md') && names.has('AGENTS.override.md')) {
+      issues.push({ kind: 'override_shadowing', path: toPosix(path.relative(absRoot, dir) || '.'), message: 'AGENTS.override.md shadows AGENTS.md in the same directory.' });
+    }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (!SKIP_SCAN_DIRS.has(ent.name)) walk(full, depth + 1);
+        continue;
+      }
+      if (ent.name !== 'AGENTS.md' && ent.name !== 'AGENTS.override.md') continue;
+      const rel = toPosix(path.relative(absRoot, full));
+      let st;
+      try { st = fs.lstatSync(full); } catch { continue; }
+      if (st.isSymbolicLink()) { issues.push({ kind: 'symlink_refused', path: rel, message: 'Refused symlinked guidance file.' }); continue; }
+      if (!st.isFile()) continue;
+      if (st.size > MAX_GUIDANCE_BYTES) { issues.push({ kind: 'oversized_guidance', path: rel, message: `Exceeds ${MAX_GUIDANCE_BYTES} byte cap (${st.size} B).` }); continue; }
+      const raw = readUtf8(full);
+      const blanked = blankFencedLines(raw).map(maskInline);
+      let startMarkers = 0; let endMarkers = 0;
+      for (const ln of blanked) {
+        if (ln.includes('<!-- oh-my-agy:codex:start -->')) startMarkers += 1;
+        if (ln.includes('<!-- oh-my-agy:codex:end -->')) endMarkers += 1;
+      }
+      if (startMarkers !== endMarkers) issues.push({ kind: 'unpaired_managed_markers', path: rel, message: `Unpaired managed block markers (start=${startMarkers}, end=${endMarkers}).` });
+      if (startMarkers > 1) issues.push({ kind: 'duplicate_managed_markers', path: rel, message: `Duplicate managed block markers (${startMarkers}).` });
+      const ownership = startMarkers > 0 ? (raw.trim().startsWith('<!-- oh-my-agy:codex:start -->') ? 'managed' : 'mixed') : 'user';
+      files.push({ path: rel, bytes: st.size, ownership, managedBlocks: startMarkers, sha256: crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16) });
+    }
+  };
+  walk(absRoot, 0);
+  const ok = !issues.some((i) => i.kind === 'unpaired_managed_markers' || i.kind === 'duplicate_managed_markers' || i.kind === 'symlink_refused');
+  return { ok, exitCode: ok ? 0 : 1, root: absRoot, totalBytes: files.reduce((s, f) => s + f.bytes, 0), files, issues };
+}
+
+export function runEvidenceSweep(rootDir = process.cwd(), { days = 30, dryRun = false } = {}) {
+  return sweepExpiredEvidence(rootDir, { retentionDays: days, dryRun });
+}
+
+const OBVIOUS_COMMENT_RE = /^\s*\/\/\s*(?:increment|decrement|return\s+the\s+result|set\s+\w+\s+to\b|initialize\s+\w+|loop\s+through|check\s+if\s+|create\s+a\s+new\s+|import\s+\w+)/i;
+const PRESERVE_COMMENT_RE = /(?:@ts-expect-error|@ts-ignore|eslint-disable|biome-ignore|SPDX-License-Identifier|Copyright|fail\s+open:|shortcut:|omagy-ignore|simplify-ignore|NOTE:|FIXME:|HACK:|SECURITY:|WARNING:|TODO\()/i;
+const UNSLOP_PHRASE_RE = /\b(?:delve\s+into|rich\s+tapestry|testament\s+to|in\s+today'?s\s+fast-paced|it'?s\s+important\s+to\s+note|serves\s+as\s+a\s+(?:testament|beacon|cornerstone)|vibrant\s+landscape|seamless\s+integration|game-changer|leverage\s+the\s+power\s+of|pivotal\s+role)\b/gi;
+
+export function runQualityAudit(targetPath = process.cwd(), { comments = false, agentDocs = false, unslop = false } = {}) {
+  const absTarget = path.resolve(strArg(targetPath) || process.cwd());
+  if (!fs.existsSync(absTarget)) return { ok: false, exitCode: 2, target: absTarget, error: 'missing_target', findings: [] };
+  const doComments = comments || (!comments && !agentDocs && !unslop);
+  const doAgentDocs = agentDocs || (!comments && !agentDocs && !unslop);
+  const doUnslop = unslop || (!comments && !agentDocs && !unslop);
+  const baseRoot = isDir(absTarget) ? absTarget : path.dirname(absTarget);
+  const files = isFile(absTarget) ? [absTarget] : collectFiles(absTarget, (f) => /\.(?:[cm]?[jt]sx?|md)$/i.test(f), 500);
+  const findings = [];
+
+  for (const full of files) {
+    const rel = toPosix(path.relative(baseRoot, full));
+    let st;
+    try { st = fs.lstatSync(full); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 512 * 1024) continue;
+    const raw = readUtf8(full);
+    const isMd = /\.md$/i.test(full);
+    const isJsTs = /\.[cm]?[jt]sx?$/i.test(full);
+
+    if (doComments && isJsTs) {
+      const lines = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const ln = lines[i];
+        if (PRESERVE_COMMENT_RE.test(ln)) continue;
+        if (OBVIOUS_COMMENT_RE.test(ln)) {
+          findings.push({ kind: 'noisy-comment', file: rel, line: i + 1, message: 'Narrating/obvious comment duplicates adjacent code.', snippet: ln.trim().slice(0, 100) });
+        }
+      }
+    }
+    if (doAgentDocs && isMd && /(?:^|\/)(?:AGENTS|SKILL)\.md$/i.test(rel)) {
+      if (path.basename(full) === 'SKILL.md' && st.size > 19_000) {
+        findings.push({ kind: 'agent-doc-budget', file: rel, line: 1, message: `SKILL.md exceeds 19,000 B strict threshold (${st.size} B).` });
+      }
+      if (/^##\s+Why\s+This\s+Matters\b/im.test(raw) || /<Why_This_Matters>/i.test(raw)) {
+        findings.push({ kind: 'agent-doc-fluff', file: rel, line: 1, message: 'Motivational <Why_This_Matters> section should be pruned in favor of concise executable rules.' });
+      }
+    }
+    if (doUnslop && isMd) {
+      const blanked = blankFencedLines(raw);
+      for (let i = 0; i < blanked.length; i += 1) {
+        const clean = blanked[i].replace(/`+[^`\r\n]*?`+/g, '');
+        UNSLOP_PHRASE_RE.lastIndex = 0;
+        const m = UNSLOP_PHRASE_RE.exec(clean);
+        if (m) {
+          findings.push({ kind: 'prose-slop', file: rel, line: i + 1, message: `AI prose cliche detected: "${m[0]}"`, snippet: clean.trim().slice(0, 100) });
+        }
+      }
+    }
+  }
+  const ok = findings.length === 0;
+  return { ok, exitCode: ok ? 0 : 1, target: absTarget, filesScanned: files.length, modes: { comments: doComments, agentDocs: doAgentDocs, unslop: doUnslop }, findings: findings.slice(0, 200) };
+}
+
+export function runPrProgram(rootDir = process.cwd(), { provider = 'auto', id = 'default', snapshotFile = '', limit = 100 } = {}) {
+  const validProviders = new Set(['auto', 'github', 'bitbucket', 'gitlab', 'generic']);
+  if (!validProviders.has(provider)) return { ok: false, exitCode: 2, error: `invalid_provider:${provider}` };
+  const absRoot = path.resolve(strArg(rootDir) || process.cwd());
+  const rawId = String(id ?? 'default').trim() || 'default';
+  if (rawId === '.' || rawId === '..' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawId)) {
+    return { ok: false, exitCode: 2, error: `invalid_program_id:${rawId}` };
+  }
+  const cleanId = rawId;
+  const parsedLimit = Number(limit);
+  if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
+    return { ok: false, exitCode: 2, error: `invalid_limit:${limit}` };
+  }
+  const maxItems = parsedLimit;
+  if (!strArg(snapshotFile)) {
+    return { ok: false, exitCode: 2, error: 'missing_snapshot_file', provider, id: cleanId };
+  }
+  const snapAbs = path.resolve(absRoot, snapshotFile);
+  const snapRes = readJsonStrictUtf8(snapAbs);
+  if (!snapRes.ok || snapRes.missing) return { ok: false, exitCode: 2, error: `invalid_snapshot:${snapRes.error || 'missing'}` };
+  const items = Array.isArray(snapRes.data?.items) ? snapRes.data.items : (Array.isArray(snapRes.data?.prs) ? snapRes.data.prs : null);
+  if (!items) return { ok: false, exitCode: 2, error: 'snapshot_missing_items_array' };
+
+  const truncated = items.length >= maxItems;
+  const normItem = (p) => ({
+    key: String(p.key || `${p.repo || 'repo'}#${p.number ?? p.id ?? ''}`),
+    provider: String(p.provider || (provider === 'auto' ? 'generic' : provider)),
+    state: String(p.state || 'open').toLowerCase(),
+    draft: Boolean(p.draft ?? p.isDraft),
+    head_sha: String(p.head_sha || p.headSha || ''),
+    checks: String(p.checks || p.checksStatus || 'unknown').toLowerCase(),
+    review: String(p.review || p.reviewDecision || 'none').toLowerCase(),
+    priority: String(p.priority || 'normal').toLowerCase(),
+  });
+  const currentMap = new Map();
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = normItem(raw);
+    currentMap.set(item.key, item);
+  }
+
+  const stateDir = path.join(absRoot, '.omagy', 'state', 'pr-program', cleanId);
+  const baselinePath = path.join(stateDir, 'baseline.json');
+  const prevRes = readJsonStrictUtf8(baselinePath);
+  const prevMap = new Map();
+  if (prevRes.ok && !prevRes.missing && Array.isArray(prevRes.data?.items)) {
+    for (const p of prevRes.data.items) if (p && p.key) prevMap.set(String(p.key), p);
+  }
+
+  const deltas = [];
+  const fields = ['state', 'draft', 'head_sha', 'checks', 'review', 'priority'];
+  for (const [key, cur] of currentMap) {
+    const prev = prevMap.get(key);
+    if (!prev) { deltas.push({ key, change: 'added', current: cur }); continue; }
+    const changedFields = {};
+    for (const f of fields) {
+      if (cur[f] !== prev[f]) changedFields[f] = { from: prev[f], to: cur[f] };
+    }
+    if (Object.keys(changedFields).length > 0) deltas.push({ key, change: 'updated', fields: changedFields });
+  }
+  for (const key of prevMap.keys()) {
+    if (!currentMap.has(key)) deltas.push({ key, change: 'removed' });
+  }
+
+  let baselineUpdated = false;
+  if (!truncated) {
+    try {
+      writeFileAtomicWithMode(baselinePath, `${JSON.stringify({ id: cleanId, provider, updated_at: new Date().toISOString(), items: [...currentMap.values()] }, null, 2)}\n`);
+      baselineUpdated = true;
+    } catch { /* fail open */ }
+  }
+  return {
+    ok: !truncated,
+    exitCode: truncated ? 1 : 0,
+    provider,
+    id: cleanId,
+    fetched: items.length,
+    limit: maxItems,
+    truncated,
+    baselineUpdated,
+    materialChanges: deltas.length,
+    deltas,
+  };
+}
+
 function auditUsageText(event) {
   const usage = {
     'docs-drift': 'Usage: sh hooks/run.sh docs-drift [rootDir] [-C <dir>] [--git-staleness] [--json]',
@@ -2583,6 +3029,12 @@ function auditUsageText(event) {
     'tmpdir-audit': 'Usage: sh hooks/run.sh tmpdir-audit [targetDir] [-C <dir>] [--json]',
     'ci-audit': 'Usage: sh hooks/run.sh ci-audit [path] [-C <dir>] [--json]',
     'ci-triage': 'Usage: sh hooks/run.sh ci-triage [logFile | -] [--provider auto|github|bitbucket|gitlab|generic] [--json]',
+    'co-change': 'Usage: sh hooks/run.sh co-change [rootDir] [--base <ref>] [-C <dir>] [--json]',
+    'session-turns': 'Usage: sh hooks/run.sh session-turns <transcript.jsonl> [--sort chronological|duration|tools|failures] [--min-duration <ms>] [--status <st>] [--json]',
+    'guidance-inspect': 'Usage: sh hooks/run.sh guidance-inspect [rootDir] [-C <dir>] [--json]',
+    'evidence-sweep': 'Usage: sh hooks/run.sh evidence-sweep [rootDir] [--days <n>] [--dry-run] [-C <dir>] [--json]',
+    'quality-audit': 'Usage: sh hooks/run.sh quality-audit [path] [--comments] [--agent-docs] [--unslop] [-C <dir>] [--json]',
+    'pr-program': 'Usage: sh hooks/run.sh pr-program --snapshot <file> [--provider auto|github|bitbucket|gitlab|generic] [--id <slug>] [--limit <n>] [-C <dir>] [--json]',
   };
   return usage[event] || `Usage: sh hooks/run.sh ${event} [rootDir] [--json]`;
 }
@@ -2600,6 +3052,80 @@ export async function runAuditCli(event, rawArgs = []) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     return Number.isInteger(res.exitCode) ? res.exitCode : (res.ok ? 0 : 1);
   }
+  if (['session-turns', 'evidence-sweep', 'quality-audit', 'pr-program'].includes(event)) {
+    const allowedFlags = {
+      'session-turns': new Set(['-C', '--sort', '--min-duration', '--status', '--limit']),
+      'evidence-sweep': new Set(['-C', '--days', '--dry-run']),
+      'quality-audit': new Set(['-C', '--comments', '--agent-docs', '--unslop']),
+      'pr-program': new Set(['-C', '--provider', '--id', '--snapshot', '--limit']),
+    }[event];
+    let help = false; let dashC = ''; let sort = 'chronological'; let minDurationMs = 0; let statusFilter = '';
+    let days = 30; let dryRun = false; let comments = false; let agentDocs = false; let unslop = false;
+    let provider = 'auto'; let id = 'default'; let snapshotFile = ''; let limit = 100;
+    const pos = []; let err = ''; let afterDoubleDash = false;
+    const readVal = (flag, inlineVal, idx) => {
+      if (inlineVal !== null) {
+        if (!inlineVal || inlineVal.startsWith('-')) { err = `invalid_flag_value:${flag}`; return { val: '', nextIdx: idx }; }
+        return { val: inlineVal, nextIdx: idx };
+      }
+      if (idx + 1 >= rawArgs.length) { err = `missing_flag_value:${flag}`; return { val: '', nextIdx: idx }; }
+      const nxt = String(rawArgs[idx + 1] ?? '');
+      if (!nxt || nxt.startsWith('-')) { err = `missing_flag_value:${flag}`; return { val: '', nextIdx: idx }; }
+      return { val: nxt, nextIdx: idx + 1 };
+    };
+    const parseNum = (flag, raw, { min = 0, max = Infinity, integer = false, gtZero = false } = {}) => {
+      if (!/^-?\d+(?:\.\d+)?$/.test(raw)) { err = `invalid_number:${flag}:${raw}`; return NaN; }
+      const v = Number(raw);
+      if (!Number.isFinite(v) || (integer && !Number.isInteger(v)) || (gtZero ? v <= 0 : v < min) || v > max) {
+        err = `invalid_number:${flag}:${raw}`;
+        return NaN;
+      }
+      return v;
+    };
+    for (let i = 0; i < rawArgs.length; i += 1) {
+      const a = String(rawArgs[i] ?? '');
+      if (afterDoubleDash) { pos.push(a); continue; }
+      if (a === '--') { afterDoubleDash = true; continue; }
+      if (a === '--help' || a === '-h') { help = true; continue; }
+      if (a === '--json') continue;
+      if (!a.startsWith('-')) { pos.push(a); continue; }
+      const eqIdx = a.startsWith('--') ? a.indexOf('=') : -1;
+      const flag = eqIdx > 0 ? a.slice(0, eqIdx) : a;
+      const inlineVal = eqIdx > 0 ? a.slice(eqIdx + 1) : null;
+      if (!allowedFlags.has(flag)) { err = `unknown_flag:${a}`; break; }
+      if (flag === '--dry-run' || flag === '--comments' || flag === '--agent-docs' || flag === '--unslop') {
+        if (inlineVal !== null) { err = `unexpected_flag_value:${a}`; break; }
+        if (flag === '--dry-run') dryRun = true;
+        else if (flag === '--comments') comments = true;
+        else if (flag === '--agent-docs') agentDocs = true;
+        else unslop = true;
+        continue;
+      }
+      const { val, nextIdx } = readVal(flag, inlineVal, i);
+      if (err) break;
+      i = nextIdx;
+      if (flag === '-C') dashC = val;
+      else if (flag === '--sort') sort = val;
+      else if (flag === '--min-duration') minDurationMs = parseNum(flag, val, { min: 0 });
+      else if (flag === '--status') statusFilter = val;
+      else if (flag === '--days') days = parseNum(flag, val, { gtZero: true, max: 36500 });
+      else if (flag === '--provider') provider = val.toLowerCase();
+      else if (flag === '--id') id = val;
+      else if (flag === '--snapshot') snapshotFile = val;
+      else if (flag === '--limit') limit = parseNum(flag, val, { min: 1, max: 1000, integer: true });
+      if (err) break;
+    }
+    if (help) { process.stdout.write(`${auditUsageText(event)}\n`); return 0; }
+    const baseDir = dashC ? path.resolve(dashC) : process.cwd();
+    let res;
+    if (err) res = { ok: false, exitCode: 2, error: err };
+    else if (event === 'session-turns') res = runSessionTurns(pos[0] ? path.resolve(baseDir, pos[0]) : '', { sort, minDurationMs, statusFilter, limit });
+    else if (event === 'evidence-sweep') res = runEvidenceSweep(pos[0] ? path.resolve(baseDir, pos[0]) : baseDir, { days, dryRun });
+    else if (event === 'quality-audit') res = runQualityAudit(pos[0] ? path.resolve(baseDir, pos[0]) : baseDir, { comments, agentDocs, unslop });
+    else res = runPrProgram(pos[0] ? path.resolve(baseDir, pos[0]) : baseDir, { provider, id, snapshotFile, limit });
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    return Number.isInteger(res.exitCode) ? res.exitCode : (res.ok ? 0 : 1);
+  }
 
   const parsed = parseAuditArgs(rawArgs);
   if (parsed.help) {
@@ -2613,6 +3139,8 @@ export async function runAuditCli(event, rawArgs = []) {
   else if (event === 'dep-license-diff') res = runDepLicenseDiff(parsed.rootDir, { baseRef: parsed.baseRef });
   else if (event === 'mcp-audit') res = runMcpAudit(parsed.rootDir);
   else if (event === 'tmpdir-audit') res = auditTmpdirTrust(parsed.rootArgExplicit ? parsed.rootDir : '');
+  else if (event === 'co-change') res = runCoChange(parsed.rootDir, { baseRef: parsed.baseRef });
+  else if (event === 'guidance-inspect') res = runGuidanceInspect(parsed.rootDir);
   else if (event === 'ci-audit') {
     const target = parsed.explicitDir && parsed.positional?.[0]
       ? path.resolve(parsed.explicitDir, parsed.positional[0])

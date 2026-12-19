@@ -16,11 +16,12 @@ Reference guide for [`skills/doctor/SKILL.md`](../SKILL.md). The `oh-my-agy` `St
 {
   "enabled": true,
   "idleCooldownSeconds": 60,
+  "sendNames": false,
   "events": ["session-idle", "needs-input", "error"],
   "slack":    { "enabled": false, "webhookUrl": "https://hooks.slack.com/services/..." },
   "discord":  { "enabled": false, "webhookUrl": "https://discord.com/api/webhooks/..." },
   "telegram": { "enabled": false, "botToken": "123:ABC", "chatId": "123456" },
-  "webhook":  { "enabled": false, "url": "https://example.com/hook", "method": "POST", "headers": {} },
+  "webhook":  { "enabled": false, "url": "https://example.com/hook", "method": "POST", "headers": {}, "sendNames": false },
   "command":  { "enabled": false, "command": "terminal-notifier -title oh-my-agy -message {{message}}" }
 }
 ```
@@ -34,7 +35,7 @@ Reference guide for [`skills/doctor/SKILL.md`](../SKILL.md). The `oh-my-agy` `St
 - `command` placeholders (each substituted shell-quoted): `{{event}}`, `{{message}}`, `{{projectPath}}`, `{{conversationId}}`.
   - macOS: `terminal-notifier -title oh-my-agy -message {{message}}`, or `osascript -e "display notification \"$(printf %s {{message}})\" with title \"oh-my-agy\""`
   - Linux: `notify-send oh-my-agy {{message}}`
-- Generic `webhook` JSON body: `{"event", "message", "project", "projectPath", "conversationId"}`.
+- Generic `webhook` JSON body & **opt-in `sendNames` privacy**: by default (`sendNames` omitted or `false`), outbound webhook payloads omit `projectPath` and replace `project` with a generic label (`"workspace"`) so private repository names and local directory trees never leak to third-party webhook endpoints. Set top-level `"sendNames": true` or `"webhook": { "sendNames": true }` explicitly if the destination is trusted to receive real `project` and `projectPath` values (`{"event", "message", "project", "projectPath", "conversationId"}`).
 - Cooldown env override: `OMAGY_IDLE_COOLDOWN_SECONDS`.
 
 ## 3. Configuration Workflow

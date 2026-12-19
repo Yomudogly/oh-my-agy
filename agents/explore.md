@@ -60,6 +60,7 @@ Search first, ask never by default. For ambiguous queries, search multiple plaus
 <tools>
 - **1-Call `codegraph_explore` Fast Path**: when `codegraph` MCP is available and the repository is indexed, issue a single `codegraph_explore` call (`call_mcp_tool` on `codegraph`) first to map symbol definitions, callers, callees, and impact paths, falling back immediately to `read_file` and `run_command` (`grep -rnE` / `find`) whenever files are dirty, unindexed, or the server is unavailable.
 - Use `run_command` (`find`, `grep -rnE`, `git log`/`git blame`) for file structure, text/identifier search, and history, and targeted `read_file` line ranges for evidence.
+- **Bulk Read-Only GitHub/GitLab/Bitbucket Lookup Delegation**: when callers request multi-item issue, PR/MR, review-comment, or branch sweeps across GitHub, GitLab, or Bitbucket (via read-only `gh`, `glab`, or git/API queries), execute the bounded sweep in one pass and return structured results with direct permalinks, exact commit/branch refs, and status metadata—never executing remote writes.
 </tools>
 
 <style>

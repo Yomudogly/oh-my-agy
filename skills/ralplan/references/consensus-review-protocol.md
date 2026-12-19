@@ -5,9 +5,10 @@ Reference playbook for [`skills/ralplan/SKILL.md`](../SKILL.md). Defines the 3-p
 ## Contents
 
 - [1. Three-Phase Consensus Review Contract](#1-three-phase-consensus-review-contract)
-- [2. Authorized Fresh Lane Codes (`new_lane_reason`)](#2-authorized-fresh-lane-codes-new_lane_reason)
-- [3. Fail-Closed Independence Rules](#3-fail-closed-independence-rules)
-- [4. Strict Explicit `.omagy/plans/*.md` Resolution](#4-strict-explicit-omagyplansmd-resolution)
+- [2. Round-2+ Anti-Relitigation and No-Worsening Rules](#2-round-2-anti-relitigation-and-no-worsening-rules)
+- [3. Authorized Fresh Lane Codes (`new_lane_reason`)](#3-authorized-fresh-lane-codes-new_lane_reason)
+- [4. Fail-Closed Independence Rules](#4-fail-closed-independence-rules)
+- [5. Strict Explicit `.omagy/plans/*.md` Resolution](#5-strict-explicit-omagyplansmd-resolution)
 
 ---
 
@@ -26,17 +27,29 @@ Every `$ralplan` consensus cycle partitions reviewer execution into three explic
 - Persist each lane's returned `conversationId` in `.omagy/plans/ralplan-review-<slug>.md` (and active workflow state) immediately after Phase 1 completes.
 
 ### Phase 2: Same-Cycle Revision (Rounds 2–3)
-- When a `critic` or blocking `qualityGates.ralplan` gate returns `ITERATE` or `REJECT` and the Planner revises the plan during the same cycle (Rounds 2–3), **reuse** each recorded reviewer's `conversationId` via `send_message`.
-- Forward **verbatim full prior lane reports + Blind-Claim artifact paths** (`prd-<slug>.md`, `test-spec-<slug>.md`, and `RECONCILE` rulings recorded in `ralplan-review-<slug>.md`) with **zero author narrative** or persuasive framing.
-- Maintain sequential order on every revision round: `architect` completes before `critic` receives the updated packet, and `critic` approves before any `qualityGates.ralplan` gate runs.
-- **`planner` exemption**: the `planner` lane stays exempt from reviewer lane reuse; the main lane or a fresh `planner` subagent may author revisions cleanly without triggering reviewer-continuity gates.
+- **Trigger**: Phase 2 loopback and resume triggers immediately when **Architect**, **Critic**, or any blocking `qualityGates.ralplan` gate returns `ITERATE` or `REJECT`. When Architect returns `ITERATE` or `REJECT`, revise the plan and resume `architect` first before dispatching `critic` (do not waste a Critic round on an Architect-rejected draft).
+- **Reviewer Lane Reuse**: Reuse each recorded reviewer's `conversationId` (`architect`, `critic`, custom gates) via `send_message` during Rounds 2–3.
+- **Whole-Plan Planner Lane Reuse**: When an independent `planner` subagent authored the draft, reuse that `planner` lane's recorded `conversationId` via `send_message` for same-cycle revisions so architectural context stays intact. If the recorded `planner` handle is unrevivable (e.g., after a host restart), record `new_lane_reason: server_restart_unrevivable` in `.omagy/plans/ralplan-review-<slug>.md` before spawning a replacement `planner` lane.
+- **Blind-Claim Forwarding**: Forward **verbatim full prior lane reports + Blind-Claim artifact paths** (`prd-<slug>.md`, `test-spec-<slug>.md`, and `RECONCILE` rulings recorded in `ralplan-review-<slug>.md`) with **zero author narrative** or persuasive framing.
+- **Sequential Ordering**: Maintain sequential order on every revision round: `architect` approves before `critic` receives the updated packet, and `critic` approves before any `qualityGates.ralplan` gate runs.
 
 ### Phase 3: Authorized Fresh Lane
-- Spawning a new reviewer handle (`invoke_subagent`) instead of reusing the recorded `conversationId` is prohibited unless **one of the 3 audited `new_lane_reason` codes** in Section 2 applies and is recorded verbatim in `.omagy/plans/ralplan-review-<slug>.md`.
+- Spawning a new reviewer (or replacement whole-plan `planner`) handle (`invoke_subagent`) instead of reusing the recorded `conversationId` is prohibited unless **one of the 3 audited `new_lane_reason` codes** in Section 3 applies and is recorded verbatim in `.omagy/plans/ralplan-review-<slug>.md`.
 
 ---
 
-## 2. Authorized Fresh Lane Codes (`new_lane_reason`)
+## 2. Round-2+ Anti-Relitigation and No-Worsening Rules
+
+To prevent review churn and moving goalposts across revision rounds:
+
+1. **Delta + Prior-Finding Disposition Scope**: On Round 2+, reviewers evaluate only (a) the disposition of every prior round's findings (`resolved`, `still open`, or `ruled/dismissed`) and (b) newly edited or introduced sections/deltas.
+2. **No Relitigation of Previously Reviewed Ground**: A reviewer may NOT raise a new blocking objection against unchanged, previously reviewed sections **unless** the finding includes an explicit `Why not visible earlier:` sentence naming the newly revealed interaction, evidence, or dependency that made the defect invisible in prior rounds. Any new finding on previously reviewed ground lacking that sentence automatically downgrades to a non-blocking **caveat**.
+3. **No-Worsening Rule**: Revisions must never degrade previously verified invariants, widen blast radius unnecessarily, or drop approved acceptance criteria without an explicit Tier 1 contract amendment or Tier 3 `Ruling:`.
+4. **Open-Decision Consultation Trigger**: Whenever a revision exposes an unstated product, UX, security, or API-contract decision that repository evidence cannot settle, pause the review loop and consult the user via `ask_question` before burning another automated round.
+
+---
+
+## 3. Authorized Fresh Lane Codes (`new_lane_reason`)
 
 Only these three values authorize replacing or spawning a fresh reviewer handle after Phase 1:
 
@@ -52,7 +65,7 @@ Only these three values authorize replacing or spawning a fresh reviewer handle 
 
 ---
 
-## 3. Fail-Closed Independence Rules
+## 4. Fail-Closed Independence Rules
 
 1. **No Silent Replacement**: If a recorded reviewer handle is missing, empty, or unreachable and **none** of the 3 audited `new_lane_reason` codes holds, the workflow **MUST fail closed** as `independent review unavailable` and halt progression rather than silently spawning an unaudited replacement or downgrading the gate.
 2. **No Author Self-Approval**: Never role-play `architect` or `critic` in the main authoring lane, and never reuse an `architect` conversation ID to perform `critic` or custom `qualityGates.ralplan` review.
@@ -60,7 +73,7 @@ Only these three values authorize replacing or spawning a fresh reviewer handle 
 
 ---
 
-## 4. Strict Explicit `.omagy/plans/*.md` Resolution
+## 5. Strict Explicit `.omagy/plans/*.md` Resolution
 
 Whenever `$ralplan --review <path>`, `architect`, `critic`, or a downstream workflow resolves a plan path:
 

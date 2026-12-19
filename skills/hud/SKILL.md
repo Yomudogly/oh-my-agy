@@ -72,8 +72,9 @@ While default `$hud` status rendering is strictly observational, explicit `$hud 
    - Active state files in `.omagy/state/` and `.omagy/state/sessions/<conversationId>/`.
    - `.omagy/ultragoal/goals.json` and the tail of `.omagy/ultragoal/ledger.jsonl` if present.
    - `git status --short` and `git diff --stat` to capture modified and untracked files.
-2. **Write the handoff artifact**:
-   - Derive `<slug>` and UTC timestamp (`YYYYMMDDTHHMMSSZ`), write `.omagy/artifacts/handoff-<slug>-<UTC>.md`, and update `.omagy/artifacts/handoff-latest.md`:
+2. **Write the handoff artifact (with SHA-256 & One-Shot Takeover Marker)**:
+   - Derive `<slug>` and UTC timestamp (`YYYYMMDDTHHMMSSZ`), write `.omagy/artifacts/handoff-<slug>-<UTC>.md`, and update `.omagy/artifacts/handoff-latest.md`. `sh <plugin>/hooks/run.sh handoff` embeds `<!-- omagy-handoff-sha256: <hex> -->` over the pre-takeover body; on the next `SessionStart` within the 60-minute TTL, `claimOneShotHandoff` verifies the digest, injects the handoff once, and appends a one-shot takeover stamp outside the hashed region so later sessions never re-inject a consumed handoff.
+   - **Human-Boundary Scoping**: separate completed/autonomous steps cleanly from explicit human-gated boundaries (pending user confirmations, credentials, remote pushes/releases, or unresolved product forks) so the next session never crosses a human approval boundary silently.
 
 ```markdown
 # Session Handoff: <title>

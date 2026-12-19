@@ -76,7 +76,8 @@ Follow the structured triage loop in [references/debugging-and-hardening.md](ref
    # Or pipe directly via stdin with optional provider hint:
    gh run view <id> --log-failed | sh <plugin>/hooks/run.sh ci-triage - --provider auto --json
    ```
-   Inspect `provider`, `root_category` (precedence-ordered: `oom_137`, `timeout`, `auth_secret`, `dependency_install`, `lint_typecheck`, `build_compile`, `test_failure`, `infra_runner`, `unknown`), `exit_code`, `failed_jobs`, `error_annotations`, normalized `failure_sig`, and `next_action`. All output excerpts are scrubbed of secrets and personal home paths.
+   Inspect `provider`, `root_category` (precedence-ordered: `oom_137`, `timeout`, `auth_secret`, `dependency_install`, `lint_typecheck`, `build_compile`, `test_failure`, `infra_runner`, `unknown`), `warnings` (including `["empty_log"]` paired with `failure_sig: "unknown:empty-log"` when the fetched log is empty/0-byte/whitespace-only — distinct from a passing run), `exit_code`, `failed_jobs`, `error_annotations`, normalized `failure_sig`, and `next_action`. All output excerpts are scrubbed of secrets and personal home paths.
+   - **Agent-First CLI Exit Semantics**: never conflate tool crashes with clean zero-match results (`rg`/`grep` exit `1` means "0 matches", whereas exit `2` means invocation/regex/I/O error; `ci-audit`, `ci-triage`, and `floor-guard` exit `0` clean, `1` findings/failure, `2` usage/target error). Always surface exit `2` as a hard tool error — never convert a crash into `0 findings`.
 3. **Check Runner-OS & Environment Parity**: compare runner OS, filesystem case sensitivity, CRLF/LF line endings, runtime version, lockfile state, memory limits, and missing non-secret env vars against local behavior.
 4. **Reproduce Locally First**: run the failing step locally (`--run`) until the same failure signature reproduces; never push speculative blind fixes.
 5. **Delegate & Apply Minimal Root-Cause Fix**:

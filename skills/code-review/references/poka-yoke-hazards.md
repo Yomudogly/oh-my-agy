@@ -28,6 +28,8 @@ Design types, schemas, and call signatures so invalid transitions and misconfigu
 - **Ambiguous return sentinels**:
   - Returning `null`, `""`, or `-1` for both "not found" and "permission denied / I/O error" forces callers to conflate emptiness with failure.
   - Distinguish `{ ok: false, reason }` or explicit exceptions at system boundaries.
+- **`limit ± 1` boundary off-by-one checks**:
+  - Whenever a diff enforces pagination caps, truncation thresholds, retry limits, rate-limit windows, or byte/array slices, audit `limit - 1`, `limit`, and `limit + 1` explicitly (especially `>=` vs `>` comparisons, fencepost truncation flags, and empty-slice `0` edge cases).
 
 ## 2. TOCTOU and Async Concurrency Races
 
@@ -46,6 +48,8 @@ Inspect every check-then-act sequence across filesystem, cache, database, and UI
   - Require worker pools, explicit concurrency caps, or bounded timeouts.
 - **Cleanup vs. in-flight work**:
   - Timer callbacks, child processes, and temporary directories must inspect disposal/cancellation flags before mutating shared state after completion.
+- **Conditional `TLA-ts` Formal Concurrency Gate**:
+  - When a diff introduces or alters a multi-actor state machine, distributed lock/lease, optimistic-concurrency retry loop, or ledger/queue protocol whose interleavings cannot be exhaustively covered by unit tests alone, trigger a conditional formal model-check pass (e.g., `TLA-ts` state-space explorer or equivalent finite-state invariant checker) verifying safety invariants (no lost update, no deadlock, no double-claim) under bounded actor counts. Record passing model-check evidence under `formally-verified` or flag missing invariant proofs as a review risk.
 
 ## 3. Parser and Serializer Round-Trip Asymmetry
 

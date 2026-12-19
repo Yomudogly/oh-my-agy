@@ -13,11 +13,13 @@ Prepare, verify, and stage a versioned software release cleanly. Unlike `$pr` (w
 $release "0.8.0"
 $release --check "validate release readiness without modifying manifests"
 $release --dry-run "prepare bump, changelog, and dry-run bundle validation"
+$release --blue-green "operator-gated two-color preflight, cutover handoff, and post-swap verification"
 ```
 
 ## Boundaries
 
 - Consult [references/rollout-and-compliance.md](references/rollout-and-compliance.md) before classifying breaking changes, publishing artifacts, or staging canary rollbacks.
+- For `--blue-green` two-color rollouts, follow [references/blue-green-deploy.md](references/blue-green-deploy.md): run read-only git/schema preflight and post-swap health verification (`build_commit`, `schema.pending`), print exact `Operator runs:` commands for cutover/rollback, and never execute traffic swaps, rollbacks, or prod-named throwaway containers directly.
 - **Confirmation gate for irreversible actions**: never execute `git tag`, `git push`, GitHub release creation, or a live `npm publish` without explicit user approval in the active turn (avoid running live `npm publish` cleanly by validating `--dry-run` first).
 - **Zero unverified greenwashing**: never bump version manifests or `CHANGELOG.md` until tests, license checks, doc parity, and floor guards pass cleanly.
 - **No fabricated release metrics or unverified diffs**: every item in `CHANGELOG.md` must come from observed commits, diffs, or verified artifact outputs in the current workspace.

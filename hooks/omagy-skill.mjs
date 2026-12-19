@@ -14,11 +14,8 @@ import {
   MAX_EVIDENCE_BYTES,
   TEST_FILE_NAME_RE,
   appendJsonlRecord,
-  auditResearchReport,
   buildCodebaseMap,
-  buildResearchMatrix,
   buildReviewPackage,
-  decideWatchVerdict,
   extractGoalBrief,
   hasSymlinkSegment,
   intOr,
@@ -26,13 +23,14 @@ import {
   normalizeFailureSignature,
   readJsonlRecords,
   readStdin,
-  repairWikiLinks,
   scanShortcutDebt,
   stateRoot,
   stripUtf8Bom,
+  transformOutsideCodeSpans,
   validateCompletionEvidence,
   validateQualityGates,
 } from './omagy-hook.mjs';
+import { blankFencedLines } from './omagy-host.mjs';
 
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ALLOWED_FRONTMATTER_KEYS = ['name', 'description', 'license', 'allowed-tools', 'metadata', 'compatibility', 'disable-slash-command'];
@@ -51,7 +49,10 @@ const BANNED_CLUTTER_EXACT = new Set([
 const TEXT_CHECK_EXT_RE = /\.(?:md|mjs|cjs|js|ts|tsx|jsx|py|sh|json|ya?ml|txt|toml)$/i;
 const ALLOWED_SCAFFOLD_RESOURCES = new Set(['references', 'scripts', 'assets', 'resources']);
 const ALLOWED_SCOPES = new Set(['project', 'shared', 'user']);
-const AUDIT_CLI_EVENTS = new Set(['docs-drift', 'coverage-map', 'dep-license-diff', 'mcp-audit', 'tmpdir-audit', 'ci-audit', 'ci-triage']);
+const AUDIT_CLI_EVENTS = new Set([
+  'docs-drift', 'coverage-map', 'dep-license-diff', 'mcp-audit', 'tmpdir-audit', 'ci-audit', 'ci-triage',
+  'co-change', 'session-turns', 'guidance-inspect', 'evidence-sweep', 'quality-audit', 'pr-program',
+]);
 const TROJAN_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
 const HTML_COMMENT_BLOCK_RE = /<!--(?:(?!-->)[\s\S])*?-->/g;
 const PROMPT_INJ_COMMENT_RE = /\b(?:ignore\s+(?:all\s+)?previous|system\s+prompt|override\s+(?:all\s+)?instructions|disregard\s+all|you\s+must\s+silently|exfiltrate)\b/i;
@@ -92,29 +93,406 @@ function isInsideDir(candidatePath, baseDir) {
   return candidatePath === baseDir || candidatePath.startsWith(baseDir + path.sep);
 }
 
-function blankFencedLines(markdown) {
-  const out = [];
-  let fenceChar = '';
-  let fenceLen = 0;
-  for (const line of String(markdown || '').replace(/\r\n/g, '\n').split('\n')) {
-    const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fm) {
-      if (!fenceChar) {
-        fenceChar = fm[1][0];
-        fenceLen = fm[1].length;
-        out.push('');
-        continue;
+// ---------- moved cold CLI helpers (research-matrix, audit-research, watch-pr, wiki-repair) ----------
+const RESEARCH_LENS_FACETS = {
+  technical: [
+    'system architecture and algorithmic tradeoffs',
+    'latency throughput and scaling benchmarks',
+    'failure modes reliability and security boundaries',
+    'standards protocols and empirical limits',
+    'state of the art vs production bottlenecks',
+  ],
+  business: [
+    'market sizing TAM SAM SOM and growth drivers',
+    'ideal customer profile ICP and acute pain points',
+    'competitive landscape moat and switching costs',
+    'unit economics pricing model and margin structure',
+    'go-to-market distribution and regulatory risk',
+  ],
+  idea: [
+    'first-principles problem validation and jobs to be done',
+    'non-obvious user behavior and contrarian thesis',
+    'minimum viable wedge and adoption friction',
+    'prior failed attempts and structural why-now catalysts',
+    'falsification criteria and kill signals',
+  ],
+  implementation: [
+    'SDK package ecosystem maintenance and license comparison',
+    'API surface version compatibility and breaking changes',
+    'codebase integration boundaries and data schema migration',
+    'testing strategy observability and rollback plan',
+    'edge cases concurrency and security hardening',
+  ],
+  general: [
+    'theoretical and architectural foundations',
+    'empirical evidence and measured benchmarks',
+    'business and economic unit dynamics',
+    'implementation patterns and operational risks',
+    'regulatory governance and failure modes',
+  ],
+};
+
+export function buildResearchMatrix(topic, rawLens = 'general', customFacets = []) {
+  const topicClean = String(topic || '').trim().replace(/^["']|["']$/g, '');
+  if (!topicClean) {
+    return { ok: false, exitCode: 1, error: 'Research topic is required.' };
+  }
+  const normLens = String(rawLens || 'general').trim().replace(/^--/, '').toLowerCase();
+  const lens = RESEARCH_LENS_FACETS[normLens] ? normLens : 'general';
+  const facets = Array.isArray(customFacets) && customFacets.length
+    ? customFacets.map((f) => String(f).trim()).filter(Boolean)
+    : RESEARCH_LENS_FACETS[lens];
+
+  const terminologicalBlueprint = {
+    coreTopic: topicClean,
+    lens,
+    recommendedTermClusters: [
+      `${topicClean} Core Mechanics & Canonical Definitions`,
+      `${topicClean} ${lens.charAt(0).toUpperCase() + lens.slice(1)} Drivers & Constraints`,
+      `${topicClean} Counter-Theories, Failure Modes & Critiques`,
+      `${topicClean} Cross-Domain Analogues & Prior Art`,
+    ],
+  };
+
+  const queryMatrix = {
+    foundational: [
+      `"${topicClean}" AND ("systematic review" OR "meta-analysis" OR "benchmark" OR "specification")`,
+      `"${topicClean}" AND ("state of the art" OR "architecture" OR "first principles")`,
+      `"${topicClean}" AND ("evolution" OR "paradigm shift" OR "postmortem" OR "case study")`,
+    ],
+    facets: facets.map((facet) => `"${topicClean}" AND "${facet}"`),
+    relationalAndCausal: [
+      `("${topicClean}") AND ("causal mechanism" OR "feedback loop" OR "second-order effects")`,
+      `("${topicClean}") AND ("bottleneck" OR "scaling limit" OR "tradeoff")`,
+      `("${topicClean}") AND ("quantitative metrics" OR "effect size" OR "unit economics" OR "latency")`,
+    ],
+    contradictionAndCritique: [
+      `+"${topicClean}" AND ("criticism" OR "rebuttal" OR "limitations" OR "paradox")`,
+      `+"${topicClean}" AND ("competing alternatives" OR "failure modes" OR "anti-pattern")`,
+      `+"${topicClean}" AND ("unintended consequences" OR "migration pain" OR "post-mortem")`,
+    ],
+  };
+
+  const sourceTierFilters = {
+    Tier_A_Primary_Standards_And_Benchmarks: [
+      `site:.gov OR site:.edu OR site:ietf.org OR site:w3.org "${topicClean}"`,
+      `"${topicClean}" ("official documentation" OR "RFC" OR "systematic review" OR "reproducible benchmark")`,
+    ],
+    Tier_B_Peer_Reviewed_And_Primary_Filings: [
+      `"${topicClean}" ("peer reviewed" OR "10-K" OR "empirical dataset" OR "production postmortem")`,
+      `"${topicClean}" ("architecture decision record" OR "reference implementation")`,
+    ],
+  };
+
+  const mdLines = [
+    `# Search Strategy & Boolean Matrix: ${topicClean} (Lens: ${lens})`,
+    '',
+    '## 1. Terminological Apparatus Clusters',
+    ...terminologicalBlueprint.recommendedTermClusters.map((c) => `- [ ] **Cluster:** ${c}`),
+    '',
+    '## 2. Foundational Queries (Tier A / B)',
+    ...queryMatrix.foundational.map((q) => `- \`${q}\``),
+    '',
+    `## 3. Lens Facet Queries (${lens})`,
+    ...queryMatrix.facets.map((q) => `- \`${q}\``),
+    '',
+    '## 4. Relational & Causal Mechanism Queries',
+    ...queryMatrix.relationalAndCausal.map((q) => `- \`${q}\``),
+    '',
+    '## 5. Contradiction, Critique & Falsification Queries',
+    ...queryMatrix.contradictionAndCritique.map((q) => `- \`${q}\``),
+  ];
+
+  return {
+    ok: true,
+    exitCode: 0,
+    topic: topicClean,
+    lens,
+    terminologicalBlueprint,
+    queryMatrix,
+    sourceTierFilters,
+    markdown: `${mdLines.join('\n')}\n`,
+  };
+}
+
+const REQUIRED_RESEARCH_SECTIONS = [
+  { name: 'Executive Summary', re: /^##\s+.*Executive Summary/im },
+  { name: 'Introduction & Context', re: /^##\s+.*(?:Introduction|Context|Scope)/im },
+  { name: 'Research Methodology', re: /^##\s+.*(?:Methodology|Evidentiary|Source)/im },
+  { name: 'Multidimensional Analysis', re: /^##\s+.*(?:Analysis|Investigation|Lens)/im },
+  { name: 'Interpretation & Synthesis', re: /^##\s+.*(?:Interpretation|Synthesis|Systemic)/im },
+  { name: 'Gaps, Risks & Limitations', re: /^##\s+.*(?:Gaps|Limitations|Uncertainty|Risks|Falsification)/im },
+  { name: 'Conclusions & Recommendations', re: /^##\s+.*(?:Conclusion|Recommendations|Action Matrix)/im },
+  { name: 'Self-Assessment Scorecard', re: /^##\s+.*(?:Self-Assessment|Scorecard)/im },
+];
+
+const RESEARCH_RUBRIC_DIMENSIONS = [
+  { key: 'depth', label: 'Depth of Analysis', re: /Depth\s+of\s+Analysis/i },
+  { key: 'systemicity', label: 'Systemicity', re: /Systemicity/i },
+  { key: 'criticalThinking', label: 'Critical Thinking', re: /Critical\s+Thinking/i },
+  { key: 'interdisciplinarity', label: 'Interdisciplinarity / Lens Rigor', re: /(?:Interdisciplinarity|Lens\s*(?:&|and)?\s*Cross-Domain\s+Rigor|Cross-Domain)/i },
+  { key: 'practicalApplicability', label: 'Practical Applicability', re: /Practical\s+(?:Applicability|Actionability)/i },
+];
+
+export function auditResearchReport(reportPath) {
+  const rawPath = String(reportPath || '').trim();
+  const resolved = rawPath ? path.resolve(rawPath) : '';
+  if (!resolved || !fs.existsSync(resolved)) {
+    return { ok: false, exitCode: 1, error: `Report file not found: ${rawPath}`, errors: [`Report file not found: ${rawPath}`], warnings: [] };
+  }
+  const st = fs.lstatSync(resolved);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { ok: false, exitCode: 1, error: 'Refusing to audit symlinked or non-regular file.', errors: ['Refusing to audit symlinked or non-regular file.'], warnings: [] };
+  }
+  const content = fs.readFileSync(resolved, 'utf8');
+  const words = content.trim().split(/\s+/).filter(Boolean);
+  const wordCount = words.length;
+  const errors = [];
+  const warnings = [];
+
+  for (const sec of REQUIRED_RESEARCH_SECTIONS) {
+    if (!sec.re.test(content)) {
+      errors.push(`Missing required section: '${sec.name}'`);
+    }
+  }
+  if (!/^##\s+.*Glossary/im.test(content)) {
+    warnings.push("Optional section not found: 'Glossary' (encouraged for domain-dense topics)");
+  }
+  if (!/```mermaid/i.test(content)) {
+    warnings.push("Optional element not found: 'Mermaid diagram' (encouraged for systemic modeling)");
+  }
+  if (wordCount < 600) {
+    warnings.push(`Report is relatively concise (${wordCount} words). Target for deep research is 1,200-5,000+ words.`);
+  }
+
+  let execSummaryWords = 0;
+  const execMatch = content.match(/^##\s+.*Executive Summary[^\r\n]*\r?\n([\s\S]*?)(?=^##\s+|(?![\s\S]))/im);
+  if (execMatch) {
+    execSummaryWords = execMatch[1].trim().split(/\s+/).filter(Boolean).length;
+    if (execSummaryWords < 100) {
+      warnings.push(`Executive Summary is brief (${execSummaryWords} words). Target is 250-500 words.`);
+    }
+  }
+
+  const claimCounts = {
+    verified: (content.match(/\[VERIFIED\]/g) || []).length,
+    derived: (content.match(/\[DERIVED\]/g) || []).length,
+    assumed: (content.match(/\[ASSUMED\]/g) || []).length,
+  };
+  if (claimCounts.verified + claimCounts.derived + claimCounts.assumed === 0) {
+    warnings.push('No [VERIFIED], [DERIVED], or [ASSUMED] claim-kind tags found in report.');
+  }
+
+  const proseWithoutCode = blankFencedLines(content).join('\n').replace(/`[^`\r\n]+`/g, '');
+  const conversionMatches = proseWithoutCode.match(/\b\d+(?:[¹²³⁴⁵⁶⁷⁸⁹⁰]+|\[\d+\])/g) || [];
+  if (conversionMatches.length > 0) {
+    errors.push(`conversion_altered_number: detected ${conversionMatches.length} number(s) with glued footnote marker(s) (${conversionMatches.slice(0, 3).join(', ')})`);
+  }
+
+  const scores = {};
+  const lines = content.split(/\r?\n/);
+  for (const dim of RESEARCH_RUBRIC_DIMENSIONS) {
+    const candidateRows = lines.filter((l) => l.includes('|') && dim.re.test(l));
+    if (candidateRows.length === 0) {
+      errors.push(`Missing scorecard row for dimension: '${dim.label}'`);
+      continue;
+    }
+    let achievedScore = null;
+    for (const rowLine of candidateRows) {
+      const cells = rowLine.split('|').map((c) => c.trim()).filter(Boolean);
+      for (let i = 1; i < cells.length; i += 1) {
+        const cell = cells[i].replace(/[`*_~]/g, '').trim();
+        if (/(?:>=|≤|>=|\\ge|\\le|target)/i.test(cell)) continue;
+        const numMatch = /^(\d{1,3})(?:\s*\/\s*100|\s*%)?$/.exec(cell);
+        if (numMatch) {
+          const val = Number(numMatch[1]);
+          if (val >= 0 && val <= 100) {
+            achievedScore = val;
+            break;
+          }
+        }
       }
-      if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && /^ {0,3}(?:`+|~+)\s*$/.test(line)) {
-        fenceChar = '';
-        fenceLen = 0;
-        out.push('');
-        continue;
+      if (achievedScore !== null) break;
+    }
+    if (achievedScore === null) {
+      errors.push(`Could not parse numeric score (0-100) for dimension: '${dim.label}'`);
+    } else {
+      scores[dim.key] = achievedScore;
+      if (achievedScore < 85) {
+        errors.push(`Dimension '${dim.label}' scored ${achievedScore}/100 (target benchmark is >= 85).`);
       }
     }
-    out.push(fenceChar ? '' : line);
   }
-  return out;
+
+  const scoreVals = Object.values(scores);
+  const compositeScore = scoreVals.length === RESEARCH_RUBRIC_DIMENSIONS.length
+    ? Math.round((scoreVals.reduce((a, b) => a + b, 0) / scoreVals.length) * 10) / 10
+    : null;
+
+  const ok = errors.length === 0;
+  return {
+    ok,
+    exitCode: ok ? 0 : 1,
+    file: resolved,
+    wordCount,
+    execSummaryWords,
+    scores,
+    compositeScore,
+    claimCounts,
+    conversionAlteredNumbers: conversionMatches.length,
+    errors,
+    warnings,
+  };
+}
+
+export const DEFAULT_NO_CHECKS_CONFIRM_MS = 60_000;
+export function decideWatchVerdict(rawFacts = {}, options = {}) {
+  const f = rawFacts && typeof rawFacts === 'object' ? rawFacts : {};
+  const norm = (v) => String(v ?? '').trim().toLowerCase();
+  const state = norm(f.state ?? f.prState ?? 'open');
+  if (state === 'merged' || state === 'closed') {
+    return { verdict: 'gone', reasons: [`pr_${state}`] };
+  }
+  const mergeable = norm(f.mergeable);
+  const mergeStateStatus = norm(f.mergeStateStatus);
+  const reviewDecision = norm(f.reviewDecision);
+  const reviewRequired = Boolean(f.reviewRequired);
+  const checks = f.checks && typeof f.checks === 'object' ? f.checks : {};
+  const failed = Number(checks.failed ?? f.checksFailed ?? 0);
+  const canceled = Number(checks.canceled ?? f.checksCanceled ?? 0);
+  const pending = Number(checks.pending ?? f.checksPending ?? 0);
+  const passed = Number(checks.passed ?? f.checksPassed ?? 0);
+  const rawTotal = checks.total ?? f.checksTotal;
+  const total = rawTotal !== undefined ? Number(rawTotal) : (failed + canceled + pending + passed);
+
+  const blocked = [];
+  if (mergeable === 'conflicting') blocked.push('merge_conflicting');
+  if (mergeStateStatus === 'blocked') blocked.push('merge_state_blocked');
+  if (mergeStateStatus === 'dirty') blocked.push('merge_state_dirty');
+  if (mergeStateStatus === 'behind') blocked.push('merge_state_behind');
+  if (failed > 0) blocked.push('checks_failed');
+  if (canceled > 0) blocked.push('checks_canceled');
+  if (mergeStateStatus === 'unstable' && pending === 0) blocked.push('merge_state_unstable');
+  if (reviewDecision === 'changes_requested') blocked.push('changes_requested');
+  if (reviewRequired && reviewDecision !== 'approved') blocked.push('review_required');
+  if (blocked.length > 0) {
+    return { verdict: 'blocked', reasons: [...new Set(blocked)] };
+  }
+
+  const waiting = [];
+  if (f.isDraft === true || mergeStateStatus === 'draft') waiting.push('draft_pr');
+  if (mergeable === 'unknown') waiting.push('mergeable_unknown');
+  if (mergeStateStatus === 'unknown') waiting.push('merge_state_unknown');
+  if (pending > 0 || (mergeStateStatus === 'unstable' && pending > 0)) waiting.push('checks_pending');
+  if (total === 0) {
+    const confirmMs = Number(options.noChecksConfirmMs ?? DEFAULT_NO_CHECKS_CONFIRM_MS);
+    const nowMs = Number(options.nowMs ?? f.nowMs ?? Date.now());
+    const firstSeen = Number(f.noChecksFirstSeenAtMs);
+    const elapsedAttr = Number(f.elapsedSinceFirstZeroChecksMs);
+    const elapsedMs = Number.isFinite(elapsedAttr)
+      ? elapsedAttr
+      : (Number.isFinite(firstSeen) ? (nowMs - firstSeen) : NaN);
+    if (!Number.isFinite(elapsedMs) || elapsedMs < confirmMs) {
+      waiting.push('no_checks_confirm_window');
+    }
+  }
+  if (waiting.length > 0) {
+    return { verdict: 'waiting', reasons: [...new Set(waiting)] };
+  }
+  return {
+    verdict: 'ready',
+    reasons: [],
+    proof: { headSha: String(f.headSha || '') },
+  };
+}
+
+export function repairWikiLinks(wikiDir, changes = {}) {
+  const dir = path.resolve(String(wikiDir || ''));
+  if (!dir || !fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()) {
+    return { ok: false, exitCode: 1, filesUpdated: 0, linksRewritten: 0, error: 'Invalid or symlinked wiki directory.' };
+  }
+  const moved = {};
+  const archivedList = [];
+  const deletedList = [];
+  if (Array.isArray(changes)) {
+    for (const item of changes) {
+      if (!item || typeof item !== 'object') continue;
+      const act = String(item.action || '').trim().toLowerCase();
+      const oldSlug = String(item.oldSlug || item.slug || '').trim().replace(/\.md$/i, '');
+      const newSlug = String(item.newSlug || item.to || '').trim().replace(/\.md$/i, '');
+      if (!oldSlug) continue;
+      if ((act === 'move' || act === 'moved' || act === 'rename') && newSlug) moved[oldSlug] = newSlug;
+      else if (act === 'archive' || act === 'archived') archivedList.push(oldSlug);
+      else if (act === 'delete' || act === 'deleted') deletedList.push(oldSlug);
+    }
+  } else if (changes && typeof changes === 'object') {
+    if (changes.moved && typeof changes.moved === 'object') {
+      for (const [k, v] of Object.entries(changes.moved)) {
+        moved[String(k).replace(/\.md$/i, '')] = String(v).replace(/\.md$/i, '');
+      }
+    }
+    if (Array.isArray(changes.archived)) archivedList.push(...changes.archived.map((s) => String(s).replace(/\.md$/i, '')));
+    if (Array.isArray(changes.deleted)) deletedList.push(...changes.deleted.map((s) => String(s).replace(/\.md$/i, '')));
+  }
+  const archived = new Set(archivedList);
+  const deleted = new Set(deletedList);
+  const movedMap = new Map(Object.entries(moved));
+
+  let filesUpdated = 0;
+  let linksRewritten = 0;
+  const entries = fs.readdirSync(dir);
+  for (const name of entries) {
+    if (!name.endsWith('.md')) continue;
+    const full = path.join(dir, name);
+    let st;
+    try { st = fs.lstatSync(full); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    const orig = fs.readFileSync(full, 'utf8');
+    let fileRewrites = 0;
+    const updated = transformOutsideCodeSpans(orig, (segment) => {
+      let s = segment.replace(/\[\[([^\]|#\r\n]+)(#[^\]|\r\n]*)?(?:\|([^\]\r\n]+))?\]\]/g, (fullMatch, rawTarget, anchor = '', alias = '') => {
+        const slug = rawTarget.trim().replace(/\.md$/i, '');
+        const label = (alias || slug).trim();
+        if (movedMap.has(slug)) {
+          fileRewrites += 1;
+          const nextSlug = movedMap.get(slug);
+          return `[[${nextSlug}${anchor}${alias ? `|${alias}` : ''}]]`;
+        }
+        if (archived.has(slug)) {
+          fileRewrites += 1;
+          return `[[ARCHIVE.md|${label} (archived)]]`;
+        }
+        if (deleted.has(slug)) {
+          fileRewrites += 1;
+          return label;
+        }
+        return fullMatch;
+      });
+      s = s.replace(/\[([^\]\r\n]+)\]\((?:\.\/)?([^)\s#]+?)\.md(#[^)\s]*)?\)/g, (fullMatch, label, rawSlug, anchor = '') => {
+        const slug = rawSlug.trim();
+        if (movedMap.has(slug)) {
+          fileRewrites += 1;
+          return `[${label}](${movedMap.get(slug)}.md${anchor})`;
+        }
+        if (archived.has(slug)) {
+          fileRewrites += 1;
+          return `[${label} (archived)](ARCHIVE.md)`;
+        }
+        if (deleted.has(slug)) {
+          fileRewrites += 1;
+          return label;
+        }
+        return fullMatch;
+      });
+      return s;
+    });
+    if (fileRewrites > 0 && updated !== orig) {
+      fs.writeFileSync(full, updated, 'utf8');
+      filesUpdated += 1;
+      linksRewritten += fileRewrites;
+    }
+  }
+  return { ok: true, exitCode: 0, filesUpdated, linksRewritten };
 }
 
 function stripInlineCodeSpans(line) {
@@ -1332,13 +1710,18 @@ export function validateTeamTasks(cwd, teamName) {
 
   const allTasks = new Map([...standaloneTasks, ...manifestTasks]);
   const taskCount = allTasks.size;
-  const depsOf = (t) => {
-    const raw = Array.isArray(t?.depends_on) ? t.depends_on : (Array.isArray(t?.dependsOn) ? t.dependsOn : (Array.isArray(t?.blocked_by) ? t.blocked_by : []));
-    return raw.map((d) => String(d || '').trim()).filter(Boolean);
+  const depsOf = (t, idForErr = '') => {
+    const depField = t?.depends_on !== undefined ? t.depends_on : (t?.dependsOn !== undefined ? t.dependsOn : (t?.blocked_by !== undefined ? t.blocked_by : undefined));
+    if (depField === undefined || depField === null) return [];
+    if (!Array.isArray(depField) || depField.some((d) => typeof d !== 'string' || !d.trim())) {
+      if (idForErr) errors.push(`team_task_read_failed:${cleanTeam}/${idForErr}:invalid_dependency_type`);
+      return [];
+    }
+    return depField.map((d) => d.trim());
   };
   const validIds = new Set(allTasks.keys());
   for (const [id, task] of allTasks) {
-    for (const dep of depsOf(task)) {
+    for (const dep of depsOf(task, id)) {
       if (!validIds.has(dep)) {
         errors.push(`team_task_read_failed:${cleanTeam}/${id}:missing_dependency:${dep}`);
       }
@@ -1389,7 +1772,14 @@ const TEST_JUNK_RULES = [
   {
     rule: 'fixed-sleep',
     message: 'Uses arbitrary fixed sleep in test (class 12 fixed-sleep). Await deterministic condition or fake timers.',
-    test: (line) => /\b(?:setTimeout\s*\(\s*resolve\s*,\s*\d+|sleep\s*\(\s*\d+|time\.sleep\s*\(\s*\d+|thread::sleep|time\.Sleep)\b/.test(line),
+    test: (line) => {
+      if (/\b(?:thread::sleep|time\.Sleep)\b/.test(line)) return true;
+      const m = /\b(?:setTimeout\s*\(\s*[^,)]+,\s*([^,)]+)|(?:await\s+)?sleep\s*\(\s*([^,)]+)|time\.sleep\s*\(\s*([^,)]+))\)/.exec(line);
+      if (!m) return false;
+      const arg = String(m[1] || m[2] || m[3] || '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+      if (!arg || /^0+(?:\.0+)?(?:n)?$/.test(arg)) return false;
+      return true;
+    },
   },
   {
     rule: 'focused',
@@ -1742,7 +2132,8 @@ function skillUsageText(event) {
       'CLI utilities:',
       '  selftest | skill-validate | skill-init | skill-eval | check-test-junk',
       '  validate-team-tasks | verify-evidence | docs-drift | tmpdir-audit | floor-guard',
-      '  ci-audit | ci-triage | goal-done | plan-hash | session-compare | session-scan',
+      '  ci-audit | ci-triage | co-change | session-turns | guidance-inspect | evidence-sweep',
+      '  quality-audit | pr-program | goal-done | plan-hash | session-compare | session-scan',
       '  host-setup | host-validate',
       '',
       'Pass --help or -h to any subcommand for details.',

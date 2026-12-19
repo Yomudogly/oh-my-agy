@@ -5,12 +5,18 @@ description: "[oh-my-agy] Evaluator-gated performance optimization loop: define 
 
 # Performance Goal Workflow
 
-Use this skill when the user asks to optimize performance and wants a goal-oriented loop rather than a one-off review.
+Use this skill when the user asks to optimize performance and wants a goal-oriented loop rather than a one-off review, or invoke `$performance-goal --audit <url-or-report>` for a read-only Core Web Vitals scorecard.
+
+## Quick Modes (`--audit` & Inline Slow-Code Check)
+
+- **Read-Only CWV Audit (`$performance-goal --audit <url-or-json>`)**: load [domain-playbooks.md](./references/domain-playbooks.md#1-core-web-vitals-field-vs-lab-metric-honesty-rule) to produce a read-only CWV scorecard from CrUX/PSI/Lighthouse JSON or Chrome DevTools CLI (`navigate_page 1 --url <url>` before `lighthouse_audit 1 --output-format=json`), separating every metric strictly into **`measured`** vs **`not measured`** without modifying repository files.
+- **Inline Pasted Slow-Code Quick Baseline Check**: when the user pastes a short slow code snippet inline without an existing benchmark suite, inspect the dominant algorithmic/allocation/I/O limiter first and run a minimal reproducible `>= 5x` median/spread timing harness (labeling `measured` vs `inferred`) before proposing or iterating on optimizations.
 
 ## Contract
 
 - Durable workflow state lives under `.omagy/goals/performance/<slug>/` (`state.json`, `checkpoints.jsonl`).
 - No optimization work starts until an **evaluator command** and a **pass/fail contract** exist.
+- **`protected_paths` Tamper-Resistance**: list evaluator scripts, benchmark fixtures, and datasets under `protected_paths` in `state.json` and record their baseline SHA-256 digests before optimizing. Any unauthorized edit to a `protected_paths` file marks the iteration `flagged` (fail-closed) and invalidates any pass until restored.
 - Completion requires a passing evaluator checkpoint plus a completion audit. Passing ordinary tests alone is not enough unless they are the declared evaluator.
 - Codex's hidden goal tools do not exist in Antigravity. The artifacts are the source of truth.
 

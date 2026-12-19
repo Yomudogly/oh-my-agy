@@ -65,9 +65,16 @@ Assemble a reviewer-ready Pull Request description directly from the repository 
 
 When preparing commits or closing out a development branch or linked worktree after generating the PR body:
 1. **Atomic revertible-behavior commits, explicit staging & dirty-worktree safety**: split commits by *independently revertible behavior* (never by file type — keep behavior, its tests, and required config together in the same commit). Never run blind `git add -A` or `git add .` on scoped commits: stage explicit owned paths only and inspect `git diff --staged --name-only` so secrets and unrelated dirty files never stage. Never `git stash`, `git reset`, or `git clean` unrelated dirty work before rebasing; if dirty changes block a rebase, stop and ask the user. Require explicit task authority before rewriting published history or pushing to remote branches.
-2. Confirm a fresh passing test/verification run on the current `HEAD` before pushing or merging.
-3. Detect linked worktrees safely (`git rev-parse --git-dir` vs `--git-common-dir` combined with `[ -z "$(git rev-parse --show-superproject-working-tree 2>/dev/null)" ]` so submodules are not misidentified as linked worktrees).
-4. Never run `git worktree remove --force` when untracked or unmerged files/commits exist (`git status --porcelain --untracked-files=all` or unmerged commits on `HEAD` per `worktree_unmerged`: `git rev-list --max-count=1 <workerHead> <workerBranch> --not <leaderHead> <baseCommit> --exclude=<workerBranchPattern> --branches --tags --remotes` must be empty), and never delete a branch without explicit user confirmation.
+2. **Pre-PR Co-Change & `.omagy/` Scratch Hygiene**:
+   - Run `sh <plugin>/hooks/run.sh co-change --base <baseRef> --json` before opening or updating a PR so declared companion updates in `.omagy/co-change.json` are not missed.
+   - Verify `.omagy/` is git-ignored (`git check-ignore -q .omagy`) and zero `.omagy/` scratch files are staged in the PR diff.
+3. **PR Evidence Attachment Policy**:
+   - Never scrape browser DOM tokens, auth cookies, or local session storage to upload screenshots or fetch private provider URLs.
+   - Never commit binary screenshots, recordings, or bulky evidence dumps onto the PR branch unless the repository explicitly tracks visual snapshots; link sanitized CI artifacts, text logs, or external review-safe attachments instead.
+4. Confirm a fresh passing test/verification run on the current `HEAD` before pushing or merging.
+5. Detect linked worktrees safely (`git rev-parse --git-dir` vs `--git-common-dir` combined with `[ -z "$(git rev-parse --show-superproject-working-tree 2>/dev/null)" ]` so submodules are not misidentified as linked worktrees).
+6. Never run `git worktree remove --force` when untracked or unmerged files/commits exist (`git status --porcelain --untracked-files=all` or unmerged commits on `HEAD` per `worktree_unmerged`: `git rev-list --max-count=1 <workerHead> <workerBranch> --not <leaderHead> <baseCommit> --exclude=<workerBranchPattern> --branches --tags --remotes` must be empty), and never delete a branch without explicit user confirmation.
+7. **Interactive 4-Option Worktree Cleanup Prompt**: when closing a linked worktree interactively, ask the user to choose: `(a)` remove clean worktree and keep branch, `(b)` remove clean worktree and delete merged branch, `(c)` keep worktree and clean only untracked `.omagy/` scratch, or `(d)` keep worktree and branch untouched (**default `(d)`** whenever non-interactive or unanswered).
 
 ## Production Ship-Readiness Gate (`--ship`)
 
@@ -94,6 +101,12 @@ When invoked as `$pr --watch` or tending an open PR through CI, review comments,
 4. **Both-Intent Conflict Resolution & Stacked Patch-ID Invalidation (`conflict-resolve` & `stacked-delivery`)**:
    - Inspect both sides of any merge/rebase conflict with `git log --merge -p <file>` before editing; preserve both branches' behavioral intent rather than blindly taking `--ours` or `--theirs`.
    - When rebasing a stacked PR chain (`branch-1 -> branch-2 -> branch-3`), compare commit patch IDs (`git patch-id --stable`) before and after rebasing each layer; if a commit's patch-id changes (non-trivial conflict resolution or amended diff), invalidate prior verification receipts for that layer and re-run its verification suite before updating downstream branches.
+
+## Iterative Review Loop (`--loop`) & Portfolio Triage (`--program`)
+
+For provider-agnostic remote PR/MR review loops and recurring multi-PR portfolio monitoring, follow [references/pr-loop-and-program.md](references/pr-loop-and-program.md):
+- **`$pr --loop [--provider auto|github|bitbucket|gitlab|generic]`**: Ask-First upfront confirmation before any remote write (never force-pushes), up to 10 fresh clean-context `code-reviewer` rounds with an explicit settled decisions list (`False positive` / `Intended`), single structured review comment, full provider surface sweep, incremental fix commits, and resolving bot/self threads while leaving rejected human threads OPEN.
+- **`$pr --program [--provider auto|github|bitbucket|gitlab|generic] --id <slug>`**: Diff a normalized PR/MR snapshot via `sh <plugin>/hooks/run.sh pr-program --snapshot <file> --provider <p> --id <slug> --limit <n> --json` (with truncation lock when `fetched >= limit`, material-delta-only reporting, and safe pairing with native `schedule`).
 
 ## Output
 

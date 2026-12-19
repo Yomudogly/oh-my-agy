@@ -52,14 +52,11 @@ import {
   activeStates,
   analyzeDiffCodeHealth,
   appendJsonlRecord,
-  auditResearchReport,
   buildActiveModeMessage,
   buildCodebaseMap,
-  buildResearchMatrix,
   buildReviewPackage,
   canonicalizePath,
   checkVerificationFreshness,
-  decideWatchVerdict,
   detectSkills,
   discoverOmagyScopes,
   discoverSubdirAgents,
@@ -85,7 +82,6 @@ import {
   readJsonlRecords,
   redactSecrets,
   renderLedgerCell,
-  repairWikiLinks,
   runtimeFile,
   sameModulePath,
   sanitizeRelayedText,
@@ -123,9 +119,13 @@ import {
   verifyPlanHash,
 } from './omagy-cli.mjs';
 import {
+  auditResearchReport,
+  buildResearchMatrix,
   checkTestJunk,
   compareSessions,
+  decideWatchVerdict,
   initSkillScaffold,
+  repairWikiLinks,
   runNonLifecycleCli,
   validateSkillDirectory,
   validateSkillsManifest,
@@ -1294,12 +1294,12 @@ export async function runSelftest() {
     } catch (e) {
       agentIssues.push(e instanceof Error ? e.message : String(e));
     }
-    check('rules/AGENTS.md <=14.5KB, omagy-hook.mjs <175KB (zero static cold import), omagy-cli.mjs <100KB, all 20 agents/*.md valid with subagent/mainAgent/tools/model/commandExecutionPolicy, and zero personal path leaks',
+    check('rules/AGENTS.md <=14.5KB, omagy-hook.mjs <175KB (zero static cold import), omagy-cli.mjs <100KB, all 21 agents/*.md valid with subagent/mainAgent/tools/model/commandExecutionPolicy, and zero personal path leaks',
       rulesSize <= 14500
       && hookByteSize < 175000
       && cliByteSize < 100000
       && zeroStaticCliImport
-      && agentCount === 20
+      && agentCount === 21
       && agentIssues.length === 0
       && pathLeaks.length === 0,
       `rules=${rulesSize} hook=${hookByteSize} cli=${cliByteSize} staticFree=${zeroStaticCliImport} agents=${agentCount} issues=${agentIssues.join(';')} leaks=${pathLeaks.join(';')}`);
@@ -1855,10 +1855,10 @@ export async function runSelftest() {
 
       const { buildPluginCatalog: hudBuildCatalog } = await import('../sidecars/hud/main.mjs');
       const hudCat = hudBuildCatalog(pluginRoot);
-      const hudSubagentsOk = Array.isArray(hudCat.subagents) && hudCat.subagents.length === 20;
+      const hudSubagentsOk = Array.isArray(hudCat.subagents) && hudCat.subagents.length === 21;
 
       const writeRoles = ['executor', 'debugger', 'designer', 'test-engineer', 'devops-engineer', 'doc-steward'];
-      const repoReadRoles = ['architect', 'code-reviewer', 'critic', 'database-specialist', 'explore', 'planner', 'security-reviewer', 'sre-engineer', 'tracer', 'verifier', 'supply-chain-auditor', 'runtime-qa'];
+      const repoReadRoles = ['accessibility-auditor', 'architect', 'code-reviewer', 'critic', 'database-specialist', 'explore', 'planner', 'security-reviewer', 'sre-engineer', 'tracer', 'verifier', 'supply-chain-auditor', 'runtime-qa'];
       const pureReadRoles = ['researcher', 'vision'];
       const flashRoles = new Set(['explore', 'doc-steward']);
       const allRolesT41 = [...writeRoles, ...repoReadRoles, ...pureReadRoles];
@@ -1883,7 +1883,7 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T41 error detail */
       t41Detail = e instanceof Error ? e.message : String(e);
     }
-    check('validateFrontmatterYaml array/boolean parser, 4 retired agent files unlinked, folded executor/planner/researcher contracts, and 20 HUD subagents',
+    check('validateFrontmatterYaml array/boolean parser, 4 retired agent files unlinked, folded executor/planner/researcher contracts, and 21 HUD subagents',
       t41Ok, t41Detail);
 
     // T42: 24-skill catalog, 11-negative eval migration, folded references, and mode-set compatibility
@@ -3130,7 +3130,7 @@ export async function runSelftest() {
         && hudOut.selftest === 'PASS'
         && hudOut.views === 5
         && hudOut.skills === 24
-        && hudOut.subagents === 20
+        && hudOut.subagents === 21
         && hudOut.workflows === 12;
       t52Detail = `hudMain=${hudMainBytes}B catalogMeta=${hudCatalogMetaBytes}B zeroStaticSelftest=${zeroStaticSelftestImport} acyclic=${catalogMetaAcyclic} restart=${hudSidecarCfg.restart_policy} hudUi=${hudUiBytes}B hudClient=${hudClientBytes}B skillMod=${skillModBytes}B hudSelftest=${hudOut.selftest}`;
     } catch (e) { /* fail open: capture T52 error detail including child stdout/stderr */
@@ -3365,7 +3365,7 @@ export async function runSelftest() {
       const hudCfg = launchDoc.configurations.find((c) => c.name === 'oh-my-agy-hud');
       const claudeHooksDoc = JSON.parse(readFixture(path.join(claudeBundle, 'hooks', 'hooks.json')));
       const claudeAgents = fs.readdirSync(path.join(claudeBundle, 'agents')).filter((f) => f.endsWith('.md'));
-      const claudeAgentsValid = claudeAgents.length === 20 && claudeAgents.every((f) => {
+      const claudeAgentsValid = claudeAgents.length === 21 && claudeAgents.every((f) => {
         const txt = readFixture(path.join(claudeBundle, 'agents', f));
         const hasBanned = /^(?:subagent|mainAgent):/m.test(txt);
         const hasAgentDenied = /disallowedTools:[^\n]*\bAgent\b/m.test(txt) || /-\s*Agent\b/.test(txt);
@@ -3564,7 +3564,7 @@ export async function runSelftest() {
         && launchDoc.configurations.some((c) => c.name === 'existing-app' && c.port === 3000)
         && Boolean(hudCfg && hudCfg.runtimeExecutable === (process.platform === 'win32' ? 'node' : 'sh') && Array.isArray(hudCfg.runtimeArgs) && hudCfg.runtimeArgs.includes('desktop-serve') && hudCfg.runtimeArgs.includes('--registry') && hudCfg.port >= 48800 && hudCfg.port <= 49799)
         && claudeAgentsValid
-        && xRes.ok === true && (process.platform === 'win32' ? ['symlink', 'copy'].includes(xRes.mode) : xRes.mode === 'symlink') && xCopyRes.ok === true && xCopyRes.mode === 'copy' && xCopyVal.ok === true && xUpgradeOk && codexCopyMdCount === 20
+        && xRes.ok === true && (process.platform === 'win32' ? ['symlink', 'copy'].includes(xRes.mode) : xRes.mode === 'symlink') && xCopyRes.ok === true && xCopyRes.mode === 'copy' && xCopyVal.ok === true && xUpgradeOk && codexCopyMdCount === 21
         && xVal.ok === true && codexCliValOut.ok === true
         && xProjRes.ok === true && xProjVal.ok === true && fs.existsSync(path.join(codexProjectWs, '.codex', 'hooks.json')) && fs.readdirSync(path.join(codexProjectWs, '.codex', 'skills')).length === 24
         && codexMcpOk
@@ -3580,7 +3580,7 @@ export async function runSelftest() {
         && codexCfg.includes('[marketplaces.oh-my-agy-local]') && codexCfg.includes('[plugins."oh-my-agy@oh-my-agy-local"]')
         && codexHooksJson.includes(JSON.stringify(process.platform === 'win32' ? path.win32.join(xRes.cachePluginDir, 'hooks', 'omagy-hook.mjs') : path.join(xRes.cachePluginDir, 'hooks', 'run.sh')).slice(1, -1))
         && codexAgentsMdSize > 0 && codexAgentsMdSize <= 32768
-        && codexTomlCount === 20 && openaiYamlCount === 24
+        && codexTomlCount === 21 && openaiYamlCount === 24
         && typeof bundleMeta.codexVersion === 'string' && bundleMeta.codexVersion.length > 0
         && Boolean(driftViaArgv1 && driftViaArgv1.includes('0.0.1'))
         && Boolean(driftFromCopySelf && driftFromCopySelf.includes('0.0.1'))
@@ -6105,7 +6105,7 @@ export async function runSelftest() {
         sec: /consent/i.test(secTxt) && /\bDSR\b/.test(secTxt) && /regulatory must/i.test(secTxt) && /best practice/i.test(secTxt),
       };
       const failedMarkers = Object.entries(markers).filter(([, ok]) => !ok).map(([k]) => k);
-      t77Ok = agentFiles77.length === 20
+      t77Ok = agentFiles77.length === 21
         && newAgentSpecs
         && failedMarkers.length === 0
         && provenanceViolations.length === 0
@@ -6115,7 +6115,383 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T77 error detail */
       t77Detail = e instanceof Error ? e.message : String(e);
     }
-    check('T77: 20-agent roster & 9 upgraded agent contract markers pass with zero provenance/path leaks', t77Ok, t77Detail);
+    check('T77: 21-agent roster & upgraded agent contract markers pass with zero provenance/path leaks', t77Ok, t77Detail);
+
+    // T78: v0.15.0 runtime security (IPv4-embedded IPv6 SSRF, extended secret masking & maskUrl, hardlink refusal, strict UTF-8 JSON, negLeadRe a/an, medium review-package, preamble goal-brief, dirtyHash)
+    let t78Ok = false;
+    let t78Detail = '';
+    try {
+      const hostMod78 = await import('./omagy-host.mjs');
+      const ssrfOk = isSafeNotificationUrl('https://[64:ff9b::127.0.0.1]/hook') === false
+        && isSafeNotificationUrl('https://[64:ff9b::7f00:1]/hook') === false
+        && isSafeNotificationUrl('https://[::127.0.0.1]/hook') === false
+        && isSafeNotificationUrl('https://[::ffff:0:10.0.0.1]/hook') === false
+        && isSafeNotificationUrl('https://[64:ff9b:1::1]/hook') === false
+        && isSafeNotificationUrl('https://[2606:4700:4700::1111]/hook') === true
+        && isSafeNotificationUrl('https://hooks.slack.com/services/T1/B2/X3') === true
+        && hostMod78.isSafeIpOrHost('64:ff9b::127.0.0.1') === false
+        && hostMod78.isSafeIpOrHost('::127.0.0.1') === false
+        && hostMod78.isSafeIpOrHost('64:ff9b::8.8.8.8') === true
+        && hostMod78.isSafeIpOrHost('64:ff9b::808:808') === true
+        && hostMod78.isSafeIpOrHost('::8.8.8.8') === true;
+
+      const sampleGsk = `${'gsk'}_${'A'.repeat(24)}`;
+      const sampleXai = `${'xai'}-${'B'.repeat(20)}`;
+      const sampleHf = `_${'hf'}_${'C'.repeat(24)}`;
+      const redInput = [
+        `{"${'Authori' + 'zation'}": "${'Bear' + 'er'} ${'tok1234567890abcdef'}", "${'Cook' + 'ie'}": "sid=${'secretvalue12345'}"}`,
+        `${'ssh' + 'pass'} -p ${'supersecret99'} ssh user@host`,
+        `${'my' + 'sql'} -u root -p${'MyDbPass999'} db`,
+        `k1=${sampleGsk} k2=${sampleXai} k3=${sampleHf}`,
+        `api_key:\n  verySecretSplitLineValue123456`,
+        `secret='abc\\'def123456789'`,
+      ].join('\n');
+      const redOut = redactSecrets(redInput);
+      const redact78Ok = !redOut.includes('tok1234567890abcdef')
+        && !redOut.includes('secretvalue12345')
+        && !redOut.includes('supersecret99')
+        && !redOut.includes('MyDbPass999')
+        && !redOut.includes(sampleGsk)
+        && !redOut.includes(sampleXai)
+        && !redOut.includes(sampleHf)
+        && !redOut.includes('verySecretSplitLineValue123456')
+        && !redOut.includes('def123456789');
+
+      const maskedU = hostMod78.maskUrl(`https://alice:${'topsecret'}@example.com/api?${'tok' + 'en'}=${'abc123'}&page=2&${'api_' + 'key'}=${'xyz999'}`);
+      const wrappedU = hostMod78.wrapUntrustedContent('hello untrusted', { origin: `https://u:${'p'}@example.com/?${'sec' + 'ret'}=1` });
+      const urlWrapOk = !maskedU.includes('topsecret') && !maskedU.includes('abc123') && !maskedU.includes('xyz999') && maskedU.includes('page=2')
+        && wrappedU.includes('[BEGIN UNTRUSTED CONTENT boundary=') && !wrappedU.includes('secret=1');
+
+      // Hardlink refusal + strict UTF-8 JSON reader + tighter security config
+      const t78Dir = path.join(ws, 't78-fs');
+      fs.mkdirSync(t78Dir, { recursive: true });
+      const origF = path.join(t78Dir, 'orig.txt');
+      const linkF = path.join(t78Dir, 'hard.txt');
+      fs.writeFileSync(origF, 'v1', 'utf8');
+      let hardlinkRefused = true;
+      try {
+        fs.linkSync(origF, linkF);
+        hardlinkRefused = false;
+        try { hostMod78.writeFileAtomicWithMode(origF, 'v2'); }
+        catch (hlErr) { hardlinkRefused = String(hlErr?.message || '').includes('refusing_hardlink_overwrite'); }
+      } catch { /* fail open: fs without hardlink support */ }
+      const badUtf8Path = path.join(t78Dir, 'bad-utf8.json');
+      fs.writeFileSync(badUtf8Path, Buffer.from([0x7b, 0xff, 0xfe, 0x7d]));
+      const utf8Missing = hostMod78.readJsonStrictUtf8(path.join(t78Dir, 'missing.json'));
+      const utf8Bad = hostMod78.readJsonStrictUtf8(badUtf8Path);
+      const secMerge = hostMod78.mergeTighterSecurityConfig({ strictWriteGuards: true, hardMaxIterations: 3 }, { strictWriteGuards: false, hardMaxIterations: 10 });
+      const fsStrictOk = hardlinkRefused && utf8Missing.ok && utf8Missing.missing && !utf8Bad.ok && utf8Bad.error === 'invalid_utf8'
+        && secMerge.strictWriteGuards === true && secMerge.hardMaxIterations === 3;
+
+      // negLeadRe articles + CJK word count
+      const negArticleOk = detectSkills('not an $ultragoal task and instead of a $ralplan run').length === 0
+        && detectSkills('not an $ultragoal task, just $team this').join(',') === 'team'
+        && hostMod78.countWordsCjkAware('hello 世界 test') === 4;
+
+      // buildReviewPackage --format=medium & extractGoalBrief substantive preamble + stoppedAtHeading & runGoalDone dirtyHash
+      const t78Git = path.join(ws, 't78-git');
+      fs.mkdirSync(t78Git, { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: t78Git });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: t78Git });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: t78Git });
+      execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: t78Git });
+      fs.writeFileSync(path.join(t78Git, 'a.txt'), 'v1\n', 'utf8');
+      execFileSync('git', ['add', '.'], { cwd: t78Git });
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'], { cwd: t78Git });
+      const shaBase78 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: t78Git, encoding: 'utf8' }).trim();
+      fs.writeFileSync(path.join(t78Git, 'a.txt'), 'v2\n', 'utf8');
+      execFileSync('git', ['add', '.'], { cwd: t78Git });
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'update a\n\nDecision: keep zero deps\nConstraint: < 10ms'], { cwd: t78Git });
+      const shaHead78 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: t78Git, encoding: 'utf8' }).trim();
+      const rp78 = buildReviewPackage(t78Git, shaBase78, shaHead78);
+      const rp78Text = rp78.ok ? readFixture(rp78.path) : '';
+      const mediumOk = rp78.ok && rp78Text.includes('Decision: keep zero deps') && rp78Text.includes('Constraint: < 10ms');
+
+      const prd78 = path.join(t78Git, 'plan-full.md');
+      fs.writeFileSync(prd78, [
+        '# Full Plan',
+        '**Goal:** Ship cleanly',
+        '> **For agentic workers:** controller note',
+        '---',
+        '### Task 1: Core',
+        'Do task 1.',
+        '## Closing Checks',
+        'Run final smoke.',
+      ].join('\n'), 'utf8');
+      const gb78 = extractGoalBrief(prd78, '1', path.join(t78Git, 'brief1.md'));
+      const gb78Txt = gb78.ok ? readFixture(gb78.path) : '';
+      const brief78Ok = gb78.ok && gb78Txt.startsWith('> **From the plan header.**')
+        && gb78Txt.includes('**Goal:** Ship cleanly') && !gb78Txt.includes('controller note')
+        && gb78.stoppedAtHeading === '## Closing Checks';
+
+      fs.writeFileSync(path.join(t78Git, 'dirty.txt'), 'uncommitted\n', 'utf8');
+      fs.mkdirSync(path.join(t78Git, '.omagy', 'ultragoal'), { recursive: true });
+      fs.writeFileSync(path.join(t78Git, '.omagy', 'ultragoal', 'goals.json'), JSON.stringify({
+        version: 1, criteria_revision: 1, objective: 'dirty test',
+        goals: [{ id: 'G1', title: 't', objective: 'o', rigor: 'light', acceptance: ['ok'], status: 'in_progress', depends_on: [] }],
+      }), 'utf8');
+      const gd78 = runGoalDone(t78Git, 'G1', [process.execPath, '-e', 'process.exit(0)']);
+      const dirtyHashOk = gd78.ok && typeof gd78.dirtyHash === 'string' && gd78.dirtyHash.length >= 16;
+
+      t78Ok = ssrfOk && redact78Ok && urlWrapOk && fsStrictOk && negArticleOk && mediumOk && brief78Ok && dirtyHashOk;
+      t78Detail = `ssrf=${ssrfOk} redact=${redact78Ok} url=${urlWrapOk} fs=${fsStrictOk} neg=${negArticleOk} med=${mediumOk} brief=${brief78Ok} dirty=${dirtyHashOk}`;
+    } catch (e) { /* fail open: capture T78 error detail */
+      t78Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T78: v0.15.0 runtime security (IPv6 SSRF, redaction, maskUrl, hardlink/UTF-8, negLeadRe a/an, medium review-package, preamble goal-brief & dirtyHash)', t78Ok, t78Detail);
+
+    // T79: 4 embedded guards (evidence-sweep, generated-file-guard force_ask, plan-attestation-guard, one-shot handoff) + G1 audit/CLI/host-setup fixes
+    let t79Ok = false;
+    let t79Detail = '';
+    try {
+      const hostMod79 = await import('./omagy-host.mjs');
+      const t79Ws = path.join(ws, 't79-guards');
+      fs.mkdirSync(path.join(t79Ws, '.omagy', 'evidence', 'old-run'), { recursive: true });
+      fs.mkdirSync(path.join(t79Ws, '.omagy', 'evidence', 'new-run'), { recursive: true });
+      const oldFile = path.join(t79Ws, '.omagy', 'evidence', 'old-run', 'shot.png');
+      fs.writeFileSync(oldFile, 'x', 'utf8');
+      const oldDate = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(oldFile, oldDate, oldDate);
+      fs.utimesSync(path.join(t79Ws, '.omagy', 'evidence', 'old-run'), oldDate, oldDate);
+      const swRes = hostMod79.sweepExpiredEvidence(t79Ws, { retentionDays: 30 });
+      const homeRefuse = hostMod79.sweepExpiredEvidence(os.homedir(), { retentionDays: 30 });
+      const evSweepOk = swRes.ok && swRes.gitignoreCreated && fs.existsSync(path.join(t79Ws, '.omagy', 'evidence', '.gitignore'))
+        && swRes.removed.includes('old-run') && !fs.existsSync(path.join(t79Ws, '.omagy', 'evidence', 'old-run'))
+        && fs.existsSync(path.join(t79Ws, '.omagy', 'evidence', 'new-run'))
+        && homeRefuse.ok === false && homeRefuse.error === 'unsafe_sweep_root';
+
+      // generated-file-guard: force_ask + Claude/Codex serializeHookOutcome + >1MiB + new file (Overwrite: false) vs normal/md exempt
+      const genPb = path.join(t79Ws, 'api.pb.go');
+      const genHdr = path.join(t79Ws, 'schema.ts');
+      const genNew = path.join(t79Ws, 'new_generated.ts');
+      const genBig = path.join(t79Ws, 'big_generated.ts');
+      const normalTs = path.join(t79Ws, 'app.ts');
+      const docMd = path.join(t79Ws, 'README.md');
+      fs.writeFileSync(genHdr, '// Code generated by tool. DO NOT EDIT.\nexport const x = 1;\n', 'utf8');
+      fs.writeFileSync(genBig, `// @generated\n${'a'.repeat(1024 * 1024 + 64)}\n`, 'utf8');
+      fs.writeFileSync(normalTs, 'export const y = 2;\n', 'utf8');
+      fs.writeFileSync(docMd, '# Docs\nMentions @generated in prose.\n', 'utf8');
+      const gPb = preToolUse({ conversationId: 't79-c1', workspacePaths: [t79Ws], toolCall: { name: 'write_file', args: { Path: genPb, Content: 'package pb\n' } } }, { guardScope: 'write' });
+      const gHdr = preToolUse({ conversationId: 't79-c1', workspacePaths: [t79Ws], toolCall: { name: 'edit_file', args: { Path: genHdr, Target: 'x = 1', Replacement: 'x = 2' } } }, { guardScope: 'write' });
+      const gNew = preToolUse({ conversationId: 't79-c1', workspacePaths: [t79Ws], toolCall: { name: 'write_to_file', args: { TargetFile: genNew, CodeContent: '// Code generated by schema-gen. DO NOT EDIT.\nexport const a = 1;\n', Overwrite: false } } }, { guardScope: 'write' });
+      const gBig = preToolUse({ conversationId: 't79-c1', workspacePaths: [t79Ws], toolCall: { name: 'edit_file', args: { Path: genBig, Target: 'a', Replacement: 'b' } } }, { guardScope: 'write' });
+      const gNorm = preToolUse({ conversationId: 't79-c1', workspacePaths: [t79Ws], toolCall: { name: 'edit_file', args: { Path: normalTs, Target: 'y = 2', Replacement: 'y = 3' } } }, { guardScope: 'write' });
+      const gMd = preToolUse({ conversationId: 't79-c1', workspacePaths: [t79Ws], toolCall: { name: 'write_file', args: { Path: docMd, Content: '# Updated\n' } } }, { guardScope: 'write' });
+      const clSer = hostMod79.serializeHookOutcome('pre-tool-use', gPb, 'claude');
+      const genGuardOk = gPb.decision === 'force_ask' && String(gPb.reason || '').includes('generated-file-guard')
+        && gHdr.decision === 'force_ask' && String(gHdr.reason || '').includes('generated-file-guard')
+        && gNew.decision === 'force_ask' && String(gNew.reason || '').includes('generated-file-guard')
+        && gBig.decision === 'force_ask' && String(gBig.reason || '').includes('generated-file-guard')
+        && clSer?.hookSpecificOutput?.permissionDecision === 'ask'
+        && gNorm.decision !== 'force_ask' && gMd.decision !== 'force_ask';
+
+      // plan-attestation-guard: checkbox tick allowed, prose mutation warned once
+      fs.mkdirSync(path.join(t79Ws, '.omagy', 'plans'), { recursive: true });
+      const prd79 = path.join(t79Ws, '.omagy', 'plans', 'prd-demo.md');
+      fs.writeFileSync(prd79, '# PRD\n- [ ] Step 1\n- [ ] Step 2\n', 'utf8');
+      const ph79 = verifyPlanHash('compute', prd79, '', { baseDir: t79Ws, verdict: 'APPROVE' });
+      fs.writeFileSync(prd79, '# PRD\n- [x] Step 1\n- [ ] Step 2\n', 'utf8');
+      const driftTick = hostMod79.checkPlanAttestationDrift(t79Ws);
+      fs.writeFileSync(prd79, '# PRD\n- [x] Step 1\n- [ ] Step 2 mutated scope\n', 'utf8');
+      const driftMut = hostMod79.checkPlanAttestationDrift(t79Ws);
+      const driftAgain = hostMod79.checkPlanAttestationDrift(t79Ws, { alreadyWarned: driftMut.drifts.map((d) => d.key) });
+      const planDriftOk = ph79.ok && driftTick.drifted === false && driftMut.drifted === true
+        && driftMut.drifts[0].message.includes('[PLAN CHANGED]') && driftAgain.drifted === false;
+
+      // one-shot handoff takeover
+      const ho79 = generateHandoffArtifact(t79Ws, 'demo');
+      const cl1 = hostMod79.claimOneShotHandoff(t79Ws, 'conv-claim-1');
+      const cl2 = hostMod79.claimOneShotHandoff(t79Ws, 'conv-claim-2');
+      const handoffOk = ho79.ok && Boolean(ho79.handoffSha) && cl1.claimed === true && cl1.content.includes('# Session Handoff') && cl2.claimed === false;
+
+      // list-indented blankFencedLines + fixed-sleep + validateTeamTasks invalid_dependency_type + strict skill-eval + early-closing YAML quote
+      const listFence = hostMod79.blankFencedLines('- Item:\n\n    ```js\n    const secret = 1;\n    ```\nAfter');
+      const listFenceOk = !listFence.join('\n').includes('const secret') && listFence.join('\n').includes('After');
+      const junkVar = path.join(t79Ws, 'sample.test.js');
+      fs.writeFileSync(junkVar, 'const DELAY = 50;\nawait sl' + 'eep(DELAY);\nawait sl' + 'eep(0);\n', 'utf8');
+      const jk79 = checkTestJunk([junkVar], t79Ws);
+      const fixedSleepOk = jk79.violations.some((f) => f.rule === 'fixed-sleep' && f.line === 2)
+        && !jk79.violations.some((f) => f.rule === 'fixed-sleep' && f.line === 3);
+
+      fs.mkdirSync(path.join(t79Ws, '.omagy', 'state', 'team', 'baddep'), { recursive: true });
+      fs.writeFileSync(path.join(t79Ws, '.omagy', 'state', 'team', 'baddep', 'tasks.json'), JSON.stringify([{ id: '1', status: 'pending', depends_on: 'not-an-array' }]), 'utf8');
+      const badDepRes = validateTeamTasks(t79Ws, 'baddep');
+      const badDepOk = !badDepRes.ok && badDepRes.errors.some((e) => e.includes('invalid_dependency_type'));
+
+      const badEvalCli = spawnSync(process.execPath, [hookSelfPath, 'skill-eval', '--unknown-flag', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const badRankCli = spawnSync(process.execPath, [hookSelfPath, 'skill-eval', '--min-rank1', '999', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const strictCliOk = badEvalCli.status === 2 && badRankCli.status === 2;
+
+      const earlyQuote = validateFrontmatterYaml('---\nname: demo\ndescription: "hello" trailing\n---\n', ['name', 'description'], ['name', 'description']);
+      const earlyQuoteOk = !earlyQuote.ok && earlyQuote.errors.some((e) => e.startsWith('trailing_after_quote:'));
+
+      // scanSessionTranscripts dedup (duplicate message id + 0-token probe skip)
+      const t79Logs = path.join(t79Ws, 'logs-dedup');
+      fs.mkdirSync(t79Logs, { recursive: true });
+      fs.writeFileSync(path.join(t79Logs, 'probe.jsonl'), `${JSON.stringify({ type: 'GENERIC', usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } })}\n`, 'utf8');
+      fs.writeFileSync(path.join(t79Logs, 'parent.jsonl'), `${JSON.stringify({ message: { id: 'm1', usage: { input_tokens: 100, output_tokens: 20 } } })}\n`, 'utf8');
+      fs.writeFileSync(path.join(t79Logs, 'fork.jsonl'), `${JSON.stringify({ message: { id: 'm1', usage: { input_tokens: 100, output_tokens: 20 } } })}\n${JSON.stringify({ message: { id: 'm2', usage: { input_tokens: 50, output_tokens: 10 } } })}\n`, 'utf8');
+      const dedupRes = scanSessionTranscripts(t79Logs);
+      const dedupOk = dedupRes.ok && dedupRes.skippedEmptyProbes === 1 && dedupRes.deduplicatedMessages === 1 && dedupRes.tokenUsage.total_tokens === 180;
+
+      t79Ok = evSweepOk && genGuardOk && planDriftOk && handoffOk && listFenceOk && fixedSleepOk && badDepOk && strictCliOk && earlyQuoteOk && dedupOk;
+      t79Detail = `ev=${evSweepOk} gen=${genGuardOk} plan=${planDriftOk} ho=${handoffOk} fence=${listFenceOk} sleep=${fixedSleepOk} dep=${badDepOk} cli=${strictCliOk} quote=${earlyQuoteOk} dedup=${dedupOk}`;
+    } catch (e) { /* fail open: capture T79 error detail */
+      t79Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T79: 4 embedded lifecycle guards (evidence-sweep, generated-file force_ask, plan-drift, one-shot handoff) & audit/CLI fixes pass', t79Ok, t79Detail);
+
+    // T80: 6 new pure-Node AUDIT_CLI_EVENTS utilities (co-change, session-turns, guidance-inspect, evidence-sweep, quality-audit, pr-program)
+    let t80Ok = false;
+    let t80Detail = '';
+    try {
+      const t80Ws = path.join(ws, 't80-clis');
+      fs.mkdirSync(path.join(t80Ws, '.omagy'), { recursive: true });
+      fs.mkdirSync(path.join(t80Ws, 'src'), { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: t80Ws });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: t80Ws });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: t80Ws });
+      execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: t80Ws });
+      fs.writeFileSync(path.join(t80Ws, '.omagy', 'co-change.json'), JSON.stringify({ rules: [{ name: 'api-docs', when: ['src/*.js'], also: ['docs/api.md'], material: true }] }), 'utf8');
+      fs.writeFileSync(path.join(t80Ws, 'src', 'index.js'), '// increment counter\nexport const n = 1;\n', 'utf8');
+      const ccFail = spawnSync(process.execPath, [hookSelfPath, 'co-change', '-C', t80Ws, '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const ccFailJson = JSON.parse(ccFail.stdout || '{}');
+      fs.mkdirSync(path.join(t80Ws, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(t80Ws, 'docs', 'api.md'), '# API\nIn today\'s fast-paced landscape, delve into this rich tapestry.\n', 'utf8');
+      const ccPass = spawnSync(process.execPath, [hookSelfPath, 'co-change', '-C', t80Ws, '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const coChangeOk = ccFail.status === 1 && ccFailJson.violations?.length === 1 && ccFailJson.materialTriggers?.length === 1 && ccPass.status === 0;
+
+      // session-turns interval union
+      const turnsFile = path.join(t80Ws, 'turns.jsonl');
+      fs.writeFileSync(turnsFile, [
+        JSON.stringify({ type: 'turn_start', timestamp: 1000 }),
+        JSON.stringify({ type: 'assistant', timestamp: 1100, tool_calls: [{ id: 'c1', name: 'read_file', start_ms: 1100, end_ms: 1400 }, { id: 'c2', name: 'read_file', start_ms: 1200, end_ms: 1500 }] }),
+        JSON.stringify({ type: 'turn_complete', timestamp: 2000 }),
+      ].join('\n') + '\n', 'utf8');
+      const stCli = spawnSync(process.execPath, [hookSelfPath, 'session-turns', turnsFile, '--sort', 'duration', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const stJson = JSON.parse(stCli.stdout || '{}');
+      const turnsOk = stCli.status === 0 && stJson.turns?.[0]?.wall_ms === 1000 && stJson.turns?.[0]?.tool_time_ms === 400 && stJson.turns?.[0]?.peak_parallel_tools === 2;
+
+      // guidance-inspect
+      fs.writeFileSync(path.join(t80Ws, 'AGENTS.md'), '# Rules\n<!-- oh-my-agy:codex:start -->\nBody\n', 'utf8');
+      fs.writeFileSync(path.join(t80Ws, 'AGENTS.override.md'), '# Override\n', 'utf8');
+      const giCli = spawnSync(process.execPath, [hookSelfPath, 'guidance-inspect', '-C', t80Ws, '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const giJson = JSON.parse(giCli.stdout || '{}');
+      const guidOk = giCli.status === 1 && giJson.issues?.some((i) => i.kind === 'override_shadowing') && giJson.issues?.some((i) => i.kind === 'unpaired_managed_markers');
+
+      // evidence-sweep CLI (+ --days=7 inline syntax & strict invalid numeric exit 2)
+      const esCli = spawnSync(process.execPath, [hookSelfPath, 'evidence-sweep', '-C', t80Ws, '--days=7', '--dry-run', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const esBad = spawnSync(process.execPath, [hookSelfPath, 'evidence-sweep', '-C', t80Ws, '--days', 'abc', '--dry-run', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const esOk = esCli.status === 0 && JSON.parse(esCli.stdout || '{}').dryRun === true && JSON.parse(esCli.stdout || '{}').retentionDays === 7 && esBad.status === 2;
+
+      // quality-audit CLI
+      const qaCli = spawnSync(process.execPath, [hookSelfPath, 'quality-audit', '--comments', '--unslop', '-C', t80Ws, '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const qaJson = JSON.parse(qaCli.stdout || '{}');
+      const qaOk = qaCli.status === 1 && qaJson.findings?.some((f) => f.kind === 'noisy-comment') && qaJson.findings?.some((f) => f.kind === 'prose-slop');
+
+      // pr-program CLI (baseline -> delta -> truncation lock + strict id/limit/flag validation)
+      const snap1 = path.join(t80Ws, 'snap1.json');
+      const snap2 = path.join(t80Ws, 'snap2.json');
+      fs.writeFileSync(snap1, JSON.stringify({ items: [{ key: 'org/repo#1', provider: 'gitlab', state: 'open', head_sha: 'aaa', checks: 'pending', review: 'none' }] }), 'utf8');
+      fs.writeFileSync(snap2, JSON.stringify({ items: [{ key: 'org/repo#1', provider: 'gitlab', state: 'open', head_sha: 'bbb', checks: 'passed', review: 'approved' }] }), 'utf8');
+      const pp1 = spawnSync(process.execPath, [hookSelfPath, 'pr-program', '-C', t80Ws, '--provider=gitlab', '--id=rel1', `--snapshot=${snap1}`, '--limit=10', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const pp2 = spawnSync(process.execPath, [hookSelfPath, 'pr-program', '-C', t80Ws, '--provider', 'gitlab', '--id', 'rel1', '--snapshot', snap2, '--limit', '10', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const ppTrunc = spawnSync(process.execPath, [hookSelfPath, 'pr-program', '-C', t80Ws, '--provider', 'gitlab', '--id', 'rel1', '--snapshot', snap2, '--limit', '1', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const ppBadId = spawnSync(process.execPath, [hookSelfPath, 'pr-program', '-C', t80Ws, '--id', '..', '--snapshot', snap2, '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const ppBadLim = spawnSync(process.execPath, [hookSelfPath, 'pr-program', '-C', t80Ws, '--id', 'rel1', '--snapshot', snap2, '--limit', '0', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const ppBadFlg = spawnSync(process.execPath, [hookSelfPath, 'pr-program', '-C', t80Ws, '--comments', '--snapshot', snap2, '--json'], { cwd: pluginRoot, encoding: 'utf8' });
+      const pp2Json = JSON.parse(pp2.stdout || '{}');
+      const ppTruncJson = JSON.parse(ppTrunc.stdout || '{}');
+      const prProgOk = pp1.status === 0 && pp2.status === 0 && pp2Json.materialChanges === 1 && pp2Json.deltas?.[0]?.fields?.head_sha?.to === 'bbb'
+        && ppTrunc.status === 1 && ppTruncJson.truncated === true && ppTruncJson.baselineUpdated === false
+        && ppBadId.status === 2 && ppBadLim.status === 2 && ppBadFlg.status === 2;
+
+      t80Ok = COLD_CLI_EVENTS.size === 13 && coChangeOk && turnsOk && guidOk && esOk && qaOk && prProgOk;
+      t80Detail = `cold=${COLD_CLI_EVENTS.size} cc=${coChangeOk} turns=${turnsOk} guid=${guidOk} es=${esOk} qa=${qaOk} prProg=${prProgOk}`;
+    } catch (e) { /* fail open: capture T80 error detail */
+      t80Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T80: 6 new AUDIT_CLI_EVENTS utilities (co-change, session-turns, guidance-inspect, evidence-sweep, quality-audit, pr-program) pass with COLD_CLI_EVENTS=13', t80Ok, t80Detail);
+
+    // T81: G3 skill & 1-level reference contracts (provider-agnostic $pr --loop/--program, $ralplan api-design, $ai-slop-cleaner quality-audit, $release blue-green, <=19KB SKILL.md)
+    let t81Ok = false;
+    let t81Detail = '';
+    try {
+      const prLoopRef = readFixture(path.join(pluginRoot, 'skills', 'pr', 'references', 'pr-loop-and-program.md'));
+      const apiRef = readFixture(path.join(pluginRoot, 'skills', 'ralplan', 'references', 'api-design.md'));
+      const qaRef = readFixture(path.join(pluginRoot, 'skills', 'ai-slop-cleaner', 'references', 'quality-audit.md'));
+      const bgRef = readFixture(path.join(pluginRoot, 'skills', 'release', 'references', 'blue-green-deploy.md'));
+      const bvsRef = readFixture(path.join(pluginRoot, 'skills', 'ultraqa', 'references', 'browser-verification-safety.md'));
+      const sfRef = readFixture(path.join(pluginRoot, 'skills', 'doctor', 'references', 'session-forensics.md'));
+      const crpRef = readFixture(path.join(pluginRoot, 'skills', 'ralplan', 'references', 'consensus-review-protocol.md'));
+      const docSkill = readFixture(path.join(pluginRoot, 'skills', 'doctor', 'SKILL.md'));
+      const prSkill = readFixture(path.join(pluginRoot, 'skills', 'pr', 'SKILL.md'));
+
+      const providerAgnosticOk = prLoopRef.includes('--provider') && /github/i.test(prLoopRef) && /bitbucket/i.test(prLoopRef) && /gitlab/i.test(prLoopRef) && /generic/i.test(prLoopRef) && /Ask[- ]First/i.test(prLoopRef) && prSkill.includes('--loop') && prSkill.includes('--program');
+      const refsContentOk = /pagination/i.test(apiRef) && /error/i.test(apiRef) && qaRef.includes('quality-audit') && /Operator runs:/i.test(bgRef)
+        && !bvsRef.includes('"ignore previous instructions"') && /hover-layout-shift/i.test(bvsRef)
+        && /Evidence, not instructions/i.test(sfRef) && sfRef.includes('<BRANCH-1>')
+        && /architect/i.test(crpRef) && /planner/i.test(crpRef) && docSkill.includes('`21` roles');
+      const allSkillsStrict = await validateSkillDirectory(path.join(pluginRoot, 'skills'), { strict: true });
+      const allUnder19k = fs.readdirSync(path.join(pluginRoot, 'skills')).every((d) => {
+        const p = path.join(pluginRoot, 'skills', d, 'SKILL.md');
+        return !fs.existsSync(p) || fs.statSync(p).size <= 19_000;
+      });
+      t81Ok = providerAgnosticOk && refsContentOk && allSkillsStrict.ok && allSkillsStrict.warnings.length === 0 && allUnder19k;
+      t81Detail = `prov=${providerAgnosticOk} refs=${refsContentOk} strict=${allSkillsStrict.ok}(w=${allSkillsStrict.warnings.length}) under19k=${allUnder19k}`;
+    } catch (e) { /* fail open: capture T81 error detail */
+      t81Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T81: provider-agnostic $pr --loop/--program, $ralplan api-design, new 1-level refs, non-literal injection wording & <=19KB SKILL.md pass', t81Ok, t81Detail);
+
+    // T82: G4 21-agent roster (+accessibility-auditor), 11 upgraded agent markers & 100% skill-eval
+    let t82Ok = false;
+    let t82Detail = '';
+    try {
+      const a11yRaw = readFixture(path.join(pluginRoot, 'agents', 'accessibility-auditor.md'));
+      const a11yFm = validateFrontmatterYaml(
+        a11yRaw,
+        ['name', 'description', 'subagent', 'mainAgent', 'tools', 'model', 'commandExecutionPolicy'],
+        ['name', 'description'],
+        { arrayKeys: ['tools'] },
+      );
+      const a11yOk = a11yFm.ok && !a11yFm.fields.model && a11yFm.fields.commandExecutionPolicy === 'sandbox'
+        && JSON.stringify(a11yFm.fields.tools) === JSON.stringify(['read_file', 'run_command', 'manage_task', 'search_web'])
+        && a11yRaw.includes('<antigravity_runtime>') && /WCAG 2\.2/i.test(a11yRaw) && /ARIA APG/i.test(a11yRaw) && /aria-live/i.test(a11yRaw);
+      const evalRes82 = evaluateSkillRouting(pluginRoot, { minRank1: 100 });
+      const eval100Ok = evalRes82.ok && evalRes82.rank1Pct === 100 && evalRes82.negativeSurvivalPct === 100 && evalRes82.collisionErrors.length === 0;
+      t82Ok = a11yOk && eval100Ok && rulesSize <= 14500;
+      t82Detail = `a11y=${a11yOk} rank1=${evalRes82.rank1Pct}% neg=${evalRes82.negativeSurvivalPct}% rules=${rulesSize}B`;
+    } catch (e) { /* fail open: capture T82 error detail */
+      t82Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T82: accessibility-auditor contract, rules/AGENTS.md <=14.5KB & 100% skill-eval rank-1 pass', t82Ok, t82Detail);
+
+    // T83: G5 v0.15.0 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 24/21 parity
+    let t83Ok = false;
+    let t83Detail = '';
+    try {
+      const pkg83 = JSON.parse(readFixture(path.join(pluginRoot, 'plugin.json')));
+      const mcp83 = readFixture(path.join(pluginRoot, 'mcp', 'server.mjs'));
+      const cl83 = readFixture(path.join(pluginRoot, 'CHANGELOG.md'));
+      const ag83Path = path.join(pluginRoot, 'omagy_wiki', 'agreements.md');
+      const ag83Ok = !fs.existsSync(ag83Path)
+        || (readFixture(ag83Path).includes('21-subagent') && readFixture(ag83Path).includes('accessibility-auditor'));
+      const hookSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-hook.mjs')).size;
+      const cliSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-cli.mjs')).size;
+      const { SKILL_GUIDE_META: sgm83, SUBAGENT_GUIDE_META: agm83 } = await import('../sidecars/hud/catalog-meta.mjs');
+      const verOk = /^\d+\.\d+\.\d+$/.test(String(pkg83.version || ''))
+        && mcp83.includes(`version: '${pkg83.version}'`)
+        && new RegExp(`^##\\s+${String(pkg83.version).replace(/\./g, '\\.')}\\b`, 'm').test(cl83)
+        && ag83Ok;
+      const sizeOk = hookSz83 < 170_000 && cliSz83 < 87_500;
+      const hudMetaOk = Object.keys(sgm83).length === 24 && Object.keys(agm83).length === 21 && Boolean(agm83['accessibility-auditor']);
+      t83Ok = verOk && sizeOk && hudMetaOk;
+      t83Detail = `ver=${pkg83.version}(sync=${verOk}) hook=${hookSz83}B cli=${cliSz83}B hud=${Object.keys(sgm83).length}/${Object.keys(agm83).length}`;
+    } catch (e) { /* fail open: capture T83 error detail */
+      t83Detail = e instanceof Error ? e.message : String(e);
+    }
+    check('T83: v0.15.0 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 24/21 catalog pass', t83Ok, t83Detail);
 
     const leaked = fs.existsSync(path.join(defaultTmpRuntime, `${conv}.routing.json`));
     check('selftest isolates runtime files from system tmpdir', !leaked);

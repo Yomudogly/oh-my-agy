@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { computeDesktopHudPort, desktopHudRegistryFile, parseCodexVersion } from './omagy-host.mjs';
+import { blankFencedLines, computeDesktopHudPort, desktopHudRegistryFile, parseCodexVersion } from './omagy-host.mjs';
 
 const SUPPORTED_HOSTS = new Set(['claude', 'codex']);
 const PURE_READ_ROLES = new Set(['researcher', 'vision']);
 const WRITE_ROLES = new Set(['executor', 'debugger', 'designer', 'test-engineer', 'devops-engineer', 'doc-steward']);
 const ALL_ROLES = [
-  'architect', 'code-reviewer', 'critic', 'database-specialist', 'debugger', 'designer', 'devops-engineer', 'doc-steward',
+  'accessibility-auditor', 'architect', 'code-reviewer', 'critic', 'database-specialist', 'debugger', 'designer', 'devops-engineer', 'doc-steward',
   'executor', 'explore', 'planner', 'researcher', 'runtime-qa', 'security-reviewer',
   'sre-engineer', 'supply-chain-auditor', 'test-engineer', 'tracer', 'verifier', 'vision',
 ];
@@ -435,6 +435,9 @@ function hookHandlerCommandText(h) {
 
 function buildHostHooksJson(host, bundleDir, { platform = process.platform } = {}) {
   const isWin = platform === 'win32';
+  if (isWin && /[\x00-\x1f\x7f"]/.test(String(bundleDir || ''))) {
+    throw new Error('unsafe_win32_bundle_dir_chars');
+  }
   const runSh = path.join(bundleDir, 'hooks', 'run.sh');
   const hookMjs = path.win32.join(bundleDir, 'hooks', 'omagy-hook.mjs');
   const mkEntry = (cliEvent, matcher = '', timeout = 15) => {
@@ -741,15 +744,36 @@ function mergeCodexConfigToml(configPath, roleDescs, pluginOpts = null, mcpSpec 
   return configPath;
 }
 
+function stripCodexAgentsManagedBlocks(raw) {
+  const normalized = String(raw || '').replace(/^\uFEFF/, '');
+  const lines = normalized.replace(/\r\n/g, '\n').split('\n');
+  const blanked = blankFencedLines(normalized);
+  const kept = [];
+  let inManaged = false;
+  const maskInline = (s) => s.replace(/`+[^`\r\n]*?`+/g, '');
+  for (let i = 0; i < lines.length; i += 1) {
+    const visible = maskInline(blanked[i] || '');
+    if (!inManaged && visible.includes(CODEX_AGENTS_START)) {
+      inManaged = true;
+      if (visible.includes(CODEX_AGENTS_END)) inManaged = false;
+      continue;
+    }
+    if (inManaged) {
+      if (visible.includes(CODEX_AGENTS_END)) inManaged = false;
+      continue;
+    }
+    kept.push(lines[i]);
+  }
+  return kept.join('\n').trimEnd();
+}
+
 function prepareCodexAgentsMd(agentsMdPath, pluginRoot, bundleDir = '') {
   assertNotSymlinkTarget(path.dirname(agentsMdPath), 'agents_dir_symlink_target');
   assertNotSymlinkTarget(agentsMdPath, 'agents_md_symlink_target');
   const rawRules = fs.readFileSync(path.join(pluginRoot, 'rules', 'AGENTS.md'), 'utf8');
   const trimmedRules = adaptAgentBody(rawRules, 'codex', bundleDir);
   const buildBlock = (body) => `${CODEX_AGENTS_START}\n${body.trim()}\n${CODEX_AGENTS_END}\n`;
-  let existing = fs.existsSync(agentsMdPath) ? fs.readFileSync(agentsMdPath, 'utf8').replace(/^\uFEFF/, '') : '';
-  const blockRe = new RegExp(`${escapeRegExp(CODEX_AGENTS_START)}[\\s\\S]*?${escapeRegExp(CODEX_AGENTS_END)}\\r?\\n?`, 'g');
-  existing = existing.replace(blockRe, '').trimEnd();
+  let existing = fs.existsSync(agentsMdPath) ? stripCodexAgentsManagedBlocks(fs.readFileSync(agentsMdPath, 'utf8')) : '';
 
   const compactFallback = [
     '# oh-my-agy Operating Contract (Codex Adapter)',
@@ -1702,6 +1726,22 @@ export function validateHostBundle(options = {}) {
       if (effScope === 'project') {
         validateHooksConfig(path.join(codexTarget, 'hooks.json'), 'codex', errors, { allowForeignHooks: true });
         validateCodexSkillsTree(path.join(codexTarget, 'skills'), bundleSkillDirs, errors, 'target/skills');
+        if (options.codexHome || options.homeDir) {
+          const userRoot = resolveHostTargetContext('codex', { ...options, scope: 'user', workspace: '' }).codexTargetRoot;
+          const userHooksPath = path.join(userRoot, 'hooks.json');
+          if (userRoot !== codexTarget && fs.existsSync(userHooksPath)) {
+            try {
+              const uhDoc = readExistingHooksJsonStrict(userHooksPath);
+              const projDoc = readExistingHooksJsonStrict(path.join(codexTarget, 'hooks.json'));
+              for (const [ev, arr] of Object.entries(uhDoc.hooks || {})) {
+                if (Array.isArray(arr) && arr.some(isOmagyHookEntry)
+                  && Array.isArray(projDoc.hooks?.[ev]) && projDoc.hooks[ev].some(isOmagyHookEntry)) {
+                  errors.push(`duplicate_omagy_event_hook:${ev}`);
+                }
+              }
+            } catch { /* fail open: user hooks.json unreadable */ }
+          }
+        }
       } else {
         const userHooksPath = path.join(codexTarget, 'hooks.json');
         if (fs.existsSync(userHooksPath)) {

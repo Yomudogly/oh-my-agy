@@ -2,6 +2,15 @@
 
 Reference manual for [`skills/deep-interview/SKILL.md`](../SKILL.md). Read this file during Phase 2 (scoring & challenge modes) and Phase 4 (crystallizing the spec or `--autoresearch` bundle).
 
+## Contents
+
+- [1. Stage Priority, Pressure Ladder & Ledgers (Phase 2a)](#1-stage-priority-pressure-ladder--ledgers-phase-2a)
+- [2. Ambiguity Scoring Formulas & Readiness Gates (Phase 2c)](#2-ambiguity-scoring-formulas--readiness-gates-phase-2c)
+- [3. Challenge Modes (Phase 3)](#3-challenge-modes-phase-3)
+- [4. Execution-Ready Spec Template (Phase 4)](#4-execution-ready-spec-template-phase-4)
+- [5. Autoresearch Specialization (`--autoresearch`)](#5-autoresearch-specialization---autoresearch)
+- [6. Fast Paths, Low-Friction Reading, and Frontier Mode](#6-fast-paths-low-friction-reading-and-frontier-mode)
+
 ---
 
 ## 1. Stage Priority, Pressure Ladder & Ledgers (Phase 2a)
@@ -122,3 +131,25 @@ When `--autoresearch` is active:
 - Launch bundle under `.omagy/specs/autoresearch-{slug}/`: `mission.md`, `sandbox.md`, `result.json` (`topic`, `evaluatorCommand`, `keepPolicy`, `slug`, `fidelity`, `launchReady`, `blockedReasons`).
 - Mark the draft **not launch-ready** while the evaluator command contains placeholders (`<...>`, `TODO`, `TBD`, `REPLACE_ME`, `CHANGEME`, `your-command-here`) or any required `## Fidelity` field is undecided.
 - After generating artifacts, offer `refine further` vs `launch` via `ask_question`. Hand off to `$deep-research --loop` only after explicit confirmation.
+
+---
+
+## 6. Fast Paths, Low-Friction Reading, and Frontier Mode
+
+### One-File Standalone & Whole-Change Inline Fast Paths
+Avoid ceremonial multi-round interrogation when the request is already compact and self-contained:
+- **One-File Standalone Fast Path**: when a request targets a single self-contained file/script with clear behavior and no cross-module schema or public-contract blast radius, confirm intent, non-goals, and acceptance criteria in a single concise confirmation turn (or crystallize immediately if nothing material is open) instead of running multi-round scoring.
+- **Whole-Change Inline Fast Path**: when the entire proposed change is small enough to summarize inline (exact files, contract delta, verification command, and non-goals fit in one compact block) and passes the Owner-Decision Survival Gate with zero unresolved irreversible forks, present the complete inline spec + `[adopted-default]` summary for direct approve/adjust confirmation in one step.
+
+### Lower-Friction `"I think..."` Reading
+Users often express real preferences with conversational hedging (`"I think we should..."`, `"probably just..."`, `"maybe keep it..."`).
+- Do **not** treat conversational hedging as high-ambiguity evasion requiring punitive multi-round cross-examination.
+- Read `"I think X"` as a provisional user preference: verify against repo facts, propose `X` as the `(Recommended)` default with 1 concrete alternative if a real tradeoff exists, and confirm quickly rather than forcing repeated Socratic rounds. Reserve deep pressure testing for genuine contradictions, high-risk irreversible forks, or vague symptom-only prompts.
+
+### Opt-In Frontier Mode (`--frontier`)
+Activate `--frontier` only when the user explicitly requests it (e.g., `$deep-interview --frontier "<ambitious or novel problem>"`):
+- **Purpose**: Explore novel architectures, research directions, or first-of-a-kind product spaces where premature convergence would lock in a suboptimal paradigm.
+- **Behavior**:
+  1. Run an explicit **Frontier Mapping** pass before standard narrowing: identify 2–4 structurally distinct paradigms, surface the key unknowns/physics constraints (`Must Be True` risks), and flag where a `$loft` throwaway prototype or `$deep-research --quick` evidence check would de-risk the choice.
+  2. Allow a wider initial exploration budget (up to `max_rounds: 15`, convergence threshold `<= 0.20`) while keeping every round grounded in concrete tradeoff forks rather than open-ended brainstorming.
+  3. Require an explicit **Chosen Paradigm + Falsification Trigger** subsection in the crystallized spec so downstream `$ralplan` / `$ultragoal` knows both the chosen bet and the exact condition that would trigger a pivot.
