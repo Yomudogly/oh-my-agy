@@ -50,6 +50,7 @@ import {
   BIND_HOST,
   PLUGIN_ROOT,
   buildHudSnapshot,
+  buildPluginCatalog,
   collectGitWorktrees,
   computeSnapshotDigest,
   createHudServer,
@@ -2485,6 +2486,460 @@ export async function runSelftest() {
 
     const h31Ok = h31AOk && h31BOk && h31COk && h31DOk && h31EOk;
 
+    // H32: HUD Server Catalog Cache (<= 8), Scope Deduplication, Backlinks Fast Path, & Client Lazy Active-Tab / SSE-Aware Rendering
+    let h32AOk = false;
+    let h32BOk = false;
+    let h32COk = false;
+    let h32DOk = false;
+    const h32Root = path.join(ws, 'h32-perf');
+    try {
+      // H32a: Bounded (<= 8) mtime-cached buildPluginCatalog + live activeModes overlay
+      const h32Plug = path.join(h32Root, 'plug-main');
+      const demoSkillDir = path.join(h32Plug, 'skills', 'demo');
+      const demoSkillFile = path.join(demoSkillDir, 'SKILL.md');
+      const agentsDirH32 = path.join(h32Plug, 'agents');
+      const execAgentFile = path.join(agentsDirH32, 'executor.md');
+      fs.mkdirSync(demoSkillDir, { recursive: true });
+      fs.mkdirSync(agentsDirH32, { recursive: true });
+      fs.writeFileSync(demoSkillFile, '---\nname: demo\ndescription: "[oh-my-agy] Demo v1"\n---\n# Demo\n', 'utf8');
+      fs.writeFileSync(execAgentFile, '---\nname: executor\ndescription: "Exec v1"\n---\n# Executor\n', 'utf8');
+
+      const c1 = buildPluginCatalog(h32Plug, []);
+      const c2 = buildPluginCatalog(h32Plug, []);
+      const c3 = buildPluginCatalog(h32Plug, [{ mode: 'autopilot', active: true, stale: false, phase: 'ralplan' }]);
+      const apWf3 = c3.workflows.find((w) => w.modeKey === 'autopilot');
+      const hitAndOverlayOk = c1.skills.length === 1
+        && c1.skills[0].description === 'Demo v1'
+        && c1.subagents.length === 1
+        && c1.subagents[0].description === 'Exec v1'
+        && c1.skills === c2.skills
+        && c1.subagents === c2.subagents
+        && c3.skills === c1.skills
+        && c3.subagents === c1.subagents
+        && Boolean(apWf3 && apWf3.active === true && apWf3.currentPhase === 'ralplan');
+
+      const throwsTypeError = (fn) => {
+        try { fn(); return false; } catch (err) { return err instanceof TypeError; }
+      };
+      const catalogFreezeOk = Object.isFrozen(c1.skills)
+        && Object.isFrozen(c1.skills[0])
+        && Object.isFrozen(c1.skills[0].references)
+        && Object.isFrozen(c1.skills[0].flags)
+        && Object.isFrozen(c1.subagents)
+        && Object.isFrozen(c1.subagents[0])
+        && throwsTypeError(() => { c1.skills.push({ name: 'poison' }); })
+        && throwsTypeError(() => { c1.skills[0].description = 'POISON'; })
+        && throwsTypeError(() => { c1.skills[0].references.push('POISON'); })
+        && throwsTypeError(() => { c1.subagents.push({ name: 'poison' }); })
+        && throwsTypeError(() => { c1.subagents[0].description = 'POISON'; });
+
+      const bumpFuture = (filePath, deltaSec) => {
+        const t = new Date(Date.now() + deltaSec * 1000);
+        fs.utimesSync(filePath, t, t);
+      };
+      fs.writeFileSync(demoSkillFile, '---\nname: demo\ndescription: "[oh-my-agy] Demo v2 edited"\n---\n# Demo\n', 'utf8');
+      bumpFuture(demoSkillFile, 2);
+      const c4 = buildPluginCatalog(h32Plug, []);
+      const skillEditOk = c4.skills !== c1.skills && c4.skills[0]?.description === 'Demo v2 edited';
+
+      const demoRefsDir = path.join(demoSkillDir, 'references');
+      fs.mkdirSync(demoRefsDir, { recursive: true });
+      fs.writeFileSync(path.join(demoRefsDir, 'extra.md'), '# Extra Ref\n', 'utf8');
+      bumpFuture(demoSkillDir, 4);
+      const c5 = buildPluginCatalog(h32Plug, []);
+      const refsAddOk = c5.skills !== c4.skills && Array.isArray(c5.skills[0]?.references) && c5.skills[0].references.includes('references/extra.md');
+
+      const demo2Dir = path.join(h32Plug, 'skills', 'demo2');
+      fs.mkdirSync(demo2Dir, { recursive: true });
+      fs.writeFileSync(path.join(demo2Dir, 'SKILL.md'), '---\nname: demo2\ndescription: "Second skill"\n---\n# Demo2\n', 'utf8');
+      bumpFuture(path.join(h32Plug, 'skills'), 6);
+      const c6 = buildPluginCatalog(h32Plug, []);
+      const newSkillDirOk = c6.skills.some((s) => s.name === 'demo2');
+
+      fs.writeFileSync(execAgentFile, '---\nname: executor\ndescription: "Exec v2 edited"\n---\n# Executor\n', 'utf8');
+      bumpFuture(execAgentFile, 8);
+      const c7 = buildPluginCatalog(h32Plug, []);
+      const agentEditOk = c7.subagents !== c6.subagents && c7.subagents[0]?.description === 'Exec v2 edited';
+
+      // Symlink swap (even on the exact same parent-dir mtime tick!) must immediately invalidate cache & exclude symlinked entry, while editing external symlink targets must NOT bust cache
+      let symlinkCatalogOk = true;
+      const extSkillCopy = path.join(h32Root, 'ext-skill.md');
+      const extAgentCopy = path.join(h32Root, 'ext-agent.md');
+      fs.writeFileSync(extSkillCopy, fs.readFileSync(demoSkillFile, 'utf8'), 'utf8');
+      fs.writeFileSync(extAgentCopy, fs.readFileSync(execAgentFile, 'utf8'), 'utf8');
+      try {
+        const preSkillDirSt = fs.lstatSync(demoSkillDir);
+        const preSkillFileSt = fs.lstatSync(demoSkillFile);
+        fs.utimesSync(extSkillCopy, preSkillFileSt.atime, preSkillFileSt.mtime);
+        fs.unlinkSync(demoSkillFile);
+        fs.symlinkSync(extSkillCopy, demoSkillFile);
+        fs.utimesSync(demoSkillDir, preSkillDirSt.atime, preSkillDirSt.mtime);
+        const cSymSkill = buildPluginCatalog(h32Plug, []);
+
+        const preAgentsDirSt = fs.lstatSync(agentsDirH32);
+        const preAgentFileSt = fs.lstatSync(execAgentFile);
+        fs.utimesSync(extAgentCopy, preAgentFileSt.atime, preAgentFileSt.mtime);
+        fs.unlinkSync(execAgentFile);
+        fs.symlinkSync(extAgentCopy, execAgentFile);
+        fs.utimesSync(agentsDirH32, preAgentsDirSt.atime, preAgentsDirSt.mtime);
+        const cSymBoth = buildPluginCatalog(h32Plug, []);
+
+        fs.writeFileSync(extSkillCopy, '---\nname: demo\ndescription: "External copy mutated"\n---\n# Ext2\n', 'utf8');
+        fs.writeFileSync(extAgentCopy, '---\nname: executor\ndescription: "External agent mutated"\n---\n# Ext2\n', 'utf8');
+        bumpFuture(extSkillCopy, 20);
+        bumpFuture(extAgentCopy, 20);
+        const cAfterExtEdit = buildPluginCatalog(h32Plug, []);
+        symlinkCatalogOk = cSymSkill.skills !== c7.skills
+          && !cSymSkill.skills.some((s) => s.name === 'demo')
+          && cSymBoth.subagents !== cSymSkill.subagents
+          && !cSymBoth.subagents.some((a) => a.name === 'executor')
+          && cAfterExtEdit.skills === cSymBoth.skills
+          && cAfterExtEdit.subagents === cSymBoth.subagents;
+      } catch (symErr) { /* fail open: symlink creation may require elevation on Windows */
+        symlinkCatalogOk = process.platform === 'win32' && (symErr?.code === 'EPERM' || symErr?.code === 'EACCES');
+      }
+
+      const capRoots = [];
+      const capFirst = [];
+      for (let i = 0; i < 9; i++) {
+        const pr = path.join(h32Root, `plug-cap-${i}`);
+        fs.mkdirSync(path.join(pr, 'skills', `sk${i}`), { recursive: true });
+        fs.mkdirSync(path.join(pr, 'agents'), { recursive: true });
+        fs.writeFileSync(path.join(pr, 'skills', `sk${i}`, 'SKILL.md'), `---\nname: sk${i}\ndescription: "Skill ${i}"\n---\n# S${i}\n`, 'utf8');
+        fs.writeFileSync(path.join(pr, 'agents', 'executor.md'), `---\nname: executor\ndescription: "Agent ${i}"\n---\n# A${i}\n`, 'utf8');
+        capRoots.push(pr);
+        capFirst.push(buildPluginCatalog(pr, []));
+      }
+      const cap8Hit = buildPluginCatalog(capRoots[8], []);
+      const cap0Evicted = buildPluginCatalog(capRoots[0], []);
+      const capBoundOk = cap8Hit.skills === capFirst[8].skills && cap0Evicted.skills !== capFirst[0].skills;
+      h32AOk = hitAndOverlayOk && catalogFreezeOk && skillEditOk && refsAddOk && newSkillDirOk && agentEditOk && symlinkCatalogOk && capBoundOk;
+
+      // H32b: resolveSafeArtifactFile '.' fast path & opts.scopes reuse + buildHudSnapshot prediscoveredScopes + SSE dedupe & ceilings
+      const h32ScopeWs = path.join(h32Root, 'scope-ws');
+      fs.mkdirSync(path.join(h32ScopeWs, '.omagy', 'artifacts', 'ideas'), { recursive: true });
+      fs.mkdirSync(path.join(h32ScopeWs, 'sub', '.omagy', 'artifacts', 'ideas'), { recursive: true });
+      fs.mkdirSync(path.join(h32ScopeWs, 'sub', '.omagy', 'state'), { recursive: true });
+      fs.writeFileSync(path.join(h32ScopeWs, '.omagy', 'artifacts', 'ideas', 'root-fast.md'), '# Root Fast\n', 'utf8');
+      fs.writeFileSync(path.join(h32ScopeWs, 'sub', '.omagy', 'artifacts', 'ideas', 'child-art.md'), '# Child Art\n', 'utf8');
+      fs.writeFileSync(path.join(h32ScopeWs, 'sub', '.omagy', 'state', 'ralplan-state.json'), JSON.stringify({
+        mode: 'ralplan', active: true, current_phase: 'review', updated_at: new Date(baseNowMs).toISOString(),
+      }), 'utf8');
+
+      const rootArt = resolveSafeArtifactFile(h32ScopeWs, '.omagy/artifacts/ideas/root-fast.md');
+      const rootRealH32 = canonicalizePath(h32ScopeWs);
+      const subRealH32 = canonicalizePath(path.join(h32ScopeWs, 'sub'));
+      const subScopeEntry = { root: subRealH32, scope: 'sub', omagyDir: path.join(subRealH32, '.omagy') };
+      const rootScopeEntry = { root: rootRealH32, scope: '.', omagyDir: path.join(rootRealH32, '.omagy') };
+      const childWithScopes = resolveSafeArtifactFile(h32ScopeWs, 'sub/.omagy/artifacts/ideas/child-art.md', { scopes: [subScopeEntry] });
+      const childEmptyScopes = resolveSafeArtifactFile(h32ScopeWs, 'sub/.omagy/artifacts/ideas/child-art.md', { scopes: [] });
+      const snapAutoH32 = buildHudSnapshot([h32ScopeWs], baseNowMs);
+      const snapPreH32 = buildHudSnapshot([h32ScopeWs], baseNowMs, '', {
+        prediscoveredScopes: new Map([[rootRealH32, [rootScopeEntry, subScopeEntry]]]),
+      });
+      const snapRootOnlyH32 = buildHudSnapshot([h32ScopeWs], baseNowMs, '', {
+        prediscoveredScopes: new Map([[rootRealH32, [rootScopeEntry]]]),
+      });
+      // Verify bounded wikiPageCache invalidates on file edit, recomputes `expired` live against nowMs, AND isolates per-snapshot tags/links arrays
+      const h32WikiDir = path.join(h32ScopeWs, 'omagy_wiki');
+      fs.mkdirSync(h32WikiDir, { recursive: true });
+      const h32WikiPage = path.join(h32WikiDir, 'cache-note.md');
+      fs.writeFileSync(h32WikiPage, '---\ntitle: Note v1\ncategory: pattern\ntags:\n  - alpha\nexpires: 2026-06-01\n---\nBody v1 [[other-note]]\n', 'utf8');
+      const beforeExpMs = Date.parse('2026-05-01T00:00:00Z');
+      const afterExpMs = Date.parse('2026-07-01T00:00:00Z');
+      const wSnap1 = buildHudSnapshot([h32ScopeWs], beforeExpMs);
+      const wEntry1 = wSnap1.wiki?.entries?.find((e) => e.slug === 'cache-note');
+      if (wEntry1) {
+        wEntry1.tags.push('POISON_TAG');
+        wEntry1.links.push('POISON_LINK');
+      }
+      const wSnap2 = buildHudSnapshot([h32ScopeWs], afterExpMs);
+      const wEntry2 = wSnap2.wiki?.entries?.find((e) => e.slug === 'cache-note');
+      fs.writeFileSync(h32WikiPage, '---\ntitle: Note v2\ncategory: pattern\ntags:\n  - beta\nexpires: 2026-06-01\n---\nBody v2 edited\n', 'utf8');
+      bumpFuture(h32WikiPage, 10);
+      const wSnap3 = buildHudSnapshot([h32ScopeWs], beforeExpMs);
+      const wikiCacheOk = wEntry1?.expired === false
+        && wEntry2?.expired === true
+        && Array.isArray(wEntry2?.tags) && !wEntry2.tags.includes('POISON_TAG')
+        && Array.isArray(wEntry2?.links) && !wEntry2.links.includes('POISON_LINK') && wEntry2.links.includes('other-note')
+        && wSnap3.wiki?.entries?.find((e) => e.slug === 'cache-note')?.title === 'Note v2'
+        && wSnap3.wiki?.entries?.find((e) => e.slug === 'cache-note')?.body === 'Body v2 edited';
+      const mainSrcH32 = fs.readFileSync(HUD_MAIN_PATH, 'utf8');
+      h32BOk = Boolean(rootArt && rootArt.filePath.endsWith('root-fast.md'))
+        && Boolean(childWithScopes && childWithScopes.filePath.endsWith('child-art.md'))
+        && childEmptyScopes === null
+        && snapPreH32.digest === snapAutoH32.digest
+        && JSON.stringify(snapPreH32.trackedScopes) === JSON.stringify(snapAutoH32.trackedScopes)
+        && snapRootOnlyH32.trackedScopes.length === 1
+        && snapRootOnlyH32.trackedScopes[0]?.scope === '.'
+        && wikiCacheOk
+        && mainSrcH32.includes('MAX_PLUGIN_CATALOG_CACHE_ENTRIES = 8')
+        && mainSrcH32.includes('sendSnapshotFrame(false, scopesByRoot)')
+        && mainSrcH32.includes('sendSnapshotFrame(true, initScopes)')
+        && Buffer.byteLength(mainSrcH32, 'utf8') < 175000
+        && !mainSrcH32.includes("from './selftest.mjs'")
+        && !/execFileSync\(\s*['"]git['"]/.test(mainSrcH32);
+
+      // H32c: buildBacklinksIndex p.links fast path + fallback when links omitted
+      const blH32 = buildBacklinksIndex([
+        { slug: 'a', links: ['b'], body: '[[ignored-when-links-present]]' },
+        { slug: 'x', body: 'See [[y]] and `[[inline-code]]`\n```md\n[[fenced-code]]\n```' },
+      ]);
+      h32COk = JSON.stringify(blH32.b) === JSON.stringify(['a'])
+        && blH32['ignored-when-links-present'] === undefined
+        && JSON.stringify(blH32.y) === JSON.stringify(['x'])
+        && blH32['inline-code'] === undefined
+        && blH32['fenced-code'] === undefined;
+
+      // H32d: Client vm verification — hoisted syncWorkspaceSwitcher, dirtyViews lazy render, unconditional setTab flush, single-render navigateToWikiSlug, & SSE LIVE poll guard
+      const scriptMatch = /<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i.exec(HUD_HTML);
+      if (scriptMatch && HUD_HTML.includes('setInterval(loadSnapshot, 15000)')) {
+        const makeClassList = (initial = []) => {
+          const set = new Set(initial);
+          return {
+            add: (...cls) => cls.forEach((c) => set.add(c)),
+            remove: (...cls) => cls.forEach((c) => set.delete(c)),
+            toggle: (c, force) => {
+              if (force === undefined) { if (set.has(c)) { set.delete(c); return false; } set.add(c); return true; }
+              if (force) set.add(c); else set.delete(c);
+              return Boolean(force);
+            },
+            contains: (c) => set.has(c),
+          };
+        };
+        const makeEl = (id, tagName = 'DIV', opts = {}) => {
+          const children = [];
+          const attrs = new Map();
+          const el = {
+            id,
+            tagName: String(tagName).toUpperCase(),
+            dataset: { ...(opts.dataset || {}) },
+            style: { setProperty: () => {} },
+            classList: makeClassList(opts.classes || []),
+            innerHTML: '',
+            textContent: '',
+            value: '',
+            title: '',
+            hidden: false,
+            open: false,
+            scrollLeft: 0,
+            scrollTop: 0,
+            offsetWidth: 0,
+            offsetHeight: 0,
+            offsetLeft: 0,
+            offsetTop: 0,
+            addEventListener: () => {},
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            focus: () => {},
+            appendChild: (ch) => { children.push(ch); return ch; },
+            contains: (target) => target === el || children.includes(target),
+          };
+          return el;
+        };
+        const byId = new Map();
+        const reg = (id, tag = 'DIV', opts = {}) => { const e = makeEl(id, tag, opts); byId.set(id, e); return e; };
+        reg('hud-main-shell', 'DIV');
+        reg('status-line', 'DIV');
+        reg('sse-status-pill', 'SPAN');
+        const wsWrapEl = reg('workspace-select-wrap', 'DIV', { classes: ['hidden-pane'] });
+        const wsSelectEl = reg('workspace-root-select', 'SELECT');
+        reg('main-tab-bar', 'NAV', { dataset: { slidingTabs: 'main' } });
+        reg('refresh-btn', 'BUTTON');
+        reg('artifact-drawer', 'ASIDE');
+        reg('cmd-palette', 'DIV');
+        reg('cmd-palette-backdrop', 'DIV');
+        reg('cmd-palette-input', 'INPUT');
+        reg('cmd-palette-list', 'DIV');
+        reg('view-overview', 'DIV');
+        reg('view-workflows', 'DIV');
+        const viewSkillsEl = reg('view-skills', 'DIV');
+        const skillInputEl = makeEl('skill-search-input', 'INPUT');
+        viewSkillsEl.appendChild(skillInputEl);
+        reg('view-subagents', 'DIV');
+        reg('view-wiki', 'DIV');
+        const tabBtns = ['overview', 'workflows', 'skills', 'subagents', 'wiki'].map((v) =>
+          makeEl(`tab-${v}`, 'BUTTON', { dataset: { view: v } }),
+        );
+        const intervalsH32 = [];
+        let fetchCountH32 = 0;
+        let fetchEnabledH32 = false;
+        const mockDoc = {
+          visibilityState: 'visible',
+          hidden: false,
+          activeElement: null,
+          documentElement: makeEl('html', 'HTML'),
+          getElementById: (id) => byId.get(id) || null,
+          querySelector: () => null,
+          querySelectorAll: (sel) => (sel === '.tab-btn[data-view]' ? tabBtns : []),
+          createElement: (tag) => makeEl('', tag),
+          addEventListener: () => {},
+          contains: () => true,
+        };
+        class MockElement {}
+        class MockEventSource {
+          constructor(url) { this.url = url; this.readyState = 0; }
+          addEventListener() {}
+          close() { this.readyState = 2; }
+        }
+        const mockWin = {
+          location: { search: '?view=skills' },
+          history: { replaceState: () => {} },
+          scrollX: 0,
+          scrollY: 0,
+          scrollTo: () => {},
+          addEventListener: () => {},
+          EventSource: MockEventSource,
+          matchMedia: () => ({ matches: true }),
+        };
+        mockWin.parent = mockWin;
+        mockWin.top = mockWin;
+        const vmCtx = vm.createContext({
+          window: mockWin,
+          document: mockDoc,
+          URLSearchParams,
+          Element: MockElement,
+          HTMLElement: MockElement,
+          EventSource: MockEventSource,
+          CSS: { escape: (s) => String(s) },
+          getComputedStyle: () => ({ getPropertyValue: () => '' }),
+          setTimeout: () => 0,
+          clearTimeout: () => {},
+          setInterval: (fn, ms) => { intervalsH32.push({ fn, ms }); return intervalsH32.length; },
+          clearInterval: () => {},
+          requestAnimationFrame: () => 0,
+          cancelAnimationFrame: () => {},
+          fetch: async () => {
+            fetchCountH32 += 1;
+            if (!fetchEnabledH32) return { ok: false, status: 503, json: async () => ({}) };
+            return { ok: true, status: 200, json: async () => ({ digest: 'dig-poll', workspace: '/ws/alpha', workspaces: ['/ws/alpha', '/ws/beta'], modes: [], catalog: { skills: [], subagents: [], workflows: [] }, wiki: { entries: [], lint: {}, agreements: [] } }) };
+          },
+          console,
+        });
+        vm.runInContext(scriptMatch[1], vmCtx);
+        const h32VmRes = await vm.runInContext(`(async () => {
+          const counts = { overview: 0, workflows: 0, skills: 0, subagents: 0, wiki: 0 };
+          const origOv = renderOverview; renderOverview = function(d) { counts.overview++; return origOv(d); };
+          const origWf = renderWorkflows; renderWorkflows = function(d) { counts.workflows++; return origWf(d); };
+          const origSk = renderSkills; renderSkills = function(d) { counts.skills++; return origSk(d); };
+          const origSa = renderSubagents; renderSubagents = function(d) { counts.subagents++; return origSa(d); };
+          const origWk = renderWiki; renderWiki = function(d) { counts.wiki++; return origWk(d); };
+
+          const snap1 = {
+            digest: 'dig-1',
+            workspace: '/ws/alpha',
+            activeRoot: '/ws/alpha',
+            workspaces: ['/ws/alpha', '/ws/beta'],
+            trackedScopes: [{ scope: '.', path: '/ws/alpha' }],
+            modes: [],
+            catalog: {
+              skills: [{ name: 'demo', category: 'Execution & Teams', description: 'Demo', howToUse: 'Demo', quickStart: '/demo', flags: [], references: [] }],
+              subagents: [{ name: 'executor', lane: 'Execution & Debugging', cliModel: 'inherit', whenToUse: 'Exec', defaultPrompt: 'Run' }],
+              workflows: [],
+            },
+            wiki: {
+              entries: [
+                { slug: 'alpha', title: 'Alpha', category: 'pattern', links: ['beta'], body: 'Alpha body' },
+                { slug: 'beta', title: 'Beta', category: 'pattern', links: [], body: 'Beta body' },
+              ],
+              lint: {},
+              agreements: [],
+            },
+          };
+
+          applySnapshot(snap1, true);
+          const bootSkillsOnly = activeView === 'skills'
+            && counts.skills === 1
+            && counts.overview === 0
+            && counts.workflows === 0
+            && counts.subagents === 0
+            && counts.wiki === 0;
+          const wsSwitcherBootOk = document.getElementById('workspace-root-select').innerHTML.includes('/ws/alpha')
+            && document.getElementById('workspace-root-select').innerHTML.includes('/ws/beta')
+            && !document.getElementById('workspace-select-wrap').classList.contains('hidden-pane');
+
+          setTab('overview');
+          const switchOvOnce = counts.overview === 1 && !dirtyViews.has('overview');
+          setTab('overview');
+          const repeatOvNoop = counts.overview === 1;
+
+          window.navigateToWikiSlug('alpha');
+          const crossTabWikiOnce = activeView === 'wiki' && selectedWikiSlug === 'alpha' && counts.wiki === 1;
+
+          window.navigateToWikiSlug('beta');
+          const sameTabWikiOnce = activeView === 'wiki' && selectedWikiSlug === 'beta' && counts.wiki === 2;
+
+          setTab('skills');
+          const skillsCleanSwitch = counts.skills === 1;
+          return { bootSkillsOnly, wsSwitcherBootOk, switchOvOnce, repeatOvNoop, crossTabWikiOnce, sameTabWikiOnce, skillsCleanSwitch, countsBeforeEdit: counts.skills };
+        })()`, vmCtx);
+
+        // Background isEditingInContainer deferral vs explicit setTab flush
+        mockDoc.activeElement = skillInputEl;
+        const h32EditRes = await vm.runInContext(`(async () => {
+          const prevSkills = renderSkills;
+          let editSkillRenders = 0;
+          renderSkills = function(d) { editSkillRenders++; return prevSkills(d); };
+          applySnapshot({
+            digest: 'dig-2',
+            workspace: '/ws/alpha',
+            activeRoot: '/ws/alpha',
+            workspaces: ['/ws/alpha', '/ws/gamma'],
+            trackedScopes: [{ scope: '.', path: '/ws/alpha' }],
+            modes: [],
+            catalog: { skills: [], subagents: [], workflows: [] },
+            wiki: { entries: [], lint: {}, agreements: [] },
+          }, false);
+          const deferredBg = editSkillRenders === 0 && dirtyViews.has('skills');
+          const switcherStillUpdated = document.getElementById('workspace-root-select').innerHTML.includes('/ws/gamma');
+          setTab('skills');
+          const explicitSetTabFlushed = editSkillRenders === 1 && !dirtyViews.has('skills');
+          return { deferredBg, switcherStillUpdated, explicitSetTabFlushed };
+        })()`, vmCtx);
+        mockDoc.activeElement = null;
+
+        // SSE LIVE poll suppression check
+        fetchCountH32 = 0;
+        fetchEnabledH32 = true;
+        const h32SseRes = await vm.runInContext(`(async () => {
+          activeEventSource = { readyState: 1, close() {} };
+          await loadSnapshot(false);
+          return true;
+        })()`, vmCtx);
+        const liveSkipped = h32SseRes && fetchCountH32 === 0;
+        await vm.runInContext(`(async () => { await loadSnapshot(true); })()`, vmCtx);
+        const forceFetched = fetchCountH32 === 1;
+        await vm.runInContext(`(async () => {
+          activeEventSource = { readyState: 2, close() {} };
+          await loadSnapshot(false);
+        })()`, vmCtx);
+        const closedFetched = fetchCountH32 === 2;
+
+        h32DOk = Boolean(
+          h32VmRes.bootSkillsOnly
+          && h32VmRes.wsSwitcherBootOk
+          && h32VmRes.switchOvOnce
+          && h32VmRes.repeatOvNoop
+          && h32VmRes.crossTabWikiOnce
+          && h32VmRes.sameTabWikiOnce
+          && h32VmRes.skillsCleanSwitch
+          && h32EditRes.deferredBg
+          && h32EditRes.switcherStillUpdated
+          && h32EditRes.explicitSetTabFlushed
+          && liveSkipped
+          && forceFetched
+          && closedFetched
+          && intervalsH32.some((it) => it.ms === 15000)
+          && wsWrapEl && wsSelectEl,
+        );
+      }
+    } finally {
+      rmDirSafe(h32Root);
+    }
+    const h32Ok = h32AOk && h32BOk && h32COk && h32DOk;
+
     const namedChecks = {
       coreSnapHttp,
       floorCacheOk,
@@ -2508,6 +2963,7 @@ export async function runSelftest() {
       h29Ok,
       h30Ok,
       h31Ok,
+      h32Ok,
     };
     const failedChecks = Object.entries(namedChecks)
       .filter(([, v]) => !v)

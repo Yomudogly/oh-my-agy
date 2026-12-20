@@ -1014,14 +1014,15 @@ export function buildBacklinksIndex(wikiPages = []) {
     const srcSlug = String(p.slug).trim();
     if (Array.isArray(p.links)) {
       for (const t of p.links) addEdge(srcSlug, t);
-    }
-    const rawBody = String(p.body || p.raw || '');
-    if (rawBody) {
-      const stripped = rawBody.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]+`/g, '');
-      const re = /\[\[([a-zA-Z0-9_-]+)(?:\|[^\]\n]+)?\]\]/g;
-      let m;
-      while ((m = re.exec(stripped)) !== null) {
-        addEdge(srcSlug, m[1]);
+    } else {
+      const rawBody = String(p.body || p.raw || '');
+      if (rawBody) {
+        const stripped = rawBody.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]+`/g, '');
+        const re = /\[\[([a-zA-Z0-9_-]+)(?:\|[^\]\n]+)?\]\]/g;
+        let m;
+        while ((m = re.exec(stripped)) !== null) {
+          addEdge(srcSlug, m[1]);
+        }
       }
     }
   }

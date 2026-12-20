@@ -1569,7 +1569,7 @@ export function validateHostBundle(options = {}) {
   validateHooksConfig(path.join(hooksDir, 'hooks.json'), host, errors);
 
   for (const rel of [
-    'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs',
+    'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-daemon.mjs',
     'hooks/omagy-cli.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-audit.mjs',
     'mcp/run.sh', 'mcp/server.mjs',
     'sidecars/hud/run.sh', 'sidecars/hud/main.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/catalog-meta.mjs',

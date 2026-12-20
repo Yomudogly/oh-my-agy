@@ -124,6 +124,8 @@ const TEAM_COMPLETED_WINDOW_MS = 20 * 60 * 1000;
 const CODE_HEALTH_TTL_MS = 5000;
 const WORKTREE_TTL_MS = 5000;
 const MAX_CODE_HEALTH_CACHE_ENTRIES = 32;
+const MAX_PLUGIN_CATALOG_CACHE_ENTRIES = 8;
+const MAX_WIKI_PAGE_CACHE_ENTRIES = 64;
 const MAX_DISPATCH_BODY_BYTES = 16 * 1024;
 const TERMINAL = new Set(['complete', 'completed', 'done', 'cancelled', 'canceled', 'failed', 'blocked', 'cleared']);
 const WIKI_CATEGORIES = new Set(['architecture', 'decision', 'pattern', 'debugging', 'environment', 'session-log', 'reference', 'convention']);
@@ -233,7 +235,7 @@ function resolveStateRoot(rawRoot) {
   return stateRoot(rawRoot);
 }
 
-export function resolveSafeArtifactFile(workspaceRoot, relPath) {
+export function resolveSafeArtifactFile(workspaceRoot, relPath, opts = {}) {
   if (typeof relPath !== 'string') return null;
   const raw = relPath;
   if (!raw || raw.includes('\0') || raw.includes('\\') || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) {
@@ -307,7 +309,27 @@ export function resolveSafeArtifactFile(workspaceRoot, relPath) {
 
   try {
     const rootReal = canonicalizePath(resolveStateRoot(workspaceRoot));
-    const matchedScope = discoverOmagyScopes(rootReal, 3, 150).find((s) => s.scope === scopePrefix);
+    let matchedScope = null;
+    if (scopePrefix === '.') {
+      const rootOmagy = path.join(rootReal, '.omagy');
+      const omagySt = fs.lstatSync(rootOmagy);
+      if (!omagySt.isSymbolicLink() && omagySt.isDirectory()) {
+        matchedScope = { root: rootReal, scope: '.', omagyDir: rootOmagy };
+      }
+    } else {
+      const scopes = Array.isArray(opts?.scopes) ? opts.scopes : discoverOmagyScopes(rootReal, 3, 150);
+      const found = scopes.find((s) => s && s.scope === scopePrefix);
+      if (found) {
+        const scRootReal = found.root ? canonicalizePath(found.root) : '';
+        const scOmagy = found.omagyDir || (scRootReal ? path.join(scRootReal, '.omagy') : '');
+        if (scOmagy && scRootReal && (scRootReal === rootReal || scRootReal.startsWith(rootReal + path.sep))) {
+          const omagySt = fs.lstatSync(scOmagy);
+          if (!omagySt.isSymbolicLink() && omagySt.isDirectory()) {
+            matchedScope = { root: scRootReal, scope: found.scope, omagyDir: scOmagy };
+          }
+        }
+      }
+    }
     if (!matchedScope) return null;
 
     const fullParts = scopePrefix === '.'
@@ -344,10 +366,12 @@ const codeHealthCache = new Map();
 const worktreeCache = new Map();
 const designSystemCache = new Map();
 const forensicsCache = new Map();
+const pluginCatalogCache = new Map();
+const wikiPageCache = new Map();
 let skillEvalCache = { key: '', value: null };
 
-function setBoundedCache(map, key, entry) {
-  if (map.size >= MAX_CODE_HEALTH_CACHE_ENTRIES && !map.has(key)) {
+function setBoundedCache(map, key, entry, maxEntries = MAX_CODE_HEALTH_CACHE_ENTRIES) {
+  if (map.size >= maxEntries && !map.has(key)) {
     const oldestKey = map.keys().next().value;
     if (oldestKey !== undefined) map.delete(oldestKey);
   }
@@ -357,6 +381,16 @@ function setBoundedCache(map, key, entry) {
 function statMtimeToken(filePath) {
   try {
     const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch { /* fail open: optional metadata file may not exist yet */
+    return 'missing';
+  }
+}
+
+function lstatMtimeToken(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink()) return 'symlink';
     return `${st.mtimeMs}:${st.size}`;
   } catch { /* fail open: optional metadata file may not exist yet */
     return 'missing';
@@ -939,82 +973,151 @@ function parseFrontmatter(md) {
   return { meta, body: m[2] };
 }
 
-export function buildPluginCatalog(pluginRoot = PLUGIN_ROOT, activeModes = []) {
-  const skills = [];
+function computePluginCatalogSig(pluginRoot) {
   const skillsDir = path.join(pluginRoot, 'skills');
+  const agentsDir = path.join(pluginRoot, 'agents');
+  const skillsDirTok = lstatMtimeToken(skillsDir);
+  const parts = ['S', skillsDirTok];
   try {
-    if (fs.existsSync(skillsDir) && !fs.lstatSync(skillsDir).isSymbolicLink()) {
+    if (skillsDirTok !== 'missing' && skillsDirTok !== 'symlink' && fs.lstatSync(skillsDir).isDirectory()) {
       const dirs = fs.readdirSync(skillsDir, { withFileTypes: true })
         .filter((d) => d.isDirectory())
         .map((d) => d.name)
         .sort();
       for (const dirName of dirs) {
         const skillDir = path.join(skillsDir, dirName);
-        if (fs.lstatSync(skillDir).isSymbolicLink()) continue;
-        const skillFile = path.join(skillDir, 'SKILL.md');
-        if (!fs.existsSync(skillFile) || fs.lstatSync(skillFile).isSymbolicLink()) continue;
-        const raw = readTextSafe(skillFile, 24 * 1024);
-        if (!raw) continue;
-        const { meta } = parseFrontmatter(raw);
-        const name = String(meta?.name || dirName).trim();
-        const rawDesc = String(meta?.description || '').replace(/^\[oh-my-agy\]\s*/i, '').trim();
-        const guide = SKILL_GUIDE_META[name] || {};
-        let references = [];
-        try {
-          const refsDir = path.join(skillDir, 'references');
-          if (fs.existsSync(refsDir) && !fs.lstatSync(refsDir).isSymbolicLink() && fs.statSync(refsDir).isDirectory()) {
-            references = fs.readdirSync(refsDir)
-              .filter((f) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}\.md$/.test(f))
-              .filter((f) => {
-                const rf = path.join(refsDir, f);
-                return !fs.lstatSync(rf).isSymbolicLink() && fs.statSync(rf).isFile();
-              })
-              .sort()
-              .map((f) => `references/${f}`);
-          }
-        } catch { /* fail open: optional references scan failed */ }
-        skills.push({
-          name,
-          dir: dirName,
-          file: `skills/${dirName}/SKILL.md`,
-          references,
-          category: guide.category || 'Knowledge, Control & Setup',
-          description: rawDesc,
-          howToUse: guide.howToUse || rawDesc,
-          quickStart: guide.quickStart || `/${name}`,
-          flags: Array.isArray(guide.flags) ? guide.flags : [],
-        });
+        const skillDirTok = lstatMtimeToken(skillDir);
+        if (skillDirTok === 'missing' || skillDirTok === 'symlink') continue;
+        const refsDir = path.join(skillDir, 'references');
+        const refsTok = lstatMtimeToken(refsDir);
+        parts.push(`d:${dirName}:${skillDirTok}:${lstatMtimeToken(path.join(skillDir, 'SKILL.md'))}:${refsTok}`);
+        if (refsTok !== 'missing' && refsTok !== 'symlink') {
+          try {
+            if (fs.lstatSync(refsDir).isDirectory()) {
+              const refFiles = fs.readdirSync(refsDir)
+                .filter((f) => f.endsWith('.md'))
+                .sort();
+              for (const rf of refFiles) {
+                parts.push(`r:${rf}:${lstatMtimeToken(path.join(refsDir, rf))}`);
+              }
+            }
+          } catch { /* fail open: optional references directory stat failed */ }
+        }
       }
     }
-  } catch { /* fail open: skills catalog scan failed */ }
-
-  const subagents = [];
-  const agentsDir = path.join(pluginRoot, 'agents');
+  } catch { /* fail open: skills directory signature scan failed */ }
+  const agentsDirTok = lstatMtimeToken(agentsDir);
+  parts.push('A', agentsDirTok);
   try {
-    if (fs.existsSync(agentsDir) && !fs.lstatSync(agentsDir).isSymbolicLink()) {
+    if (agentsDirTok !== 'missing' && agentsDirTok !== 'symlink' && fs.lstatSync(agentsDir).isDirectory()) {
       const files = fs.readdirSync(agentsDir)
         .filter((f) => f.endsWith('.md'))
         .sort();
       for (const file of files) {
-        const raw = readTextSafe(path.join(agentsDir, file), 24 * 1024);
-        if (!raw) continue;
-        const { meta } = parseFrontmatter(raw);
-        const name = String(meta?.name || file.slice(0, -3)).trim();
-        const rawDesc = String(meta?.description || '').trim();
-        const guide = SUBAGENT_GUIDE_META[name] || {};
-        const modelTier = guide.modelTier || 'inherit';
-        subagents.push({
-          name,
-          lane: guide.lane || 'Execution & Debugging',
-          modelTier,
-          cliModel: normalizeCliModel(modelTier),
-          defaultPrompt: guide.defaultPrompt || `Run a ${name} review on the current workspace`,
-          description: rawDesc,
-          whenToUse: guide.whenToUse || rawDesc,
-        });
+        parts.push(`a:${file}:${lstatMtimeToken(path.join(agentsDir, file))}`);
       }
     }
-  } catch { /* fail open: agents catalog scan failed */ }
+  } catch { /* fail open: agents directory signature scan failed */ }
+  return parts.join('|');
+}
+
+export function buildPluginCatalog(pluginRoot = PLUGIN_ROOT, activeModes = []) {
+  const cacheKey = path.resolve(String(pluginRoot || PLUGIN_ROOT));
+  const sig = computePluginCatalogSig(cacheKey);
+  const cached = pluginCatalogCache.get(cacheKey);
+  let skills;
+  let subagents;
+  if (cached && cached.sig === sig) {
+    skills = cached.skills;
+    subagents = cached.subagents;
+  } else {
+    skills = [];
+    const skillsDir = path.join(cacheKey, 'skills');
+    try {
+      if (fs.existsSync(skillsDir) && !fs.lstatSync(skillsDir).isSymbolicLink()) {
+        const dirs = fs.readdirSync(skillsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+          .sort();
+        for (const dirName of dirs) {
+          const skillDir = path.join(skillsDir, dirName);
+          if (fs.lstatSync(skillDir).isSymbolicLink()) continue;
+          const skillFile = path.join(skillDir, 'SKILL.md');
+          if (!fs.existsSync(skillFile) || fs.lstatSync(skillFile).isSymbolicLink()) continue;
+          const raw = readTextSafe(skillFile, 24 * 1024);
+          if (!raw) continue;
+          const { meta } = parseFrontmatter(raw);
+          const name = String(meta?.name || dirName).trim();
+          const rawDesc = String(meta?.description || '').replace(/^\[oh-my-agy\]\s*/i, '').trim();
+          const guide = SKILL_GUIDE_META[name] || {};
+          let references = [];
+          try {
+            const refsDir = path.join(skillDir, 'references');
+            const refsSt = fs.existsSync(refsDir) ? fs.lstatSync(refsDir) : null;
+            if (refsSt && !refsSt.isSymbolicLink() && refsSt.isDirectory()) {
+              references = fs.readdirSync(refsDir)
+                .filter((f) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}\.md$/.test(f))
+                .filter((f) => {
+                  const rfSt = fs.lstatSync(path.join(refsDir, f));
+                  return !rfSt.isSymbolicLink() && rfSt.isFile();
+                })
+                .sort()
+                .map((f) => `references/${f}`);
+            }
+          } catch { /* fail open: optional references scan failed */ }
+          skills.push({
+            name,
+            dir: dirName,
+            file: `skills/${dirName}/SKILL.md`,
+            references,
+            category: guide.category || 'Knowledge, Control & Setup',
+            description: rawDesc,
+            howToUse: guide.howToUse || rawDesc,
+            quickStart: guide.quickStart || `/${name}`,
+            flags: Array.isArray(guide.flags) ? guide.flags : [],
+          });
+        }
+      }
+    } catch { /* fail open: skills catalog scan failed */ }
+
+    subagents = [];
+    const agentsDir = path.join(cacheKey, 'agents');
+    try {
+      if (fs.existsSync(agentsDir) && !fs.lstatSync(agentsDir).isSymbolicLink()) {
+        const files = fs.readdirSync(agentsDir)
+          .filter((f) => f.endsWith('.md'))
+          .sort();
+        for (const file of files) {
+          const raw = readTextSafe(path.join(agentsDir, file), 24 * 1024);
+          if (!raw) continue;
+          const { meta } = parseFrontmatter(raw);
+          const name = String(meta?.name || file.slice(0, -3)).trim();
+          const rawDesc = String(meta?.description || '').trim();
+          const guide = SUBAGENT_GUIDE_META[name] || {};
+          const modelTier = guide.modelTier || 'inherit';
+          subagents.push({
+            name,
+            lane: guide.lane || 'Execution & Debugging',
+            modelTier,
+            cliModel: normalizeCliModel(modelTier),
+            defaultPrompt: guide.defaultPrompt || `Run a ${name} review on the current workspace`,
+            description: rawDesc,
+            whenToUse: guide.whenToUse || rawDesc,
+          });
+        }
+      }
+    } catch { /* fail open: agents catalog scan failed */ }
+
+    const frozenSkills = Object.freeze(skills.map((s) => Object.freeze({
+      ...s,
+      references: Object.freeze([...s.references]),
+      flags: Object.freeze([...s.flags]),
+    })));
+    const frozenSubagents = Object.freeze(subagents.map((a) => Object.freeze({ ...a })));
+    skills = frozenSkills;
+    subagents = frozenSubagents;
+    setBoundedCache(pluginCatalogCache, cacheKey, { sig, skills: frozenSkills, subagents: frozenSubagents }, MAX_PLUGIN_CATALOG_CACHE_ENTRIES);
+  }
 
   const activeByMode = new Map();
   for (const m of activeModes) {
@@ -1425,6 +1528,15 @@ export async function handleWorkflowControl(payload = {}, options = {}) {
     return { ok: false, status: 400, error: 'no_vetted_workspace' };
   }
 
+  const scopesByRoot = new Map();
+  const getScopes = (rootPath) => {
+    const key = canonicalizePath(rootPath);
+    if (!scopesByRoot.has(key)) {
+      scopesByRoot.set(key, discoverOmagyScopes(rootPath, 3, 150));
+    }
+    return scopesByRoot.get(key);
+  };
+
   let selectedBase = vettedBases[0];
   const rawWs = String(payload?.workspace || '').trim();
   if (rawWs) {
@@ -1433,7 +1545,7 @@ export async function handleWorkflowControl(payload = {}, options = {}) {
     let matched = vettedBases.find((b) => b.canon === wsCanon);
     if (!matched) {
       for (const b of vettedBases) {
-        const scHit = discoverOmagyScopes(b.abs, 3, 150).find((sc) => canonicalizePath(sc.root) === wsCanon);
+        const scHit = getScopes(b.abs).find((sc) => canonicalizePath(sc.root) === wsCanon);
         if (scHit) { matched = { abs: path.resolve(scHit.root), canon: wsCanon }; break; }
       }
     }
@@ -1445,7 +1557,7 @@ export async function handleWorkflowControl(payload = {}, options = {}) {
   let targetRoots = [selectedBase.abs];
   if (rawScope && rawScope !== '.') {
     if (rawScope === 'all') {
-      const childScopes = discoverOmagyScopes(selectedBase.abs, 3, 150);
+      const childScopes = getScopes(selectedBase.abs);
       const extras = [];
       for (const sc of childScopes) {
         const scRoot = path.resolve(sc.root);
@@ -1463,7 +1575,7 @@ export async function handleWorkflowControl(payload = {}, options = {}) {
         return { ok: false, status: 400, error: 'invalid_scope' };
       }
       const normScope = rawScope.replace(/^\/+|\/+$/g, '');
-      const scMatch = discoverOmagyScopes(selectedBase.abs, 3, 150).find((sc) => String(sc.scope || '').replace(/\\/g, '/') === normScope);
+      const scMatch = getScopes(selectedBase.abs).find((sc) => String(sc.scope || '').replace(/\\/g, '/') === normScope);
       if (!scMatch) return { ok: false, status: 403, error: 'forbidden_scope' };
       targetRoots = [path.resolve(scMatch.root)];
     }
@@ -1587,6 +1699,8 @@ export function resolveWorkspaceRoots(rawWorkspaces = [], fallbackWorkspaceRoot 
 
 export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferredRoot = '', extraOpts = {}) {
   const { roots, primaryRoot } = resolveWorkspaceRoots(rawWorkspaces, '', preferredRoot);
+  const prediscovered = extraOpts?.prediscoveredScopes instanceof Map ? extraOpts.prediscoveredScopes : null;
+  const discoveredScopesByRoot = new Map();
   const scopeEntries = [];
   const seenScopeRoots = new Set();
   const pushScopeEntry = (rootDir, scopeRel) => {
@@ -1598,7 +1712,14 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
   pushScopeEntry(primaryRoot, '.');
   for (const root of roots) {
     pushScopeEntry(root, '.');
-    for (const sc of discoverOmagyScopes(root, 3, 150)) {
+    const rootAbs = path.resolve(root);
+    const rootCanon = canonicalizePath(root);
+    const preHit = prediscovered?.get(rootAbs) || prediscovered?.get(rootCanon) || prediscovered?.get(root);
+    const scopes = Array.isArray(preHit)
+      ? preHit
+      : (discoveredScopesByRoot.get(rootCanon) || discoverOmagyScopes(root, 3, 150));
+    discoveredScopesByRoot.set(rootCanon, scopes);
+    for (const sc of scopes) {
       pushScopeEntry(sc.root, sc.scope);
     }
   }
@@ -1754,8 +1875,10 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
     const specCandidates = [];
     if (explicitSpecPath) specCandidates.push(diScope !== '.' && !explicitSpecPath.startsWith(`${diScope}/`) ? `${diPrefix}${explicitSpecPath}` : explicitSpecPath);
     if (slug) specCandidates.push(`${diPrefix}.omagy/specs/deep-interview-${slug}.md`);
+    const diTargetRoot = diScopeEntry?.root && diScope === '.' ? diScopeEntry.root : primaryRoot;
+    const diScopes = discoveredScopesByRoot.get(canonicalizePath(diTargetRoot));
     for (const cand of specCandidates) {
-      if (resolveSafeArtifactFile(diScopeEntry?.root && diScope === '.' ? diScopeEntry.root : primaryRoot, cand)) {
+      if (resolveSafeArtifactFile(diTargetRoot, cand, diScopes ? { scopes: diScopes } : undefined)) {
         specFile = cand;
         break;
       }
@@ -1827,8 +1950,10 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
       return clean && rpPrefix && !clean.startsWith(rpPrefix) && clean.startsWith('.omagy/') ? `${rpPrefix}${clean}` : clean;
     };
     const stripScope = (p) => (rpPrefix && p.startsWith(rpPrefix) ? p.slice(rpPrefix.length) : p);
+    const rpScopes = discoveredScopesByRoot.get(canonicalizePath(rpRoot));
+    const rpArtOpts = rpScopes ? { scopes: rpScopes } : undefined;
     const rcPath = toCleanRel(ho.receipt_path || rpSub.receipt_path || '');
-    const safeRc = rcPath ? resolveSafeArtifactFile(rpRoot, stripScope(rcPath)) : null;
+    const safeRc = rcPath ? resolveSafeArtifactFile(rpRoot, stripScope(rcPath), rpArtOpts) : null;
     const rcJson = (safeRc && safeRc.filePath.endsWith('.json')) ? (readJsonSafe(safeRc.filePath) || {}) : {};
     activeRalplanSlug = String(
       rpSub.slug || ho.slug || rcJson.slug || rpRecord.raw?.state?.slug
@@ -1852,7 +1977,7 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
       ...combinedArts.filter(isRalplanReviewArtifact),
     ].map(toScopedRel).filter(Boolean))];
     const revMdRel = toCleanRel(ho.review_path || rpSub.review_path || rcJson.review_path || ho.review_log_path || rpSub.review_log_path || '');
-    const safeRevMd = (revMdRel && revMdRel.endsWith('.md')) ? resolveSafeArtifactFile(rpRoot, stripScope(revMdRel)) : null;
+    const safeRevMd = (revMdRel && revMdRel.endsWith('.md')) ? resolveSafeArtifactFile(rpRoot, stripScope(revMdRel), rpArtOpts) : null;
     const revMdText = safeRevMd ? readTextSafe(safeRevMd.filePath) : '';
     const revArch = revMdText ? (/architect[^\n:]*:\s*`?(APPROVE|CLEAR|WATCH|BLOCK|ITERATE|REJECT)`?/i.exec(revMdText)?.[1] || '') : '';
     const revCrit = revMdText ? (/critic[^\n:]*:\s*`?(APPROVE|ITERATE|REJECT)`?/i.exec(revMdText)?.[1] || '') : '';
@@ -2375,31 +2500,53 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
       const inboundLinks = new Set();
       for (const f of mdFiles.slice(0, 50)) {
         const slug = f.slice(0, -3);
-        const raw = readTextSafe(path.join(wikiDir, f), 32 * 1024);
-        const { meta, body } = parseFrontmatter(raw);
-        if (!meta || !meta.title || !meta.category) {
-          wiki.lint.missingFrontmatter.push(slug);
-        } else if (!WIKI_CATEGORIES.has(String(meta.category).toLowerCase())) {
-          wiki.lint.unknownCategories.push(`${slug} (${meta.category})`);
+        const fullWikiPath = path.join(wikiDir, f);
+        let wst;
+        try { wst = fs.lstatSync(fullWikiPath); } catch { /* fail open: skip transient wiki file */ continue; }
+        if (wst.isSymbolicLink() || !wst.isFile()) continue;
+        const wikiSig = `${wst.mtimeMs}:${wst.size}`;
+        let parsed = wikiPageCache.get(fullWikiPath);
+        if (!parsed || parsed.sig !== wikiSig) {
+          const raw = readTextSafe(fullWikiPath, 32 * 1024);
+          const { meta, body } = parseFrontmatter(raw);
+          const missingFm = !meta || !meta.title || !meta.category;
+          const unknownCat = (!missingFm && !WIKI_CATEGORIES.has(String(meta.category).toLowerCase()))
+            ? `${slug} (${meta.category})`
+            : '';
+          const expiresStr = meta?.expires ? String(meta.expires) : '';
+          const bodyWithoutCode = body.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]+`/g, '');
+          const rawLinks = [...bodyWithoutCode.matchAll(/\[\[([a-zA-Z0-9_-]+)(?:\|[^\]\n]+)?\]\]/g)].map((m) => m[1]);
+          parsed = Object.freeze({
+            sig: wikiSig,
+            missingFm,
+            unknownCat,
+            expiresStr,
+            rawLinks: Object.freeze(rawLinks),
+            uniqueLinks: Object.freeze([...new Set(rawLinks)]),
+            title: redactSecrets(String(meta?.title || slug)),
+            category: String(meta?.category || 'uncategorized'),
+            tags: Object.freeze(Array.isArray(meta?.tags) ? meta.tags.map(String) : []),
+            body: redactSecrets(body.trim().slice(0, 16384)),
+          });
+          setBoundedCache(wikiPageCache, fullWikiPath, parsed, MAX_WIKI_PAGE_CACHE_ENTRIES);
         }
-        const expiresStr = meta?.expires ? String(meta.expires) : '';
-        const expired = Boolean(expiresStr && Date.parse(expiresStr) <= nowMs);
+        if (parsed.missingFm) wiki.lint.missingFrontmatter.push(slug);
+        else if (parsed.unknownCat) wiki.lint.unknownCategories.push(parsed.unknownCat);
+        const expired = Boolean(parsed.expiresStr && Date.parse(parsed.expiresStr) <= nowMs);
         if (expired) wiki.lint.expiredPages.push(slug);
-        const bodyWithoutCode = body.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]+`/g, '');
-        const links = [...bodyWithoutCode.matchAll(/\[\[([a-zA-Z0-9_-]+)(?:\|[^\]\n]+)?\]\]/g)].map((m) => m[1]);
-        for (const target of links) {
+        for (const target of parsed.rawLinks) {
           inboundLinks.add(target);
           if (!allSlugs.has(target)) wiki.lint.danglingLinks.push(`${slug} -> [[${target}]]`);
         }
         wiki.entries.push({
           slug,
-          title: redactSecrets(String(meta?.title || slug)),
-          category: String(meta?.category || 'uncategorized'),
-          tags: Array.isArray(meta?.tags) ? meta.tags.map(String) : [],
-          expires: expiresStr,
+          title: parsed.title,
+          category: parsed.category,
+          tags: [...parsed.tags],
+          expires: parsed.expiresStr,
           expired,
-          links: [...new Set(links)],
-          body: redactSecrets(body.trim().slice(0, 16384)),
+          links: [...parsed.uniqueLinks],
+          body: parsed.body,
         });
       }
       for (const slug of allSlugs) {
@@ -2858,11 +3005,14 @@ export function createHudServer(token, options = {}) {
       let debounceTimer = null;
       const watcherMap = new Map();
 
-      const sendSnapshotFrame = (force = false) => {
+      const sendSnapshotFrame = (force = false, prediscoveredScopes = null) => {
         if (closed) return;
         try {
           if (typeof options.onActivity === 'function') options.onActivity();
-          const snap = buildHudSnapshot(workspaces, Date.now(), activeRoot, { host: hudHost });
+          const snap = buildHudSnapshot(workspaces, Date.now(), activeRoot, {
+            host: hudHost,
+            ...(prediscoveredScopes instanceof Map ? { prediscoveredScopes } : {}),
+          });
           if (!force && snap.digest === lastSentDigest) return;
           lastSentDigest = snap.digest;
           res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
@@ -2922,19 +3072,25 @@ export function createHudServer(token, options = {}) {
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
           if (closed) return;
-          syncWatchers();
-          sendSnapshotFrame(false);
+          const scopesByRoot = syncWatchers();
+          sendSnapshotFrame(false, scopesByRoot);
         }, debounceMs);
         if (typeof debounceTimer.unref === 'function') debounceTimer.unref();
       };
 
       function syncWatchers() {
-        if (closed) return;
+        const scopesByRoot = new Map();
+        if (closed) return scopesByRoot;
         const { roots, primaryRoot } = resolveWorkspaceRoots(workspaces, options.workspaceRoot || '', activeRoot);
         const scopeRoots = new Set([path.resolve(primaryRoot)]);
         for (const r of roots) {
-          scopeRoots.add(path.resolve(r));
-          for (const sc of discoverOmagyScopes(r, 3, 150)) {
+          const absR = path.resolve(r);
+          const canonR = canonicalizePath(r);
+          scopeRoots.add(absR);
+          const scopes = scopesByRoot.get(canonR) || discoverOmagyScopes(r, 3, 150);
+          scopesByRoot.set(absR, scopes);
+          scopesByRoot.set(canonR, scopes);
+          for (const sc of scopes) {
             scopeRoots.add(path.resolve(sc.root));
           }
         }
@@ -2945,10 +3101,11 @@ export function createHudServer(token, options = {}) {
         const hasWiki = addSubtreeWatch(path.join(primaryRoot, 'omagy_wiki'), 2, schedulePush);
         if (!hasWiki) addFlatWatch(primaryRoot, schedulePush);
         addFlatWatch(defaultRuntimeDir(), schedulePush);
+        return scopesByRoot;
       }
 
-      syncWatchers();
-      sendSnapshotFrame(true);
+      const initScopes = syncWatchers();
+      sendSnapshotFrame(true, initScopes);
 
       const heartbeatTimer = setInterval(() => {
         if (closed) return;

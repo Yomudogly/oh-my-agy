@@ -119,8 +119,10 @@ export const BLOCKER_PATTERNS = [
 ];
 
 // ---------- utilities ----------
-function runtimeDir() {
-  const target = defaultRuntimeDir();
+function runtimeDir(opts = {}) {
+  const explicit = typeof opts === 'string' ? opts : String(opts?.runtimeDir || '');
+  const env = (opts && typeof opts === 'object' && opts.env) ? opts.env : process.env;
+  const target = defaultRuntimeDir(explicit, env);
   try {
     return ensureSecureRuntimeDir(target);
   } catch (err) {
@@ -177,17 +179,21 @@ export function writeJson(p, obj) {
 function safeId(v) {
   return String(v || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128);
 }
-export function runtimeFile(conversationId, kind) {
-  return path.join(runtimeDir(), `${safeId(conversationId)}.${kind}.json`);
+export function runtimeFile(conversationId, kind, opts = {}) {
+  return path.join(runtimeDir(opts), `${safeId(conversationId)}.${kind}.json`);
 }
-export function workspaceRoots(payload) {
+export function workspaceRoots(payload, opts = {}) {
+  const env = opts?.env || process.env;
+  const baseCwd = opts?.cwd || process.cwd();
   const p = payload || {};
   const list = p.workspacePaths || p.workspace_paths || p.cwd || p.project_dir || p.workspace || [];
   const raw = (Array.isArray(list) ? list : [list]).filter((x) => typeof x === 'string' && x.trim());
-  if (!raw.length && process.env.OMAGY_WORKSPACE) raw.push(process.env.OMAGY_WORKSPACE);
-  return raw.filter((x) => {
-    try { return fs.existsSync(x); } catch { return false; }
-  });
+  if (!raw.length && env.OMAGY_WORKSPACE) raw.push(env.OMAGY_WORKSPACE);
+  return raw
+    .map((x) => (path.isAbsolute(x) ? x : path.resolve(baseCwd, x)))
+    .filter((x) => {
+      try { return fs.existsSync(x); } catch { /* fail open: inaccessible workspace path */ return false; }
+    });
 }
 function ago(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -268,9 +274,11 @@ function hasProjectOrStateMarker(dir) {
   return false;
 }
 
-export function stateRoot(root) {
-  const baseRoot = canonicalizePath(root || process.cwd());
-  const envOverride = (process.env.OMAGY_ROOT || process.env.OMAGY_STATE_ROOT || '').trim();
+export function stateRoot(root, opts = {}) {
+  const env = opts?.env || process.env;
+  const cwd = opts?.cwd || process.cwd();
+  const baseRoot = canonicalizePath(root || cwd);
+  const envOverride = (env.OMAGY_ROOT || env.OMAGY_STATE_ROOT || '').trim();
   if (envOverride) {
     const resolved = canonicalizePath(path.isAbsolute(envOverride) ? envOverride : path.resolve(baseRoot, envOverride));
     return path.basename(resolved) === '.omagy' ? path.dirname(resolved) : resolved;
@@ -286,12 +294,12 @@ export function stateRoot(root) {
       if (i > 0 && !baseHasMarker && !ancestorProjectRoot && hasProjectOrStateMarker(cur)) {
         ancestorProjectRoot = cur;
       }
-    } catch { /* ignore */ }
+    } catch { /* fail open: ignore unreadable ancestor dir */ }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
   }
-  const envWs = (process.env.OMAGY_WORKSPACE || '').trim();
+  const envWs = (env.OMAGY_WORKSPACE || '').trim();
   if (envWs && !baseHasMarker) {
     const canonWs = canonicalizePath(envWs);
     if (baseRoot === canonWs || baseRoot.startsWith(canonWs + path.sep)) {
@@ -306,16 +314,16 @@ export function discoverOmagyScopes(root, maxDepth = 3, maxDirs = 150) {
   const scopes = [];
   const seenRoots = new Set();
   const addScope = (dirRoot, relScope) => {
+    const rawSt = fs.lstatSync(path.join(dirRoot, '.omagy'), { throwIfNoEntry: false });
+    if (!rawSt || rawSt.isSymbolicLink() || !rawSt.isDirectory()) return;
     const canon = canonicalizePath(dirRoot);
     if (seenRoots.has(canon)) return;
     const omagyDir = path.join(canon, '.omagy');
-    try {
-      const st = fs.lstatSync(omagyDir);
-      if (!st.isSymbolicLink() && st.isDirectory()) {
-        seenRoots.add(canon);
-        scopes.push({ root: canon, scope: relScope || '.', omagyDir });
-      }
-    } catch { /* ignore */ }
+    const st = fs.lstatSync(omagyDir, { throwIfNoEntry: false });
+    if (st && !st.isSymbolicLink() && st.isDirectory()) {
+      seenRoots.add(canon);
+      scopes.push({ root: canon, scope: relScope || '.', omagyDir });
+    }
   };
   addScope(baseRoot, '.');
   let visited = 0;
@@ -326,16 +334,19 @@ export function discoverOmagyScopes(root, maxDepth = 3, maxDirs = 150) {
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch { continue; }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
+    } catch { /* fail open: unreadable workspace subdir */ continue; }
+    const dirs = [];
     for (const entry of entries) {
-      if (visited >= maxDirs) break;
       const name = entry.name;
-      if (name.startsWith('.') || IGNORED_SCAN_DIRS.has(name)) continue;
+      if (name.startsWith('.') || IGNORED_SCAN_DIRS.has(name) || entry.isFile() || entry.isSymbolicLink()) continue;
+      dirs.push(name);
+    }
+    dirs.sort((a, b) => a.localeCompare(b));
+    for (const name of dirs) {
+      if (visited >= maxDirs) break;
       const full = path.join(dir, name);
-      let st;
-      try { st = fs.lstatSync(full); } catch { continue; }
-      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      const st = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
       visited += 1;
       const childRel = rel ? `${rel}/${name}` : name;
       addScope(full, childRel);
@@ -347,8 +358,8 @@ export function discoverOmagyScopes(root, maxDepth = 3, maxDirs = 150) {
   return scopes;
 }
 
-export function omagyLogsDir(root) {
-  return path.join(stateRoot(root), '.omagy', 'logs');
+export function omagyLogsDir(root, opts = {}) {
+  return path.join(stateRoot(root, opts), '.omagy', 'logs');
 }
 function readStateDir(dir, root, convId, scope = '.') {
   try {
@@ -373,13 +384,14 @@ function readStateDir(dir, root, convId, scope = '.') {
   }
   return out;
 }
-export function loadModeStates(root, convId = '') {
-  const sRoot = stateRoot(root);
+export function loadModeStates(root, convId = '', opts = {}) {
+  const sRoot = stateRoot(root, opts);
   const byMode = new Map();
   const ranks = new Map();
   const cid = convId ? String(convId) : '';
+  const staleMs = intOr((opts?.env || process.env).OMAGY_STALE_MS, STALE_MS, 1);
   const consider = (s, fromSess) => {
-    const r = s.foreignOwner ? 0 : ((cid && (fromSess || s.owner === cid) ? 2 : 0) + (isActive(s) ? 2 : 1));
+    const r = s.foreignOwner ? 0 : ((cid && (fromSess || s.owner === cid) ? 2 : 0) + (isActive(s, Date.now(), staleMs) ? 2 : 1));
     const prev = byMode.get(s.mode);
     const pr = ranks.get(s.mode) ?? -1;
     if (!prev || r > pr || (r === pr && updatedMs(s) > updatedMs(prev))) {
@@ -392,7 +404,7 @@ export function loadModeStates(root, convId = '') {
     for (const s of readStateDir(path.join(rDir, '.omagy', 'state'), rDir, cid, scope)) consider(s, false);
   };
   scanRoot(sRoot, '.');
-  if (byMode.size === 0 || ![...byMode.values()].some((s) => isActive(s))) {
+  if (byMode.size === 0 || ![...byMode.values()].some((s) => isActive(s, Date.now(), staleMs))) {
     for (const sc of discoverOmagyScopes(sRoot)) {
       if (sc.root !== sRoot) scanRoot(sc.root, sc.scope);
     }
@@ -418,7 +430,7 @@ export function isAwaitingConfirmation(s) {
   }
   return true;
 }
-function isActive(s, now = Date.now()) {
+function isActive(s, now = Date.now(), staleMs = STALE_MS) {
   if (s.foreignOwner) return false;
   const d = s.data;
   if (!d || d.active !== true) return false;
@@ -426,15 +438,16 @@ function isActive(s, now = Date.now()) {
   if (typeof d.completed_at === 'string' && d.completed_at.trim()) return false;
   // Waiting on human confirmation is neither crashed/stale nor eligible for auto-nudge.
   if (isAwaitingConfirmation(s)) return true;
-  return now - updatedMs(s) <= STALE_MS;
+  return now - updatedMs(s) <= staleMs;
 }
-export function activeStates(roots, modes, convId = '') {
+export function activeStates(roots, modes, convId = '', opts = {}) {
   const now = Date.now();
+  const staleMs = intOr((opts?.env || process.env).OMAGY_STALE_MS, STALE_MS, 1);
   const seen = new Set();
   const all = [];
   for (const r of roots) {
-    for (const s of loadModeStates(r, convId)) {
-      if (seen.has(s.file) || !isActive(s, now)) continue;
+    for (const s of loadModeStates(r, convId, opts)) {
+      if (seen.has(s.file) || !isActive(s, now, staleMs)) continue;
       seen.add(s.file);
       all.push(s);
     }
@@ -489,9 +502,9 @@ function filterAndRedactWikiLines(raw, maxLines, nowMs = Date.now()) {
   }
   return out;
 }
-export function loadWikiSummary(roots, nowMs = Date.now()) {
+export function loadWikiSummary(roots, nowMs = Date.now(), opts = {}) {
   for (const rawRoot of roots) {
-    const root = stateRoot(rawRoot);
+    const root = stateRoot(rawRoot, opts);
     const indexPath = path.join(root, 'omagy_wiki', 'index.md');
     const agreementsPath = path.join(root, 'omagy_wiki', 'agreements.md');
     let indexRaw = '';
@@ -940,10 +953,10 @@ function isMapSourceFile(relFile) {
 
 const gitExec = (args, opts) => execGitSafe(args, { readOnly: true, ...(opts || {}) });
 
-function listRepoSourceFiles(root) {
+function listRepoSourceFiles(root, env = process.env) {
   try {
     const out = gitExec(['ls-files', '--cached', '--others', '--exclude-standard'], {
-      cwd: root, encoding: 'utf8', timeout: 2500, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+      cwd: root, env, encoding: 'utf8', timeout: 2500, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     if (out) {
       return out.split('\n').slice(0, MAP_MAX_FILES * 5).filter((f) => MAP_SAFE_PATH_RE.test(f) && isMapSourceFile(f)).slice(0, MAP_MAX_FILES);
@@ -987,52 +1000,69 @@ function extractExportedNames(text, ext) {
   return names;
 }
 
-export function buildCodebaseMap(roots, budget = intOr(process.env.OMAGY_MAP_CHARS, 1800, 100)) {
-  const rootList = Array.isArray(roots) ? roots : [roots || process.cwd()];
-  const byDir = new Map();
-  const buf = Buffer.allocUnsafe(65536);
+export function buildCodebaseMap(roots, budget = intOr(process.env.OMAGY_MAP_CHARS, 1800, 100), opts = {}) {
+  const env = opts?.env || process.env;
+  const baseCwd = opts?.cwd || process.cwd();
+  const rootList = Array.isArray(roots) ? roots : [roots || baseCwd];
+  const dirMap = new Map();
   for (const rawRoot of rootList) {
-    const root = path.resolve(String(rawRoot || process.cwd()));
+    const rawStr = String(rawRoot || baseCwd);
+    const root = path.isAbsolute(rawStr) ? path.resolve(rawStr) : path.resolve(baseCwd, rawStr);
     if (!fs.existsSync(root)) continue;
-    const files = listRepoSourceFiles(root).sort((a, b) => (Number(MAP_SHARED_RE.test(b)) - Number(MAP_SHARED_RE.test(a))) || a.localeCompare(b));
+    const canonRoot = canonicalizePath(root);
+    const files = listRepoSourceFiles(root, env).sort((a, b) => (Number(MAP_SHARED_RE.test(b)) - Number(MAP_SHARED_RE.test(a))) || a.localeCompare(b));
     const prefix = rootList.length > 1 ? `${path.basename(root)}/` : '';
     for (const f of files) {
-      let names;
-      try {
-        const full = path.join(root, f);
-        const st = fs.lstatSync(full);
-        if (!st.isFile() || st.isSymbolicLink()) continue;
-        const fd = fs.openSync(full, 'r');
-        try {
-          const n = fs.readSync(fd, buf, 0, 65536, 0);
-          names = extractExportedNames(buf.toString('utf8', 0, n), path.extname(f).slice(1).toLowerCase());
-        } finally {
-          fs.closeSync(fd);
-        }
-      } catch { continue; }
-      if (!names || !names.length) continue;
       const rawDir = path.posix.dirname(f);
       const dirKey = `${prefix}${rawDir === '.' ? '.' : `${rawDir}/`}`;
-      if (!byDir.has(dirKey)) byDir.set(dirKey, []);
-      byDir.get(dirKey).push(names);
+      let list = dirMap.get(dirKey);
+      if (!list) { list = []; dirMap.set(dirKey, list); }
+      list.push({ root, canonRoot, file: f });
     }
   }
-  if (!byDir.size) return '';
+  if (!dirMap.size) return '';
   const header = '[oh-my-agy] Codebase map (what already exists; reuse it, read a file only when you need its details):';
   const lines = [header];
   let chars = header.length;
   let shown = 0;
-  for (const [dir, perFile] of byDir) {
+  let remaining = 0;
+  const buf = Buffer.allocUnsafe(65536);
+  const dirEntries = [...dirMap.entries()];
+  for (let dirIdx = 0; dirIdx < dirEntries.length; dirIdx += 1) {
+    const [dir, entries] = dirEntries[dirIdx];
+    const perFile = [];
+    for (const { root, canonRoot, file } of entries) {
+      let names;
+      try {
+        const full = path.join(root, file);
+        const st = fs.lstatSync(full);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+        const realFull = canonicalizePath(full);
+        if (realFull !== canonRoot && !realFull.startsWith(canonRoot + path.sep)) continue;
+        const fd = fs.openSync(full, 'r');
+        try {
+          const n = fs.readSync(fd, buf, 0, 65536, 0);
+          names = extractExportedNames(buf.toString('utf8', 0, n), path.extname(file).slice(1).toLowerCase());
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch { continue; }
+      if (names && names.length) perFile.push(names);
+    }
+    if (!perFile.length) continue;
     const per = perFile.length > 8 ? 1 : (perFile.length <= 2 ? 8 : 3);
     const names = [...new Set(perFile.flatMap((n) => n.slice(0, per)))];
     const line = `${dir}: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ', ...' : ''}`;
-    if (chars + 1 + line.length > budget && shown > 0) break;
+    if (chars + 1 + line.length > budget && shown > 0) {
+      remaining = dirEntries.length - dirIdx;
+      break;
+    }
     lines.push(line);
     chars += 1 + line.length;
     shown += 1;
   }
   if (shown === 0) return '';
-  if (shown < byDir.size) lines.push(`(${byDir.size - shown} more folders not listed)`);
+  if (remaining > 0) lines.push(`(${remaining} more folders not listed)`);
   return lines.join('\n');
 }
 
@@ -1041,6 +1071,7 @@ export function scanShortcutDebt(roots, marker = '') {
   const custom = String(marker || '').trim();
   const escapedCustom = custom ? custom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
   const markerGroup = escapedCustom || '(?:shortcut|ceiling)';
+  const precheckRe = new RegExp(`(?:${markerGroup})\\s*:`, 'i');
   const commentRe = new RegExp(`(?:^\\s*(?:#|\\/\\/|\\/\\*+|\\*)|(?<![:"'\`\\\\])\\s+(?:#|\\/\\/|\\/\\*+))\\s*(${markerGroup})\\s*:\\s*(.+?)(?:\\s*\\*\\/)?$`, 'i');
   const splitRe = /^(.*?)(?:\s*(?:,|;|->|=>|\bupgrade\s*:)\s*|\s+(?=(?:when|if|once|switch\s+to|upgrade\s+to|replace\s+with)\b))(.+)$/i;
   const placeholderRe = /<[a-zA-Z][^>\n]{1,40}>/;
@@ -1084,6 +1115,7 @@ export function scanShortcutDebt(roots, marker = '') {
         if (!st.isFile() || st.isSymbolicLink() || st.size > 512 * 1024) continue;
         rawText = fs.readFileSync(full, 'utf8');
       } catch { continue; }
+      if (!precheckRe.test(rawText)) continue;
       const lines = rawText.split(/\r?\n/);
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
@@ -1401,7 +1433,7 @@ export function hasProtectedBlockTampering(prevContent, nextContent) {
   });
 }
 
-export function reconstructPostEditContent(toolName, args, prevContent, targetHint = '', roots = []) {
+export function reconstructPostEditContent(toolName, args, prevContent, targetHint = '', roots = [], opts = {}) {
   const name = String(toolName || '').trim().toLowerCase();
   const prev = typeof prevContent === 'string' ? prevContent : '';
   if (/^(?:delete_file|move_file|rename_file)$/.test(name)) return null;
@@ -1411,8 +1443,11 @@ export function reconstructPostEditContent(toolName, args, prevContent, targetHi
     if (typeof raw !== 'string') return undefined;
     return (args?.Append === true || args?.append === true) ? `${prev}${raw}` : raw;
   }
-  const canonTarget = targetHint ? canonicalizePath(targetHint) : '';
-  const wsRoots = (Array.isArray(roots) && roots.length ? roots : [process.cwd()]).map((r) => canonicalizePath(r));
+  const fallbackCwd = opts?.cwd || process.cwd();
+  const canonTarget = targetHint
+    ? canonicalizePath(path.isAbsolute(targetHint) ? targetHint : path.resolve(fallbackCwd, targetHint))
+    : '';
+  const wsRoots = (Array.isArray(roots) && roots.length ? roots : [fallbackCwd]).map((r) => canonicalizePath(r));
   const isSingleEdit = /^(?:edit_file|replace_file_content)$/.test(name);
   if (isSingleEdit || /^(?:multi_replace_file_content|multiedit|multi_edit)$/.test(name)) {
     const chunks = isSingleEdit
@@ -1496,7 +1531,9 @@ export function reconstructPostEditContent(toolName, args, prevContent, targetHi
 }
 
 export function analyzeDiffCodeHealth(roots, opts = {}) {
-  const rootList = Array.isArray(roots) ? roots : [roots || process.cwd()];
+  const fallbackCwd = opts?.cwd || process.cwd();
+  const env = opts?.env || process.env;
+  const rootList = Array.isArray(roots) ? roots : [roots || fallbackCwd];
   const onlyOpenCallers = Boolean(opts && opts.onlyOpenCallers);
   const createdSet = new Set();
   const removedSet = new Set();
@@ -1504,12 +1541,12 @@ export function analyzeDiffCodeHealth(roots, opts = {}) {
   const openCallers = [];
 
   for (const rawRoot of rootList) {
-    const cwd = path.resolve(String(rawRoot || process.cwd()));
+    const cwd = path.resolve(String(rawRoot || fallbackCwd));
     if (!fs.existsSync(cwd)) continue;
     let diff = '';
     try {
       diff = gitExec(['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', 'HEAD', '--'], {
-        cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 8 * 1024 * 1024,
+        cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 8 * 1024 * 1024,
       });
     } catch { /* fail open: non-git workspace or empty HEAD */ continue; }
     if (!diff) continue;
@@ -1554,7 +1591,7 @@ export function analyzeDiffCodeHealth(roots, opts = {}) {
     // Short-circuit: if only checking openCallers (e.g. Stop hook) and zero non-generic definitions were removed, skip repo scan
     if (onlyOpenCallers && rootRemoved.size === 0) continue;
 
-    const sourceFiles = listRepoSourceFiles(cwd);
+    const sourceFiles = listRepoSourceFiles(cwd, env);
     const currentRepoDefs = new Map();
     const fileTextCache = new Map();
     for (const relFile of sourceFiles) {
@@ -1964,6 +2001,7 @@ function lastAssistantMessage(payload) {
 }
 export function scanRepoCodeHygiene(cwd, parsedEntries = [], options = {}) {
   const repoDir = path.resolve(String(cwd || process.cwd()));
+  const env = options?.env || process.env;
   const baseRef = String(options.baseRef || 'HEAD');
   const maxUntracked = Number(options.maxUntrackedFiles ?? 200);
   const maxUntrackedBytes = Number(options.maxUntrackedBytes ?? 256 * 1024);
@@ -1998,7 +2036,7 @@ export function scanRepoCodeHygiene(cwd, parsedEntries = [], options = {}) {
         let baseRaw = '';
         try {
           baseRaw = gitExec(['show', `${baseRef}:${entry.oldFile || entry.newFile}`], {
-            cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000, maxBuffer: 4 * 1024 * 1024,
+            cwd: repoDir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000, maxBuffer: 4 * 1024 * 1024,
           });
         } catch { /* fail open: absent in baseRef */ }
         if (baseRaw) {
@@ -2044,7 +2082,7 @@ export function scanRepoCodeHygiene(cwd, parsedEntries = [], options = {}) {
   let untrackedRaw = '';
   try {
     untrackedRaw = gitExec(['-c', 'core.quotepath=false', 'ls-files', '-z', '--others', '--exclude-standard'], {
-      cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 4 * 1024 * 1024,
+      cwd: repoDir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 4 * 1024 * 1024,
     });
   } catch { /* fail open: skip untracked scan outside git worktrees */ }
   const untrackedFiles = untrackedRaw
@@ -2067,30 +2105,32 @@ export function scanRepoCodeHygiene(cwd, parsedEntries = [], options = {}) {
   return out;
 }
 
-export function scanDiffBlockers(roots) {
+export function scanDiffBlockers(roots, opts = {}) {
+  const fallbackCwd = opts?.cwd || process.cwd();
+  const env = opts?.env || process.env;
   const hits = [];
   for (const rawRoot of roots) {
-    const cwd = path.resolve(String(rawRoot || process.cwd()));
+    const cwd = path.resolve(String(rawRoot || fallbackCwd));
     if (!fs.existsSync(cwd)) continue;
     let diff = '';
     try {
       diff = gitExec(['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=3', 'HEAD', '--'], {
-        cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 8 * 1024 * 1024,
+        cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 8 * 1024 * 1024,
       });
     } catch { /* fail open: non-git directory or unborn HEAD */ continue; }
-    for (const item of scanRepoCodeHygiene(cwd, diff ? parseUnifiedDiff(diff) : [], { baseRef: 'HEAD' })) {
+    for (const item of scanRepoCodeHygiene(cwd, diff ? parseUnifiedDiff(diff) : [], { baseRef: 'HEAD', env })) {
       hits.push({ file: item.file, line: item.line, kind: item.kind });
     }
   }
-  for (const oc of analyzeDiffCodeHealth(roots, { onlyOpenCallers: true }).openCallers) {
+  for (const oc of analyzeDiffCodeHealth(roots, { onlyOpenCallers: true, cwd: fallbackCwd, env }).openCallers) {
     hits.push({ file: oc.file, line: oc.line, kind: `open caller of removed symbol '${oc.symbol}'` });
   }
   return hits;
 }
-function hasRalplanArtifacts(sRoot) {
-  const plansDir = path.join(stateRoot(sRoot), '.omagy', 'plans');
+function hasRalplanArtifacts(sRoot, opts = {}) {
+  const plansDir = path.join(stateRoot(sRoot, opts), '.omagy', 'plans');
   let names = [];
-  try { names = fs.readdirSync(plansDir); } catch { return false; }
+  try { names = fs.readdirSync(plansDir); } catch { /* fail open: missing plans dir */ return false; }
   return names.some((n) => /^prd-.*\.md$/i.test(n)) && names.some((n) => /^test-spec-.*\.md$/i.test(n));
 }
 function stripQuotedAndNegatedRegions(text) {
@@ -2128,10 +2168,10 @@ function stripQuotedAndNegatedRegions(text) {
   }
   return last > 0 ? masked + out.slice(last) : out;
 }
-function loadDisabledSkills(roots = []) {
+function loadDisabledSkills(roots = [], opts = {}) {
   const disabled = new Set();
   for (const r of (Array.isArray(roots) ? roots : [])) {
-    for (const cfgPath of [path.join(stateRoot(r), '.omagy', 'config.json'), path.join(path.resolve(String(r)), '.omagy', 'config.json')]) {
+    for (const cfgPath of [path.join(stateRoot(r, opts), '.omagy', 'config.json'), path.join(path.resolve(String(r)), '.omagy', 'config.json')]) {
       const cfg = readJson(cfgPath);
       if (Array.isArray(cfg?.disabledSkills)) {
         for (const s of cfg.disabledSkills) {
@@ -2183,8 +2223,8 @@ export function detectSkills(text, opts = {}) {
   }
   return disabled && disabled.size ? found.filter((s) => !disabled.has(s)) : found;
 }
-export function buildActiveModeMessage(roots, convId = '') {
-  const active = activeStates(roots, null, convId);
+export function buildActiveModeMessage(roots, convId = '', opts = {}) {
+  const active = activeStates(roots, null, convId, opts);
   if (!active.length) return null;
   const now = Date.now();
   const desc = active.slice(0, 4).map((s) => {
@@ -2219,9 +2259,9 @@ function detectCompactionEpoch(transcriptPath, payload) {
   for (const k of ['contextSummary', 'context_summary', 'lastUserInput', 'last_user_input', 'prompt']) scan(payload?.[k]);
   return latest ? crypto.createHash('sha1').update(latest).digest('hex').slice(0, 16) : '';
 }
-export function loadUltragoalNotepad(roots, maxChars = MAX_NOTEPAD_CHARS) {
+export function loadUltragoalNotepad(roots, maxChars = MAX_NOTEPAD_CHARS, opts = {}) {
   for (const r of roots) {
-    for (const p of [path.join(stateRoot(r), '.omagy', 'ultragoal', 'notepad.md'), path.join(path.resolve(String(r)), '.omagy', 'ultragoal', 'notepad.md')]) {
+    for (const p of [path.join(stateRoot(r, opts), '.omagy', 'ultragoal', 'notepad.md'), path.join(path.resolve(String(r)), '.omagy', 'ultragoal', 'notepad.md')]) {
       let raw = '';
       try {
         const st = fs.lstatSync(p);
@@ -2285,7 +2325,7 @@ function toSystemMessageSteps(messages) {
   });
 }
 
-function expandPauseRoots(roots) {
+function expandPauseRoots(roots, opts = {}) {
   const out = [];
   const seen = new Set();
   const push = (r) => {
@@ -2295,27 +2335,29 @@ function expandPauseRoots(roots) {
   };
   for (const r of roots || []) {
     push(r);
-    const sr = stateRoot(r);
+    const sr = stateRoot(r, opts);
     push(sr);
     for (const sc of discoverOmagyScopes(sr)) push(sc.root);
   }
   return out;
 }
-function resumeAllPausedRoots(roots) {
+function resumeAllPausedRoots(roots, opts = {}) {
   let any = false;
-  for (const r of expandPauseRoots(roots)) {
+  for (const r of expandPauseRoots(roots, opts)) {
     if (readPauseState([r]).paused && resumeWorkspaceExecution(r).wasPaused) any = true;
   }
   return any;
 }
 
 // ---------- handlers ----------
-export function sessionStart(payload) {
-  const host = detectHost(payload);
+export function sessionStart(payload, opts = {}) {
+  const env = opts?.env || process.env;
+  const argv = opts?.argv || process.argv.slice(2);
+  const host = opts?.host || detectHost(payload, env, argv);
   payload = normalizeLifecyclePayload(payload, host);
-  const roots = workspaceRoots(payload);
+  const roots = workspaceRoots(payload, opts);
   const conv = payload.conversationId || payload.conversation_id;
-  const recordFile = runtimeFile(conv, 'routing');
+  const recordFile = runtimeFile(conv, 'routing', opts);
   const record = readJson(recordFile) || {};
   const rawTx = payload.transcriptPath || payload.transcript_path || payload.logPath;
   const transcriptPath = (typeof rawTx === 'string' && rawTx.trim()) ? rawTx.trim() : (record.transcriptPath || null);
@@ -2323,10 +2365,10 @@ export function sessionStart(payload) {
   const artifactDirectoryPath = (typeof rawArt === 'string' && rawArt.trim()) ? rawArt.trim() : (record.artifactDirectoryPath || null);
   const messages = [];
 
-  if (readPauseState(expandPauseRoots(roots)).paused) {
+  if (readPauseState(expandPauseRoots(roots, opts)).paused) {
     messages.push('[oh-my-agy] Execution is paused via HUD. Wait for the user to click Continue in HUD or send continue/resume.');
   }
-  const activeMsg = buildActiveModeMessage(roots, conv);
+  const activeMsg = buildActiveModeMessage(roots, conv, opts);
   if (activeMsg) messages.push(activeMsg);
 
   const detectedEpoch = detectCompactionEpoch(transcriptPath, payload);
@@ -2337,20 +2379,20 @@ export function sessionStart(payload) {
   let wikiInjected = Boolean(record.wikiInjected);
   if (isCompactedSession) {
     const parts = [`[oh-my-agy] Context compaction recovery${detectedEpoch ? ` (epoch ${detectedEpoch})` : ''}:`];
-    const w = loadWikiSummary(roots);
+    const w = loadWikiSummary(roots, Date.now(), opts);
     if (w) { parts.push(w); wikiInjected = true; }
-    const np = loadUltragoalNotepad(roots);
+    const np = loadUltragoalNotepad(roots, MAX_NOTEPAD_CHARS, opts);
     if (np) parts.push(np);
     if (parts.length > 1) messages.push(parts.join('\n'));
   } else if (!wikiInjected) {
-    const wikiMsg = loadWikiSummary(roots);
+    const wikiMsg = loadWikiSummary(roots, Date.now(), opts);
     if (wikiMsg) { messages.push(wikiMsg); wikiInjected = true; }
   }
   const isSubagent = Boolean(record.isSubagent) || isSubagentPayload(payload);
   const warnedPlanDrifts = Array.isArray(record.warnedPlanDrifts) ? [...record.warnedPlanDrifts] : [];
   if (!isSubagent) {
     for (const r of roots) {
-      const sr = stateRoot(r);
+      const sr = stateRoot(r, opts);
       try {
         const cfg = readJson(path.join(sr, '.omagy', 'config.json')) || {};
         const retentionDays = cfg?.evidence?.retentionDays !== undefined ? Number(cfg.evidence.retentionDays) : 30;
@@ -2373,8 +2415,8 @@ export function sessionStart(payload) {
   }
   let mapInjected = Boolean(record.mapInjected);
   let candMap = null;
-  if (!isSubagent && !mapInjected && process.env.OMAGY_MAP !== '0') {
-    candMap = buildCodebaseMap(roots);
+  if (!isSubagent && !mapInjected && env.OMAGY_MAP !== '0') {
+    candMap = buildCodebaseMap(roots, intOr(env.OMAGY_MAP_CHARS, 1800, 100), opts);
     if (candMap) messages.push(candMap);
   }
   const capped = capEphemeralMessages(messages);
@@ -2395,13 +2437,15 @@ export function sessionStart(payload) {
   return capped.length ? { injectSteps: toSystemMessageSteps(capped) } : {};
 }
 
-export function preInvocation(payload) {
-  const host = detectHost(payload);
+export function preInvocation(payload, opts = {}) {
+  const env = opts?.env || process.env;
+  const argv = opts?.argv || process.argv.slice(2);
+  const host = opts?.host || detectHost(payload, env, argv);
   payload = normalizeLifecyclePayload(payload, host);
-  const roots = workspaceRoots(payload);
+  const roots = workspaceRoots(payload, opts);
   const conv = payload.conversationId || payload.conversation_id;
   const rawTx = payload.transcriptPath || payload.transcript_path || payload.logPath;
-  const recordFile = runtimeFile(conv, 'routing');
+  const recordFile = runtimeFile(conv, 'routing', opts);
   const record = readJson(recordFile) || {};
   const transcriptPath = (typeof rawTx === 'string' && rawTx.trim()) ? rawTx.trim() : (record.transcriptPath || null);
   const rawArt = payload.artifactDirectoryPath || payload.artifact_directory_path;
@@ -2421,9 +2465,9 @@ export function preInvocation(payload) {
     || (invNum <= 0 && isNewUserTurn)
     || (Boolean(record.lastUserKey) && Boolean(userKey) && record.lastUserKey !== userKey);
   let resumedFromPause = false;
-  if (readPauseState(expandPauseRoots(roots)).paused) {
+  if (readPauseState(expandPauseRoots(roots, opts)).paused) {
     if (isFreshUserPrompt && !isSubagent && (isResumeIntentText(cleanText) || isCancelIntentText(cleanText))) {
-      resumedFromPause = resumeAllPausedRoots(roots);
+      resumedFromPause = resumeAllPausedRoots(roots, opts);
     } else if (host === 'antigravity') {
       return {
         injectSteps: [formatSystemMessageStep('', { userMarkdown: '**oh-my-agy** · Execution paused via HUD. Click **Continue** in the HUD Workspace card or type `continue` in chat to resume.' })],
@@ -2442,7 +2486,7 @@ export function preInvocation(payload) {
   const warnedPlanDrifts = Array.isArray(record.warnedPlanDrifts) ? [...record.warnedPlanDrifts] : [];
   let skills = Array.isArray(record.skills) ? record.skills : [];
   if (!isSubagent) {
-    const disabledSkills = loadDisabledSkills(roots);
+    const disabledSkills = loadDisabledSkills(roots, opts);
     const det = (isNewUserTurn || resumedFromPause) && user ? detectSkills(user.text, { disabledSkills }) : [];
     if (det.length) {
       skills = det;
@@ -2452,11 +2496,11 @@ export function preInvocation(payload) {
         'and treat the rest of the user message as the task.',
       );
     }
-    const activeMsg = buildActiveModeMessage(roots, conv);
+    const activeMsg = buildActiveModeMessage(roots, conv, opts);
     if (activeMsg) messages.push(activeMsg);
     for (const r of roots) {
       try {
-        const driftRes = checkPlanAttestationDrift(stateRoot(r), { alreadyWarned: warnedPlanDrifts });
+        const driftRes = checkPlanAttestationDrift(stateRoot(r, opts), { alreadyWarned: warnedPlanDrifts });
         for (const d of driftRes.drifts) {
           messages.push(d.message);
           warnedPlanDrifts.push(d.key);
@@ -2465,18 +2509,18 @@ export function preInvocation(payload) {
     }
     if (compactionChanged) {
       const parts = [`[oh-my-agy] Context compaction recovery (epoch ${detectedEpoch}):`];
-      const w = loadWikiSummary(roots);
+      const w = loadWikiSummary(roots, Date.now(), opts);
       if (w) { parts.push(w); wikiInjected = true; }
-      const np = loadUltragoalNotepad(roots);
+      const np = loadUltragoalNotepad(roots, MAX_NOTEPAD_CHARS, opts);
       if (np) parts.push(np);
       messages.push(parts.join('\n'));
     }
     if (!wikiInjected) {
-      const wikiMsg = loadWikiSummary(roots);
+      const wikiMsg = loadWikiSummary(roots, Date.now(), opts);
       if (wikiMsg) { messages.push(wikiMsg); wikiInjected = true; }
     }
   }
-  const fileReads = readJson(runtimeFile(conv, 'seen'))?.readFiles;
+  const fileReads = readJson(runtimeFile(conv, 'seen', opts))?.readFiles;
   const txReads = transcriptPath ? extractTranscriptReadPaths(transcriptPath, roots, host) : [];
   const mergedReadList = [...new Set([...(Array.isArray(fileReads) ? fileReads : []), ...txReads])].slice(-16);
   const canonRoots = roots.map((r) => canonicalizePath(r));
@@ -2492,8 +2536,8 @@ export function preInvocation(payload) {
   const seenReads = readTokens.join('\n');
   const subdir = discoverSubdirAgents(roots, seenReads ? `${cleanText}\n${seenReads}` : cleanText, record.seenAgents || []);
   messages.push(...subdir.messages);
-  if (!isSubagent && !mapInjected && process.env.OMAGY_MAP !== '0') {
-    candMap = buildCodebaseMap(roots);
+  if (!isSubagent && !mapInjected && env.OMAGY_MAP !== '0') {
+    candMap = buildCodebaseMap(roots, intOr(env.OMAGY_MAP_CHARS, 1800, 100), opts);
     if (candMap) messages.push(candMap);
   }
   const capped = capEphemeralMessages(messages);
@@ -2537,7 +2581,7 @@ function extractToolTargets(toolName, args) {
   }
   return out;
 }
-export function isPathInsideAllowedOmagy(roots, rawTarget) {
+export function isPathInsideAllowedOmagy(roots, rawTarget, opts = {}) {
   const rawStr = String(rawTarget || '').trim();
   if (!rawStr) return false;
   const isNotif = (p) => /(?:^|[/\\])\.omagy[/\\]notifications\.json$/i.test(p);
@@ -2545,7 +2589,7 @@ export function isPathInsideAllowedOmagy(roots, rawTarget) {
   const isAbs = path.isAbsolute(rawStr);
   let allowed = false;
   for (const r of roots) {
-    const sr = canonicalizePath(stateRoot(r));
+    const sr = canonicalizePath(stateRoot(r, opts));
     const wr = canonicalizePath(r);
     const kp = walkKernelPath(rawStr, r, { watchRoots: [r, sr, wr] });
     if (!kp.ok || kp.sawWatchedSymlink || isNotif(kp.path) || (kp.leafPath && isNotif(kp.leafPath))) {
@@ -2579,24 +2623,27 @@ export function isPathInsideAllowedOmagy(roots, rawTarget) {
   return allowed;
 }
 export function preToolUse(payload, opts = {}) {
-  const host = detectHost(payload);
+  const env = opts?.env || process.env;
+  const cwd = opts?.cwd || process.cwd();
+  const argv = opts?.argv || process.argv.slice(2);
+  const host = opts?.host || detectHost(payload, env, argv);
   payload = normalizeLifecyclePayload(payload, host);
   const guardScope = ['write', 'planning', 'all'].includes(opts?.guardScope) ? opts.guardScope : 'all';
   const runWriteGuards = guardScope === 'write' || guardScope === 'all';
   const runPlanningGuards = guardScope === 'planning' || guardScope === 'all';
-  const roots = workspaceRoots(payload);
+  const roots = workspaceRoots(payload, opts);
   const conv = payload.conversationId || payload.conversation_id;
   const call = payload.toolCall || payload.tool_call || {};
   const toolName = String(call.name || payload.toolName || payload.tool_name || '');
   const args = call.args || call.arguments || {};
   const targets = extractToolTargets(toolName, args);
-  const seenFile = runtimeFile(conv, 'seen');
-  const allWatchRoots = [...roots, ...roots.map((r) => stateRoot(r))];
+  const seenFile = runtimeFile(conv, 'seen', opts);
+  const allWatchRoots = [...roots, ...roots.map((r) => stateRoot(r, opts))];
   const resolveTargetInfo = (rawTarget) => {
     const rawStr = String(rawTarget || '').trim();
     if (!rawStr) return { ok: false, error: 'invalid_path', path: '', leafPath: '', leafIsSymlink: false, sawWatchedSymlink: false };
-    if (path.isAbsolute(rawStr)) return walkKernelPath(rawStr, roots[0] || process.cwd(), { watchRoots: allWatchRoots });
-    const searchRoots = roots.length ? roots : [process.cwd()];
+    if (path.isAbsolute(rawStr)) return walkKernelPath(rawStr, roots[0] || cwd, { watchRoots: allWatchRoots });
+    const searchRoots = roots.length ? roots : [cwd];
     let firstKp = null;
     let existingKp = null;
     for (const r of searchRoots) {
@@ -2609,10 +2656,12 @@ export function preToolUse(payload, opts = {}) {
   };
   const resolveTargetPath = (rawTarget) => {
     const kp = resolveTargetInfo(rawTarget);
-    return kp.ok ? kp.path : canonicalizePath(rawTarget);
+    if (kp.ok) return kp.path;
+    const rawStr = String(rawTarget || '').trim();
+    return canonicalizePath(path.isAbsolute(rawStr) ? rawStr : path.resolve(roots[0] || cwd, rawStr));
   };
   let cachedRouting = null;
-  const getRoutingRec = () => (cachedRouting ??= (readJson(runtimeFile(conv, 'routing')) || {}));
+  const getRoutingRec = () => (cachedRouting ??= (readJson(runtimeFile(conv, 'routing', opts)) || {}));
   const artifactDir = String(payload.artifactDirectoryPath || payload.artifact_directory_path || getRoutingRec().artifactDirectoryPath || '').trim();
   const isWithinSafeRoot = (rawTarget) => {
     const kp = resolveTargetInfo(rawTarget);
@@ -2624,7 +2673,7 @@ export function preToolUse(payload, opts = {}) {
     }
     return roots.some((r) => {
       const wr = canonicalizePath(r);
-      const sr = canonicalizePath(stateRoot(r));
+      const sr = canonicalizePath(stateRoot(r, opts));
       const srOmagy = path.join(sr, '.omagy');
       const srWiki = path.join(sr, 'omagy_wiki');
       return res === wr || res.startsWith(wr + path.sep)
@@ -2650,7 +2699,7 @@ export function preToolUse(payload, opts = {}) {
     return passThrough();
   }
 
-  if (runWriteGuards && readPauseState(expandPauseRoots(roots)).paused) {
+  if (runWriteGuards && readPauseState(expandPauseRoots(roots, opts)).paused) {
     return {
       decision: 'deny',
       reason: '[oh-my-agy] Execution is paused via HUD. Do not retry or work around; wait for the user to click Continue in HUD or send continue in chat.',
@@ -2660,10 +2709,10 @@ export function preToolUse(payload, opts = {}) {
   let s = null;
   let ralplanGate = null;
   if (runPlanningGuards) {
-    const planning = activeStates(roots, PLANNING_MODES, conv);
-    const autopilotStates = activeStates(roots, ['autopilot'], conv);
+    const planning = activeStates(roots, PLANNING_MODES, conv, opts);
+    const autopilotStates = activeStates(roots, ['autopilot'], conv, opts);
     const autopilotPlanning = autopilotStates.find((st) => PLANNING_MODES.includes(String(st.data.current_phase || '').toLowerCase()));
-    ralplanGate = autopilotStates.find((st) => st.data.ralplan_gate === true && !hasRalplanArtifacts(st.root));
+    ralplanGate = autopilotStates.find((st) => st.data.ralplan_gate === true && !hasRalplanArtifacts(st.root, opts));
     s = planning[0] || autopilotPlanning || ralplanGate;
   }
 
@@ -2685,7 +2734,7 @@ export function preToolUse(payload, opts = {}) {
   // Notifications, Working Agreements ([by:human]), Protected-Block, and Symlink-Escape guards run across ALL mutation
   // tools & targets BEFORE the .omagy/ / omagy_wiki/ planning exemption check.
   if (runWriteGuards && FILE_MUTATION_TOOLS_RE.test(toolName)) {
-    const globalNotifPath = canonicalizePath(path.join(defaultPluginDataDir(), 'notifications.json'));
+    const globalNotifPath = canonicalizePath(path.join(defaultPluginDataDir(env), 'notifications.json'));
     const notifRe = /(?:^|[/\\])(?:\.omagy|oh-my-agy)[/\\]notifications\.json$/i;
     const appendOnlyRe = /(?:^|[/\\])(?:\.omagy[/\\]ultragoal[/\\]ledger\.jsonl|omagy_wiki[/\\]log\.md)$/i;
     for (const rawTarget of targets) {
@@ -2743,7 +2792,7 @@ export function preToolUse(payload, opts = {}) {
         const humanLines = prevText.replace(/\r\n/g, '\n').split('\n').map((l) => l.trim())
           .filter((l) => /(?:\[by:\s*human\]|\(by:\s*human\)|\bby:\s*human\b)/i.test(l));
         if (humanLines.length > 0) {
-          const postEdit = reconstructPostEditContent(toolName, args, prevText, targetResolved, roots);
+          const postEdit = reconstructPostEditContent(toolName, args, prevText, targetResolved, roots, { cwd });
           if (typeof postEdit !== 'string') {
             return {
               decision: 'force_ask',
@@ -2769,7 +2818,7 @@ export function preToolUse(payload, opts = {}) {
 
       const existingProtected = extractProtectedBlocks(prevText);
       if (existingProtected.length > 0) {
-        const postEdit = reconstructPostEditContent(toolName, args, prevText, targetResolved, roots);
+        const postEdit = reconstructPostEditContent(toolName, args, prevText, targetResolved, roots, { cwd });
         const tampered = hasProtectedBlockTampering(prevText, postEdit);
         if (tampered.length > 0) {
           return {
@@ -2787,10 +2836,12 @@ export function preToolUse(payload, opts = {}) {
     const swarmPlan = path.join(canonicalizePath(artifactDir), '.system_generated', 'swarm', 'plan.json');
     return res === swarmPlan;
   };
-  const outsideTarget = targets.find((t) => !isPathInsideAllowedOmagy(roots, t) && !isSwarmOverviewPlan(t));
+  const outsideTarget = targets.find((t) => !isPathInsideAllowedOmagy(roots, t, opts) && !isSwarmOverviewPlan(t));
   if (!outsideTarget) return passThrough();
   const outKp = resolveTargetInfo(outsideTarget);
-  const resolved = outKp.ok ? outKp.path : canonicalizePath(outsideTarget);
+  const resolved = outKp.ok
+    ? outKp.path
+    : canonicalizePath(path.isAbsolute(outsideTarget) ? outsideTarget : path.resolve(roots[0] || cwd, outsideTarget));
 
   if (runPlanningGuards && s) {
     const reason = ralplanGate && s === ralplanGate
@@ -2940,26 +2991,30 @@ export function isContextOverflowStop(payload, rawReason = '') {
     .some((v) => typeof v === 'string' && v && CONTEXT_OVERFLOW_RE.test(v));
 }
 
-export async function stop(payload) {
-  payload = normalizeLifecyclePayload(payload, detectHost(payload));
+export async function stop(payload, opts = {}) {
+  const env = opts?.env || process.env;
+  const argv = opts?.argv || process.argv.slice(2);
+  const host = opts?.host || detectHost(payload, env, argv);
+  payload = normalizeLifecyclePayload(payload, host);
   const rawReasonInput = String(payload?.terminationReason ?? payload?.termination_reason ?? 'NO_TOOL_CALL').trim();
   const allow = { decision: 'stop' };
   if (isContextOverflowStop(payload, rawReasonInput)) return allow;
-  const roots = workspaceRoots(payload);
+  const roots = workspaceRoots(payload, opts);
   const conv = payload.conversationId || payload.conversation_id;
   const rawReason = rawReasonInput.toLowerCase();
-  if (rawReason === 'terminal_custom_hook' || readPauseState(expandPauseRoots(roots)).paused) return allow;
+  if (rawReason === 'terminal_custom_hook' || readPauseState(expandPauseRoots(roots, opts)).paused) return allow;
   const isNormalStop = NORMAL_STOP_REASONS.has(rawReason);
 
-  const routingRec = readJson(runtimeFile(conv, 'routing')) || {};
+  const routingRec = readJson(runtimeFile(conv, 'routing', opts)) || {};
   const isSubagent = Boolean(routingRec.isSubagent) || isSubagentPayload(payload);
+  const maxNudges = intOr(env.OMAGY_MAX_NUDGES, MAX_NUDGES, 1);
   let decision = allow;
   if (isNormalStop && payload.fullyIdle !== false && !payload.error) {
     const contActive = payload?.continuationActive === true || payload?.continuation_active === true;
-    const active = activeStates(roots, CONTINUATION_MODES, conv)
+    const active = activeStates(roots, CONTINUATION_MODES, conv, opts)
       .filter((s) => !isSubagent || (conv && s.owner === String(conv)))
       .filter((s) => !isAwaitingConfirmation(s));
-    const nudgeFile = runtimeFile(conv, 'nudge');
+    const nudgeFile = runtimeFile(conv, 'nudge', opts);
     if (active.length) {
       const s = active[0];
       const sig = `${s.file}|${s.data.updated_at || ''}|${s.mtimeMs}`;
@@ -2967,7 +3022,7 @@ export async function stop(payload) {
       const count = rec.sig === sig ? Number(rec.count || 0) + 1 : 1;
       if (contActive && rec.sig === sig) {
         writeJson(nudgeFile, { sig, count, exhausted: true, at: new Date().toISOString() });
-      } else if (count <= MAX_NUDGES) {
+      } else if (count <= maxNudges) {
         writeJson(nudgeFile, { sig, count, at: new Date().toISOString() });
         const d = s.data;
         decision = {
@@ -2977,7 +3032,7 @@ export async function stop(payload) {
             `${s.mode} skill contract and refresh updated_at as you progress. A permission denial or a refusal by the user is final for what that call was meant to do: never reach that result with another tool, command, path, or host — mark that task/goal blocked and ask the user. If the work is verified complete, write the ` +
             'state terminal (active:false, current_phase:"complete", completed_at). If you need the user, write ' +
             'current_phase:"blocked" with active:false and ask. To abandon the workflow, run $cancel.' +
-            (count === MAX_NUDGES ? ' (Final automatic nudge: without a state update the next stop is allowed.)' : ''),
+            (count === maxNudges ? ' (Final automatic nudge: without a state update the next stop is allowed.)' : ''),
         };
       } else {
         writeJson(nudgeFile, { sig, count, exhausted: true, at: new Date().toISOString() });
@@ -2986,13 +3041,13 @@ export async function stop(payload) {
       try { fs.rmSync(nudgeFile, { force: true }); } catch { /* fail open: ignore missing nudge file */ }
       if (!contActive && !isSubagent) {
         const msg = lastAssistantMessage(payload);
-        const justCompleted = roots.flatMap((r) => loadModeStates(r, conv)).some(
+        const justCompleted = roots.flatMap((r) => loadModeStates(r, conv, opts)).some(
           (s) => !s.foreignOwner && String(s.data.current_phase || '').toLowerCase() === 'complete' && Date.now() - updatedMs(s) < 60 * 1000,
         );
         if (justCompleted || (msg && COMPLETION_CLAIM_RE.test(msg))) {
-          const blockers = scanDiffBlockers(roots);
+          const blockers = scanDiffBlockers(roots, opts);
           if (blockers.length) {
-            const driftFile = runtimeFile(conv, 'drift');
+            const driftFile = runtimeFile(conv, 'drift', opts);
             const sig = blockers.map((b) => `${b.file}:${b.line}:${b.kind}`).join('|');
             const prev = readJson(driftFile) || {};
             if (prev.sig !== sig) {
@@ -3007,7 +3062,7 @@ export async function stop(payload) {
           }
           if (decision.decision !== 'continue') {
             const vf = checkVerificationFreshness(String(payload.transcript_path || payload.transcriptPath || routingRec.transcriptPath || '').trim());
-            const fFile = runtimeFile(conv, 'freshness');
+            const fFile = runtimeFile(conv, 'freshness', opts);
             if (vf.status === 'stale' || vf.status === 'fail') {
               const sig = `${vf.status}:${vf.lastVerifyIdx}:${vf.lastEditIdx}:${vf.lastEditedTarget}`;
               if ((readJson(fFile) || {}).sig !== sig) {
@@ -3027,14 +3082,15 @@ export async function stop(payload) {
   }
 
   if (decision.decision !== 'continue' && !isSubagent) {
-    await notify(payload, roots).catch(() => {});
+    await notify(payload, roots, opts).catch(() => {});
   }
   return decision;
 }
 
 // ---------- notifications ----------
-export function loadNotificationConfig(roots, globalConfigPath = '') {
-  const gPath = globalConfigPath || path.join(defaultPluginDataDir(), 'notifications.json');
+export function loadNotificationConfig(roots, globalConfigPath = '', opts = {}) {
+  const env = opts?.trustedEnv || opts?.env || process.env;
+  const gPath = globalConfigPath || path.join(defaultPluginDataDir(env), 'notifications.json');
   const rawGlobal = readJson(gPath);
   const globalCfg = (rawGlobal && typeof rawGlobal === 'object' && !Array.isArray(rawGlobal)) ? rawGlobal : {};
   const globalCommand = (globalCfg.command && typeof globalCfg.command === 'object' && !Array.isArray(globalCfg.command))
@@ -3083,18 +3139,20 @@ async function post(url, body, headers = {}, method = 'POST') {
     signal: AbortSignal.timeout(4000),
   });
 }
-async function notify(payload, roots) {
-  const cfg = loadNotificationConfig(roots);
+async function notify(payload, roots, opts = {}) {
+  const env = opts?.env || process.env;
+  const cwd = opts?.cwd || process.cwd();
+  const cfg = loadNotificationConfig(roots, '', opts);
   if (cfg.enabled !== true) return;
   const conv = payload.conversationId || 'unknown';
-  const cooldown = intOr(process.env.OMAGY_IDLE_COOLDOWN_SECONDS, intOr(cfg.idleCooldownSeconds, 60, 0), 0) * 1000;
-  const recFile = runtimeFile(conv, 'notify');
+  const cooldown = intOr(env.OMAGY_IDLE_COOLDOWN_SECONDS, intOr(cfg.idleCooldownSeconds, 60, 0), 0) * 1000;
+  const recFile = runtimeFile(conv, 'notify', opts);
   const rec = readJson(recFile) || {};
   if (rec.at && Date.now() - Date.parse(rec.at) < cooldown) return;
 
   const sendNames = cfg.sendNames === true || cfg.webhook?.sendNames === true;
   const project = sendNames ? (roots[0] ? path.basename(roots[0]) : 'unknown') : 'workspace';
-  const blocked = roots.flatMap(loadModeStates).find((s) => String(s.data.current_phase || '') === 'blocked' && s.data.active === false
+  const blocked = roots.flatMap((r) => loadModeStates(r, '', opts)).find((s) => String(s.data.current_phase || '') === 'blocked' && s.data.active === false
     && Date.now() - updatedMs(s) < 10 * 60 * 1000);
   const event = payload.error ? 'error' : blocked ? 'needs-input' : 'session-idle';
   const events = Array.isArray(cfg.events) && cfg.events.length ? cfg.events : ['session-idle', 'needs-input', 'error'];
@@ -3122,7 +3180,12 @@ async function notify(payload, roots) {
       .replaceAll('{{message}}', shellQuote(message))
       .replaceAll('{{projectPath}}', shellQuote(roots[0] || ''))
       .replaceAll('{{conversationId}}', shellQuote(conv));
-    try { spawn('sh', ['-c', cmd], { detached: true, stdio: 'ignore' }).unref(); } catch { /* ignore */ }
+    const spawnCwd = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
+    try {
+      const cp = spawn('sh', ['-c', cmd], { detached: true, stdio: 'ignore', cwd: spawnCwd, env });
+      cp.on('error', () => undefined);
+      cp.unref();
+    } catch { /* fail open: notification command spawn failed */ }
   }
   if (!jobs.length && !cfg.command?.enabled) return;
   await Promise.allSettled(jobs);
@@ -3130,10 +3193,84 @@ async function notify(payload, roots) {
 }
 
 // ---------- main ----------
-const LIFECYCLE_HOOK_EVENTS = new Set([
+export const LIFECYCLE_HOOK_EVENTS = new Set([
   'session-start', 'pre-invocation', 'user-prompt-submit', 'pre-tool-use', 'post-tool-use',
   'subagent-start', 'subagent-stop', 'pre-compact', 'post-compact', 'stop',
 ]);
+
+export async function dispatchLifecycleHook({
+  event = '',
+  rawArgs = [],
+  rawBody = '',
+  cwd = process.cwd(),
+  env = process.env,
+  trustedEnv = null,
+  hookScriptPath = '',
+  callerPid = 0,
+  runtimeDir: explicitRuntimeDir = '',
+} = {}) {
+  const ev = String(event || '').trim().toLowerCase();
+  const args = Array.isArray(rawArgs) ? rawArgs : [];
+  const reqEnv = env || process.env;
+  const reqCwd = cwd || process.cwd();
+  const scriptPath = hookScriptPath || fileURLToPath(import.meta.url);
+  const normEvent = normalizeLifecycleEvent(ev);
+  const rawPayload = parseJson(rawBody);
+  const host = detectHost(rawPayload, reqEnv, args);
+  const payload = normalizeLifecyclePayload(rawPayload, host);
+  const reqOpts = { host, env: reqEnv, ...(trustedEnv ? { trustedEnv } : {}), argv: args, cwd: reqCwd, callerPid, runtimeDir: explicitRuntimeDir };
+  let result = {};
+  try {
+    if (normEvent === 'session-start') result = sessionStart(payload, reqOpts);
+    else if (normEvent === 'pre-invocation') result = preInvocation(payload, reqOpts);
+    else if (normEvent === 'pre-tool-use') result = preToolUse(payload, { ...reqOpts, guardScope: parseGuardScope(args) });
+    else if (normEvent === 'stop') result = await stop(payload, reqOpts);
+    if (host !== 'antigravity') {
+      const pluginRoot = resolvePluginRoot(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), reqEnv);
+      const bundleRoot = resolveBundleRoot(scriptPath, pluginRoot, reqEnv);
+      const extra = [];
+      const desktopOpts = Number.isInteger(callerPid) && callerPid > 1 ? { callerPid } : {};
+      if (normEvent === 'session-start') {
+        const drift = checkHostBundleDrift(pluginRoot, { bundleRoot, env: reqEnv });
+        if (drift) extra.push(drift);
+        const roots = workspaceRoots(payload, reqOpts);
+        if (host === 'claude' && !hasClaudeRulesFile(roots, reqEnv)) extra.push(buildCompactClaudeContract());
+        if (isDesktopAppSession(host, rawPayload, reqEnv, desktopOpts)) {
+          const hud = await ensureDesktopHudDaemon({ host, workspace: roots[0] || reqCwd, pluginRoot, env: reqEnv, argv1: scriptPath, runtimeDir: explicitRuntimeDir });
+          if (hud?.message) extra.push(hud.message);
+        }
+      } else if (normEvent === 'pre-invocation' && isDesktopAppSession(host, rawPayload, reqEnv, desktopOpts)) {
+        const invRoots = workspaceRoots(payload, reqOpts);
+        const ws = invRoots[0] || reqCwd;
+        const txt = String(payload.lastUserInput || payload.last_user_input || payload.prompt || rawPayload?.prompt || '');
+        const hudAsk = detectSkills(txt, { disabledSkills: loadDisabledSkills(invRoots, reqOpts) }).includes('hud')
+          || (result.injectSteps || []).some((s) => String(s?.systemMessage?.systemMessage || '').includes('$hud'));
+        if (hudAsk || !fs.existsSync(desktopHudRegistryFile(ws, explicitRuntimeDir || reqEnv.OMAGY_RUNTIME_DIR || '', { env: reqEnv }))) {
+          const hud = await ensureDesktopHudDaemon({ host, workspace: ws, pluginRoot, env: reqEnv, argv1: scriptPath, runtimeDir: explicitRuntimeDir });
+          if (hud?.message) extra.push(hud.message);
+        }
+      }
+      result = serializeHookOutcome(ev, result, host, {
+        extraMessages: extra,
+        codexVersion: host === 'codex' ? resolveCodexVersion(rawPayload, reqEnv, bundleRoot) : '',
+      });
+    }
+  } catch (err) { /* fail open: log hook failure and emit safe fallback JSON */
+    const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+    process.stderr.write(`[oh-my-agy] hook ${ev} failed open: ${msg}\n`);
+    try {
+      const roots = workspaceRoots(payload, reqOpts);
+      const logDir = omagyLogsDir(roots[0] || reqCwd, reqOpts);
+      if (reqEnv.OMAGY_ROOT || reqEnv.OMAGY_STATE_ROOT || fs.existsSync(logDir)) {
+        appendJsonlRecord(path.join(logDir, 'hook-errors.jsonl'), { at: new Date().toISOString(), event: ev, error: msg });
+      }
+    } catch { /* fail open: ignore hook error log write failure */ }
+    result = host === 'antigravity'
+      ? (normEvent === 'stop' ? { decision: 'stop' } : (normEvent === 'pre-tool-use' ? { decision: 'ask' } : {}))
+      : {};
+  }
+  return result;
+}
 
 async function main() {
   const event = (process.argv[2] || '').toLowerCase();
@@ -3145,58 +3282,15 @@ async function main() {
   }
   const normEvent = normalizeLifecycleEvent(event);
   const stdinLimit = normEvent === 'pre-tool-use' ? Infinity : 1024 * 1024;
-  const rawPayload = parseJson(readStdin({ maxBytes: stdinLimit }));
-  const host = detectHost(rawPayload, process.env, rawArgs);
-  const payload = normalizeLifecyclePayload(rawPayload, host);
-  let result = {};
-  try {
-    if (normEvent === 'session-start') result = sessionStart(payload);
-    else if (normEvent === 'pre-invocation') result = preInvocation(payload);
-    else if (normEvent === 'pre-tool-use') result = preToolUse(payload, { guardScope: parseGuardScope(rawArgs) });
-    else if (normEvent === 'stop') result = await stop(payload);
-    if (host !== 'antigravity') {
-      const pluginRoot = resolvePluginRoot(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), process.env);
-      const bundleRoot = resolveBundleRoot(process.argv[1], pluginRoot);
-      const extra = [];
-      if (normEvent === 'session-start') {
-        const drift = checkHostBundleDrift(pluginRoot, { bundleRoot });
-        if (drift) extra.push(drift);
-        const roots = workspaceRoots(payload);
-        if (host === 'claude' && !hasClaudeRulesFile(roots)) extra.push(buildCompactClaudeContract());
-        if (isDesktopAppSession(host, rawPayload, process.env)) {
-          const hud = await ensureDesktopHudDaemon({ host, workspace: roots[0] || process.cwd(), pluginRoot, env: process.env, argv1: process.argv[1] });
-          if (hud?.message) extra.push(hud.message);
-        }
-      } else if (normEvent === 'pre-invocation' && isDesktopAppSession(host, rawPayload, process.env)) {
-        const invRoots = workspaceRoots(payload);
-        const ws = invRoots[0] || process.cwd();
-        const txt = String(payload.lastUserInput || payload.last_user_input || payload.prompt || rawPayload?.prompt || '');
-        const hudAsk = detectSkills(txt, { disabledSkills: loadDisabledSkills(invRoots) }).includes('hud')
-          || (result.injectSteps || []).some((s) => String(s?.systemMessage?.systemMessage || '').includes('$hud'));
-        if (hudAsk || !fs.existsSync(desktopHudRegistryFile(ws))) {
-          const hud = await ensureDesktopHudDaemon({ host, workspace: ws, pluginRoot, env: process.env, argv1: process.argv[1] });
-          if (hud?.message) extra.push(hud.message);
-        }
-      }
-      result = serializeHookOutcome(event, result, host, {
-        extraMessages: extra,
-        codexVersion: host === 'codex' ? resolveCodexVersion(rawPayload, process.env, bundleRoot) : '',
-      });
-    }
-  } catch (err) { /* fail open: log hook failure and emit safe fallback JSON */
-    const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-    process.stderr.write(`[oh-my-agy] hook ${event} failed open: ${msg}\n`);
-    try {
-      const roots = workspaceRoots(payload);
-      const logDir = omagyLogsDir(roots[0] || process.cwd());
-      if (process.env.OMAGY_ROOT || process.env.OMAGY_STATE_ROOT || fs.existsSync(logDir)) {
-        appendJsonlRecord(path.join(logDir, 'hook-errors.jsonl'), { at: new Date().toISOString(), event, error: msg });
-      }
-    } catch { /* fail open: ignore hook error log write failure */ }
-    result = host === 'antigravity'
-      ? (normEvent === 'stop' ? { decision: 'stop' } : (normEvent === 'pre-tool-use' ? { decision: 'ask' } : {}))
-      : {};
-  }
+  const rawBody = readStdin({ maxBytes: stdinLimit });
+  const result = await dispatchLifecycleHook({
+    event,
+    rawArgs,
+    rawBody,
+    cwd: process.cwd(),
+    env: process.env,
+    hookScriptPath: process.argv[1] || fileURLToPath(import.meta.url),
+  });
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 

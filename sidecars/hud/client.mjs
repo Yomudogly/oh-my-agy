@@ -25,6 +25,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     let latestData = null;
     let lastSnapshotDigest = '';
     let activeEventSource = null;
+    const dirtyViews = new Set(ALLOWED);
 
     async function hudFetch(url, opts = {}) {
       const sidecarBridge = !token && window.sidecar && typeof window.sidecar.fetch === 'function' ? window.sidecar : null;
@@ -2186,6 +2187,11 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         }
       });
       hasMountedInitialTab = true;
+      if (latestData && dirtyViews.has(activeView)) {
+        const st = captureUiState();
+        renderView(activeView, latestData, false);
+        restoreUiState(didSwitch ? { ...st, focusInfo: null } : st);
+      }
       syncUrlState();
       syncSlidingTabPill(document.getElementById('main-tab-bar'), !didSwitch);
       requestAnimationFrame(() => {
@@ -2348,13 +2354,13 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       } else if (act.type === 'skill') {
         skillSearch = String(act.target || '');
         skillCategory = 'All';
+        dirtyViews.add('skills');
         setTab('skills');
-        if (latestData) renderSkills(latestData);
       } else if (act.type === 'subagent') {
         subagentSearch = String(act.target || '');
         subagentLane = 'All';
+        dirtyViews.add('subagents');
         setTab('subagents');
-        if (latestData) renderSubagents(latestData);
       } else if (act.type === 'artifact') {
         if (String(act.target || '').endsWith('.json')) {
           window.openJsonReceiptDrawer(act.target, act.title || act.target, act.kind || 'receipt');
@@ -2525,6 +2531,11 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         ? ('[OMA] Routed $' + freshRt.skills.join(', $') + ' (planning)')
         : (data.statusLine || '[OMA] No active modes');
       if (!forceRender && data.digest && data.digest === lastSnapshotDigest) {
+        if (dirtyViews.has(activeView)) {
+          const uiState = captureUiState();
+          renderView(activeView, data, true);
+          restoreUiState(uiState);
+        }
         return;
       }
       lastSnapshotDigest = data.digest || '';
@@ -2535,6 +2546,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
 
     async function loadSnapshot(forceRender = false) {
       if (!forceRender && document.visibilityState === 'hidden') return;
+      if (!forceRender && activeEventSource && activeEventSource.readyState === 1) return;
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
       try {
@@ -2560,18 +2572,17 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
 
     window.navigateToWikiSlug = function(slug) {
       if (!slug) return;
-      if (document.getElementById('artifact-drawer').classList.contains('is-open')) {
+      const drawerEl = document.getElementById('artifact-drawer');
+      if (drawerEl && drawerEl.classList.contains('is-open')) {
         window.closeArtifactDrawer();
       }
       const nextSlug = String(slug);
       if (nextSlug !== selectedWikiSlug) pendingWikiDocTransition = true;
       selectedWikiSlug = nextSlug;
       wikiCategory = 'All';
+      dirtyViews.add('wiki');
       setTab('wiki');
       if (latestData) {
-        const st = captureUiState();
-        renderWiki(latestData);
-        restoreUiState(st);
         focusMindMapOnSlug(selectedWikiSlug);
       }
     };
@@ -2772,7 +2783,6 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     }
 
     function renderOverview(data) {
-      syncWorkspaceSwitcher(data);
       const scopes = Array.isArray(data.trackedScopes) && data.trackedScopes.length
         ? data.trackedScopes
         : [{ scope: '.', path: data.workspace }];
@@ -4074,12 +4084,44 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       window.setSubagentLane('All');
     };
 
+    function renderView(viewName, data, allowEditDefer = false) {
+      if (!data) return false;
+      if (viewName === 'overview') {
+        renderOverview(data);
+        dirtyViews.delete('overview');
+        return true;
+      }
+      if (viewName === 'workflows') {
+        if (allowEditDefer && isEditingInContainer('view-workflows')) return false;
+        renderWorkflows(data);
+        dirtyViews.delete('workflows');
+        return true;
+      }
+      if (viewName === 'skills') {
+        if (allowEditDefer && isEditingInContainer('view-skills')) return false;
+        renderSkills(data);
+        dirtyViews.delete('skills');
+        return true;
+      }
+      if (viewName === 'subagents') {
+        if (allowEditDefer && isEditingInContainer('view-subagents')) return false;
+        renderSubagents(data);
+        dirtyViews.delete('subagents');
+        return true;
+      }
+      if (viewName === 'wiki') {
+        if (allowEditDefer && isEditingInContainer('view-wiki')) return false;
+        renderWiki(data);
+        dirtyViews.delete('wiki');
+        return true;
+      }
+      return false;
+    }
+
     function render(data) {
-      renderOverview(data);
-      if (!isEditingInContainer('view-workflows')) renderWorkflows(data);
-      if (!isEditingInContainer('view-skills')) renderSkills(data);
-      if (!isEditingInContainer('view-subagents')) renderSubagents(data);
-      if (!isEditingInContainer('view-wiki')) renderWiki(data);
+      syncWorkspaceSwitcher(data);
+      ALLOWED.forEach((v) => dirtyViews.add(v));
+      renderView(activeView, data, true);
       requestAnimationFrame(() => syncAllSlidingPills(true));
     }
 

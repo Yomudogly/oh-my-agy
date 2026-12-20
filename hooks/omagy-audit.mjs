@@ -543,39 +543,304 @@ export function runDocsDrift(rootDir = process.cwd(), opts = {}) {
   if (checkGitStaleness && linkedRepoPairs.length > 0) {
     let isGitRepo = false;
     let isShallow = false;
+    let showPrefix = '';
     const shallowBoundaries = new Set();
     try {
-      isGitRepo = gitOut(absRoot, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
+      const revOut = gitOut(absRoot, ['rev-parse', '--is-inside-work-tree', '--is-shallow-repository', '--git-path', 'shallow', '--show-prefix']);
+      const revLines = revOut.split(/\r?\n/);
+      isGitRepo = (revLines[0] || '').trim() === 'true';
       if (isGitRepo) {
-        isShallow = gitOut(absRoot, ['rev-parse', '--is-shallow-repository']).trim() === 'true';
-        if (isShallow) {
-          const shallowRel = gitOut(absRoot, ['rev-parse', '--git-path', 'shallow']).trim();
-          const shallowAbs = shallowRel ? path.resolve(absRoot, shallowRel) : '';
-          if (shallowAbs && isFile(shallowAbs)) {
+        isShallow = (revLines[1] || '').trim() === 'true';
+        const shallowRel = (revLines[2] || '').trim();
+        showPrefix = (revLines[3] || '').replace(/\r$/, '');
+        if (isShallow && shallowRel) {
+          const shallowAbs = path.resolve(absRoot, shallowRel);
+          if (isFile(shallowAbs)) {
             for (const line of readUtf8(shallowAbs).split(/\r?\n/)) {
               const sha = line.trim();
-              if (/^[0-9a-f]{40}$/i.test(sha)) shallowBoundaries.add(sha.toLowerCase());
+              if (/^[0-9a-f]{40,64}$/i.test(sha)) shallowBoundaries.add(sha.toLowerCase());
             }
           }
         }
       }
     } catch { /* fail open: non-git workspace */ }
+
+    const shallowUnknown = isShallow && shallowBoundaries.size === 0;
+    const parentsMap = new Map();
+    let headSha = '';
+    let firstMergeSha = '';
+    let oldestLinearSha = '';
+    let parentsTruncated = false;
+    let hasHead = false;
+    if (isGitRepo && !shallowUnknown) {
+      try {
+        const rlOut = gitOut(absRoot, ['rev-list', '--parents', '--max-count=20000', 'HEAD'], { maxBuffer: 32 * 1024 * 1024 });
+        let commitCount = 0;
+        const HEX_SHA_RE = /^[0-9a-f]{40,64}$/i;
+        for (const line of rlOut.split(/\r?\n/)) {
+          if (!line) continue;
+          commitCount += 1;
+          const parts = line.split(' ');
+          const sha = parts[0];
+          if (!HEX_SHA_RE.test(sha)) continue;
+          if (!headSha) headSha = sha;
+          parentsMap.set(sha, parts.slice(1).filter((p) => HEX_SHA_RE.test(p)));
+        }
+        hasHead = Boolean(headSha);
+        parentsTruncated = commitCount >= 20000;
+        let cur = headSha;
+        const seenLinear = new Set();
+        while (cur && !seenLinear.has(cur)) {
+          seenLinear.add(cur);
+          const ps = parentsMap.get(cur);
+          if (!ps) break;
+          if (ps.length >= 2) { firstMergeSha = cur; break; }
+          oldestLinearSha = cur;
+          if (ps.length === 0) break;
+          const next = ps[0];
+          if (!parentsMap.has(next)) break;
+          cur = next;
+        }
+      } catch { /* fail open: unborn HEAD or unreadable git history */ }
+    }
+
     const lastCommitCache = new Map();
+    const needed = [];
+    const neededSet = new Set();
+    for (const { doc, target } of linkedRepoPairs) {
+      if (!neededSet.has(doc)) { neededSet.add(doc); needed.push(doc); }
+      if (!neededSet.has(target)) { neededSet.add(target); needed.push(target); }
+    }
+    const safeForBatch = needed.length > 0 && needed.every((p) => !/[\x00\x1e]/.test(p));
+    const normalizeLogPath = (rawTok) => {
+      if (!rawTok) return '';
+      let p = rawTok.startsWith('\n') ? rawTok.slice(1) : rawTok;
+      if (!p) return '';
+      if (showPrefix) {
+        if (!p.startsWith(showPrefix)) return '';
+        p = p.slice(showPrefix.length);
+      }
+      return neededSet.has(p) ? p : '';
+    };
+    const scanBatchedLog = (logArgs, targetMap) => {
+      try {
+        const logOut = gitOut(absRoot, logArgs, { maxBuffer: 32 * 1024 * 1024 });
+        const recs = logOut.split('\x1e');
+        const commitsSeen = recs.length - 1;
+        for (let i = 1; i < recs.length; i += 1) {
+          const toks = recs[i].split('\x00');
+          const sha = (toks[0] || '').trim();
+          if (!sha) continue;
+          for (let j = 1; j < toks.length; j += 1) {
+            const p = normalizeLogPath(toks[j]);
+            if (p && !targetMap.has(p)) targetMap.set(p, sha);
+          }
+          if (targetMap.size === neededSet.size) break;
+        }
+        return commitsSeen;
+      } catch { /* fail open: fallback to targeted per-file git log -1 */ return -1; }
+    };
+
+    let batchComplete = false;
+    if (isGitRepo && hasHead && safeForBatch && !shallowUnknown) {
+      if (!firstMergeSha && !parentsTruncated) {
+        const commitsSeen = scanBatchedLog([
+          '-c', 'core.quotepath=false', 'log', '--cc', '--no-renames',
+          '--format=%x1e%H%x00', '--name-only', '-z', '--max-count=5000', '--', ...needed,
+        ], lastCommitCache);
+        if (commitsSeen >= 0 && commitsSeen < 5000) batchComplete = true;
+      } else if (!firstMergeSha && parentsTruncated) {
+        if (oldestLinearSha && oldestLinearSha !== headSha) {
+          scanBatchedLog([
+            '-c', 'core.quotepath=false', 'log', '--cc', '--no-renames',
+            '--format=%x1e%H%x00', '--name-only', '-z', '--max-count=5000',
+            `${oldestLinearSha}..HEAD`, '--', ...needed,
+          ], lastCommitCache);
+        }
+      } else if (firstMergeSha) {
+        const firstSpineTouch = new Map();
+        const fpCommitsSeen = scanBatchedLog([
+          '-c', 'core.quotepath=false', 'log', '--first-parent', '-m', '--no-renames',
+          '--format=%x1e%H%x00', '--name-only', '-z', '--max-count=5000', '--', ...needed,
+        ], firstSpineTouch);
+        const fpComplete = fpCommitsSeen >= 0 && fpCommitsSeen < 5000;
+        const mergeTargets = new Map();
+        let mergeFileCount = 0;
+        for (const f of needed) {
+          const sha = firstSpineTouch.get(f);
+          if (!sha) {
+            if (fpComplete) lastCommitCache.set(f, '');
+            continue;
+          }
+          const ps = parentsMap.get(sha);
+          if (ps && ps.length <= 1) {
+            lastCommitCache.set(f, sha);
+          } else if (ps && ps.length >= 2) {
+            let list = mergeTargets.get(sha);
+            if (!list) { list = []; mergeTargets.set(sha, list); }
+            list.push(f);
+            mergeFileCount += 1;
+          }
+        }
+        if (mergeFileCount > 0) {
+          const ancestorsOf = (start) => {
+            const s = new Set([start]);
+            const q = [start];
+            let qh = 0;
+            while (qh < q.length) {
+              const c = q[qh++];
+              const ps = parentsMap.get(c);
+              if (!ps) continue;
+              for (const p of ps) {
+                if (!s.has(p)) { s.add(p); q.push(p); }
+              }
+            }
+            return s;
+          };
+          const diffedCommits = new Set();
+          const edges = [];
+          const addCommitEdges = (sha) => {
+            if (diffedCommits.has(sha) || !parentsMap.has(sha)) return;
+            const ps = parentsMap.get(sha);
+            if (ps.length >= 2 && new Set(ps).size !== ps.length) return;
+            diffedCommits.add(sha);
+            if (ps.length === 0) edges.push({ sha, parent: '' });
+            else {
+              for (const p of ps) edges.push({ sha, parent: p });
+            }
+          };
+          for (const m of mergeTargets.keys()) {
+            if (diffedCommits.size >= 4000 || edges.length >= 6000) break;
+            const ps = parentsMap.get(m);
+            addCommitEdges(m);
+            const p1Anc = ancestorsOf(ps[0]);
+            const q = [];
+            const seen = new Set();
+            for (let k = 1; k < ps.length; k += 1) q.push(ps[k]);
+            let qh = 0;
+            while (qh < q.length && diffedCommits.size < 4000 && edges.length < 6000) {
+              const c = q[qh++];
+              if (seen.has(c) || p1Anc.has(c) || !parentsMap.has(c)) continue;
+              seen.add(c);
+              addCommitEdges(c);
+              for (const p of parentsMap.get(c) || []) q.push(p);
+            }
+          }
+          if (edges.length > 0 && edges.length <= Math.max(400, 200 * mergeFileCount)) {
+            try {
+              const dtInput = `${edges.map((e) => (e.parent ? `${e.sha} ${e.parent}` : e.sha)).join('\n')}\n`;
+              const dtOut = gitOut(absRoot, [
+                '-c', 'core.quotepath=false', 'diff-tree', '--stdin', '-r', '--root', '--no-renames', '--always',
+                '--format=%x1e%H%x00', '--name-only', '-z', '--', ...needed,
+              ], { input: dtInput, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
+              const dtRecs = dtOut.split('\x1e');
+              if (dtRecs.length - 1 === edges.length) {
+                const changedMap = new Map();
+                let aligned = true;
+                for (let i = 0; i < edges.length; i += 1) {
+                  const toks = dtRecs[i + 1].split('\x00');
+                  if ((toks[0] || '').trim() !== edges[i].sha) { aligned = false; break; }
+                  let set = null;
+                  for (let j = 1; j < toks.length; j += 1) {
+                    const p = normalizeLogPath(toks[j]);
+                    if (p) {
+                      if (!set) set = new Set();
+                      set.add(p);
+                    }
+                  }
+                  if (set) changedMap.set(`${edges[i].sha}:${edges[i].parent}`, set);
+                }
+                if (aligned) {
+                  for (const [m, files] of mergeTargets) {
+                    for (const f of files) {
+                      let cur = m;
+                      let ans = null;
+                      const guard = new Set();
+                      while (cur && !guard.has(cur)) {
+                        guard.add(cur);
+                        if (!diffedCommits.has(cur) || !parentsMap.has(cur)) { ans = null; break; }
+                        const ps = parentsMap.get(cur);
+                        if (ps.length === 0) {
+                          const s = changedMap.get(`${cur}:`);
+                          ans = s && s.has(f) ? cur : '';
+                          break;
+                        }
+                        if (ps.length === 1) {
+                          const s = changedMap.get(`${cur}:${ps[0]}`);
+                          if (s && s.has(f)) { ans = cur; break; }
+                          cur = ps[0];
+                          continue;
+                        }
+                        let next = '';
+                        for (const p of ps) {
+                          const s = changedMap.get(`${cur}:${p}`);
+                          if (!s || !s.has(f)) { next = p; break; }
+                        }
+                        if (!next) { ans = cur; break; }
+                        cur = next;
+                      }
+                      if (ans !== null) lastCommitCache.set(f, ans);
+                    }
+                  }
+                }
+              }
+            } catch { /* fail open: fallback to targeted per-file git log -1 */ }
+          }
+        }
+      }
+    }
+
     const lastCommitOf = (relPath) => {
       if (lastCommitCache.has(relPath)) return lastCommitCache.get(relPath);
-      let sha = '';
-      if (isGitRepo) {
-        try { sha = gitOut(absRoot, ['log', '-1', '--format=%H', '--', relPath]).trim(); } catch { /* fail open: untracked or unreadable git log */ }
+      if (batchComplete || !isGitRepo || !hasHead) {
+        lastCommitCache.set(relPath, '');
+        return '';
       }
+      let sha = '';
+      try { sha = gitOut(absRoot, ['log', '-1', '--format=%H', '--', relPath]).trim(); } catch { /* fail open: untracked or unreadable git log */ }
       lastCommitCache.set(relPath, sha);
       return sha;
     };
+    const ancCache = new Map();
     const isAncestor = (anc, desc) => {
-      try { gitOut(absRoot, ['merge-base', '--is-ancestor', anc, desc]); return true; } catch { /* fail open: not ancestor or divergent */ return false; }
+      if (anc === desc) return true;
+      const key = `${anc}:${desc}`;
+      if (ancCache.has(key)) return ancCache.get(key);
+      let found = false;
+      let hitTruncation = false;
+      if (parentsMap.has(desc)) {
+        const visited = new Set([desc]);
+        const queue = [desc];
+        let head = 0;
+        while (head < queue.length) {
+          const cur = queue[head++];
+          const ps = parentsMap.get(cur);
+          if (!ps) continue;
+          for (const p of ps) {
+            if (p === anc) { found = true; break; }
+            if (!visited.has(p)) {
+              if (parentsMap.has(p)) {
+                visited.add(p);
+                queue.push(p);
+              } else {
+                hitTruncation = true;
+              }
+            }
+          }
+          if (found) break;
+        }
+      } else {
+        hitTruncation = true;
+      }
+      if (!found && hitTruncation && /^[0-9a-f]{40,64}$/i.test(anc) && /^[0-9a-f]{40,64}$/i.test(desc)) {
+        try { gitOut(absRoot, ['merge-base', '--is-ancestor', anc, desc]); found = true; } catch { /* fail open: not ancestor or divergent */ found = false; }
+      }
+      ancCache.set(key, found);
+      return found;
     };
     gitStaleness = linkedRepoPairs.map(({ doc, target }) => {
       if (!isGitRepo) return { doc, target, status: "can't tell", docCommit: '', targetCommit: '' };
-      if (isShallow && shallowBoundaries.size === 0) return { doc, target, status: "can't tell", docCommit: '', targetCommit: '' };
+      if (shallowUnknown) return { doc, target, status: "can't tell", docCommit: '', targetCommit: '' };
       const docCommit = lastCommitOf(doc);
       const targetCommit = lastCommitOf(target);
       if (!docCommit || !targetCommit) return { doc, target, status: "can't tell", docCommit, targetCommit };
@@ -691,14 +956,156 @@ export function runCoverageMap(rootDir = process.cwd()) {
     }
   }
 
+  const escRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const buildWordTrieRegex = (words) => {
+    const root = Object.create(null);
+    for (const w of words) {
+      let node = root;
+      for (let i = 0; i < w.length; i += 1) {
+        const ch = w[i];
+        node = node[ch] || (node[ch] = Object.create(null));
+      }
+      node[''] = true;
+    }
+    const emit = (node) => {
+      let prefix = '';
+      let cur = node;
+      while (true) {
+        const keys = Object.keys(cur).filter((k) => k !== '');
+        const isEnd = Boolean(cur['']);
+        if (!keys.length) return prefix;
+        if (keys.length === 1 && !isEnd) {
+          prefix += keys[0];
+          cur = cur[keys[0]];
+          continue;
+        }
+        const parts = keys.map((k) => k + emit(cur[k]));
+        if (parts.length === 1) return prefix + (isEnd ? `(?:${parts[0]})?` : parts[0]);
+        return prefix + `(?:${parts.join('|')})${isEnd ? '?' : ''}`;
+      }
+    };
+    return new RegExp(`\\b(?:${emit(root)})\\b`, 'g');
+  };
+
+  const extractInteriorWordTokens = (filePath) => {
+    const tokens = [];
+    const wordRe = /\w+/g;
+    let m;
+    while ((m = wordRe.exec(filePath)) !== null) {
+      if (m.index > 0 && m.index + m[0].length < filePath.length) tokens.push(m[0]);
+    }
+    return tokens;
+  };
+
+  const modPlans = new Map();
+  const getModPlan = (mod) => {
+    let plan = modPlans.get(mod);
+    if (plan !== undefined) return plan;
+    const stem = mod.baseNoExt.replace(/[^A-Za-z0-9._-]/g, '');
+    if (!stem) {
+      modPlans.set(mod, null);
+      return null;
+    }
+    const edgePunct = /^[^\w]|[^\w]$/.test(stem);
+    const stemTokens = edgePunct ? null : stem.match(/\w+/g);
+    const branch1Subsumed = !edgePunct && stem === mod.baseNoExt && mod.file.includes('/') && path.extname(mod.file).startsWith('.');
+    const fileInteriorTokens = branch1Subsumed ? null : extractInteriorWordTokens(mod.file);
+    plan = { stem, edgePunct, stemTokens, branch1Subsumed, fileInteriorTokens };
+    modPlans.set(mod, plan);
+    return plan;
+  };
+
+  let tokenIndex = null;
+  const getTokenIndex = () => {
+    if (tokenIndex) return tokenIndex;
+    tokenIndex = new Map();
+    for (let i = 0; i < sourceModules.length; i += 1) {
+      const mod = sourceModules[i];
+      if (typeof cov.byFile.get(mod.file) === 'number') continue;
+      const plan = getModPlan(mod);
+      if (!plan) continue;
+      if (plan.stemTokens) {
+        for (let j = 0; j < plan.stemTokens.length; j += 1) {
+          if (!tokenIndex.has(plan.stemTokens[j])) tokenIndex.set(plan.stemTokens[j], new Set());
+        }
+      }
+      if (plan.fileInteriorTokens) {
+        for (let j = 0; j < plan.fileInteriorTokens.length; j += 1) {
+          if (!tokenIndex.has(plan.fileInteriorTokens[j])) tokenIndex.set(plan.fileInteriorTokens[j], new Set());
+        }
+      }
+    }
+    if (tokenIndex.size === 0 || testContents.length === 0) return tokenIndex;
+    const scanRe = tokenIndex.size <= 4000 ? buildWordTrieRegex(tokenIndex.keys()) : /\w+/g;
+    for (let i = 0; i < testContents.length; i += 1) {
+      const words = testContents[i].body.match(scanRe);
+      if (!words) continue;
+      for (let j = 0; j < words.length; j += 1) {
+        const bucket = tokenIndex.get(words[j]);
+        if (bucket !== undefined) bucket.add(i);
+      }
+    }
+    return tokenIndex;
+  };
+
+  const hasTokenCandidateMatch = (tokens, predicate) => {
+    const idx = getTokenIndex();
+    const buckets = [];
+    const seen = tokens.length > 1 ? new Set() : null;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (seen) {
+        if (seen.has(tok)) continue;
+        seen.add(tok);
+      }
+      const bucket = idx.get(tok);
+      if (!bucket || bucket.size === 0) return false;
+      buckets.push(bucket);
+    }
+    if (!buckets.length) return false;
+    if (buckets.length > 1) buckets.sort((a, b) => a.size - b.size);
+    const smallest = buckets[0];
+    if (buckets.length === 1) {
+      for (const testIdx of smallest) {
+        if (predicate(testContents[testIdx])) return true;
+      }
+      return false;
+    }
+    outer: for (const testIdx of smallest) {
+      for (let b = 1; b < buckets.length; b += 1) {
+        if (!buckets[b].has(testIdx)) continue outer;
+      }
+      if (predicate(testContents[testIdx])) return true;
+    }
+    return false;
+  };
+
   const uncoveredModules = [];
   let coveredCount = 0;
   for (const mod of sourceModules) {
     const covPct = cov.byFile.get(mod.file);
-    const stem = mod.baseNoExt.replace(/[^A-Za-z0-9._-]/g, '');
-    const stemRe = stem ? new RegExp(`\\b${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) : null;
-    const matchingTests = testContents.filter((t) => stemRe && (t.body.includes(mod.file) || t.body.includes(mod.baseNoExt) && stemRe.test(t.body))).map((t) => t.rel);
-    const hasCoverage = typeof covPct === 'number' ? covPct > 0 : matchingTests.length > 0;
+    let hasCoverage = false;
+    if (typeof covPct === 'number') {
+      hasCoverage = covPct > 0;
+    } else if (testContents.length > 0) {
+      const plan = getModPlan(mod);
+      if (plan) {
+        const stemRe = new RegExp(`\\b${escRegex(plan.stem)}\\b`);
+        const matchesStem = (t) => t.body.includes(mod.baseNoExt) && stemRe.test(t.body);
+        if (plan.edgePunct || !plan.stemTokens || plan.stemTokens.length === 0) {
+          hasCoverage = testContents.some(matchesStem);
+        } else {
+          hasCoverage = hasTokenCandidateMatch(plan.stemTokens, matchesStem);
+        }
+        if (!hasCoverage && !plan.branch1Subsumed) {
+          if (plan.fileInteriorTokens && plan.fileInteriorTokens.length > 0) {
+            hasCoverage = hasTokenCandidateMatch(plan.fileInteriorTokens, (t) => t.body.includes(mod.file));
+          } else {
+            hasCoverage = testContents.some((t) => t.body.includes(mod.file));
+          }
+        }
+      }
+    }
     if (hasCoverage) {
       coveredCount += 1;
     } else {

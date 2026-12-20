@@ -111,18 +111,24 @@ export function detectHost(payload = {}, env = process.env, argv = process.argv.
   return 'antigravity';
 }
 
-const DESKTOP_ANCESTOR_CACHE = new Map();
+export const DESKTOP_ANCESTOR_CACHE = new Map();
+const DESKTOP_ANCESTOR_CACHE_MAX = 64;
+const DESKTOP_ANCESTOR_MAX_HOPS = 6;
+const DESKTOP_ANCESTOR_TTL_MS = 5_000;
 
-function hasDesktopAppAncestor(host) {
+export function hasDesktopAppAncestor(host, callerPid = process.ppid) {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return false;
-  const key = `${host}:${process.ppid}`;
-  if (DESKTOP_ANCESTOR_CACHE.has(key)) return DESKTOP_ANCESTOR_CACHE.get(key);
+  const startPid = Number.isInteger(callerPid) && callerPid > 1 ? callerPid : process.ppid;
+  const key = `${host}:${startPid}`;
+  const now = Date.now();
+  const cached = DESKTOP_ANCESTOR_CACHE.get(key);
+  if (cached && (now - cached.at) < DESKTOP_ANCESTOR_TTL_MS) return cached.found;
   let found = false;
-  let pid = process.ppid;
-  for (let hop = 0; hop < 5 && Number.isInteger(pid) && pid > 1; hop += 1) {
+  let pid = startPid;
+  for (let hop = 0; hop < DESKTOP_ANCESTOR_MAX_HOPS && Number.isInteger(pid) && pid > 1; hop += 1) {
     let line = '';
     try {
-      line = execFileSync('ps', ['-o', 'ppid=,command=', '-p', String(pid)], { encoding: 'utf8', timeout: 250 }).trim();
+      line = execFileSync('ps', ['-o', 'ppid=,command=', '-p', String(pid)], { encoding: 'utf8', timeout: 250, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     } catch { /* fail open: ps unavailable or ancestor exited */
       break;
     }
@@ -145,12 +151,17 @@ function hasDesktopAppAncestor(host) {
     if (!Number.isInteger(nextPid) || nextPid <= 1 || nextPid === pid) break;
     pid = nextPid;
   }
-  DESKTOP_ANCESTOR_CACHE.set(key, found);
+  while (DESKTOP_ANCESTOR_CACHE.size >= DESKTOP_ANCESTOR_CACHE_MAX) {
+    const oldest = DESKTOP_ANCESTOR_CACHE.keys().next().value;
+    if (oldest === undefined) break;
+    DESKTOP_ANCESTOR_CACHE.delete(oldest);
+  }
+  DESKTOP_ANCESTOR_CACHE.set(key, { found, at: now });
   return found;
 }
 
 /** Return true only for Claude Desktop App or Codex Desktop App sessions (never IDE/CLI/CI/Antigravity). */
-export function isDesktopAppSession(host, payload = {}, env = process.env) {
+export function isDesktopAppSession(host, payload = {}, env = process.env, opts = {}) {
   if (host !== 'claude' && host !== 'codex') return false;
   const e = env || {};
   const p = (payload && typeof payload === 'object') ? payload : {};
@@ -179,13 +190,17 @@ export function isDesktopAppSession(host, payload = {}, env = process.env) {
 
   if (e.OMAGY_DESKTOP_HUD === '1' || e.OMAGY_DESKTOP_HUD === 'true') return true;
 
+  const hasCallerPid = Number.isInteger(opts?.callerPid) && opts.callerPid > 1;
+  const allowAncestorCheck = (env === process.env || hasCallerPid) && !e.OMAGY_SELFTEST;
+  const ancestorPid = hasCallerPid ? opts.callerPid : process.ppid;
+
   if (host === 'claude') {
     if (
       e.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop'
       || bundleId === 'com.anthropic.claudefordesktop'
       || p.client === 'claude-desktop'
     ) return true;
-    return env === process.env && !e.OMAGY_SELFTEST && hasDesktopAppAncestor('claude');
+    return allowAncestorCheck && hasDesktopAppAncestor('claude', ancestorPid);
   }
   if (
     e.CODEX_DESKTOP === '1'
@@ -202,7 +217,7 @@ export function isDesktopAppSession(host, payload = {}, env = process.env) {
   ) {
     return true;
   }
-  return env === process.env && !e.OMAGY_SELFTEST && hasDesktopAppAncestor('codex');
+  return allowAncestorCheck && hasDesktopAppAncestor('codex', ancestorPid);
 }
 
 /** Compute deterministic loopback port: `daemon` in 47800..48799, `launch` in 48800..49799. */
@@ -216,10 +231,11 @@ export function computeDesktopHudPort(workspace = process.cwd(), opts = {}) {
 }
 
 /** Resolve UID-scoped isolated runtime directory (`OMAGY_RUNTIME_DIR` -> `XDG_RUNTIME_DIR/oh-my-agy` -> `tmpdir/oh-my-agy-<uid>`). */
-export function defaultRuntimeDir(runtimeRoot = '') {
+export function defaultRuntimeDir(runtimeRoot = '', env = process.env) {
   if (runtimeRoot) return path.resolve(String(runtimeRoot));
-  if (process.env.OMAGY_RUNTIME_DIR) return path.resolve(process.env.OMAGY_RUNTIME_DIR);
-  if (process.env.XDG_RUNTIME_DIR) return path.join(path.resolve(process.env.XDG_RUNTIME_DIR), 'oh-my-agy');
+  const e = env || process.env;
+  if (e.OMAGY_RUNTIME_DIR) return path.resolve(e.OMAGY_RUNTIME_DIR);
+  if (e.XDG_RUNTIME_DIR) return path.join(path.resolve(e.XDG_RUNTIME_DIR), 'oh-my-agy');
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
   return path.join(os.tmpdir(), `oh-my-agy-${uid}`);
 }
@@ -247,15 +263,16 @@ export function ensureSecureRuntimeDir(dirPath = defaultRuntimeDir()) {
 
 /** Return isolated 0o600 daemon registry path under runtimeDir() (matching OMAGY_RUNTIME_DIR). */
 export function desktopHudRegistryFile(workspace = process.cwd(), runtimeRoot = '', opts = {}) {
-  const baseDir = defaultRuntimeDir(runtimeRoot);
+  const baseDir = defaultRuntimeDir(runtimeRoot, opts?.env || process.env);
   const hash = crypto.createHash('sha256').update(canonWsPath(workspace)).digest('hex').slice(0, 16);
   const prefix = opts?.channel === 'launch' ? 'hud-desktop-launch-' : 'hud-desktop-';
   return path.join(baseDir, `${prefix}${hash}.json`);
 }
 
 /** Resolve bundle root from env or logical argv[1] path (never import.meta.url across symlinks). */
-export function resolveBundleRoot(argv1 = process.argv[1] || '', fallbackRoot = process.cwd()) {
-  if (process.env.OMAGY_BUNDLE_DIR) return path.resolve(process.env.OMAGY_BUNDLE_DIR);
+export function resolveBundleRoot(argv1 = process.argv[1] || '', fallbackRoot = process.cwd(), env = process.env) {
+  const e = env || process.env;
+  if (e.OMAGY_BUNDLE_DIR) return path.resolve(e.OMAGY_BUNDLE_DIR);
   if (argv1) return path.resolve(path.dirname(path.resolve(String(argv1))), '..');
   return path.resolve(fallbackRoot);
 }
@@ -264,7 +281,8 @@ export function resolveBundleRoot(argv1 = process.argv[1] || '', fallbackRoot = 
 export function defaultPluginDataDir(env = process.env) {
   const raw = String(env?.PLUGIN_DATA || '').trim();
   if (raw) return path.resolve(raw);
-  return path.join(os.homedir(), '.gemini', 'config', 'oh-my-agy');
+  const home = String(env?.HOME || '').trim() || os.homedir();
+  return path.join(home, '.gemini', 'config', 'oh-my-agy');
 }
 
 /** Resolve plugin root (`OMAGY_PLUGIN_ROOT` -> `PLUGIN_ROOT` if `plugin.json` exists -> `selfRoot`). */
@@ -308,13 +326,14 @@ export function formatSystemMessageStep(text, opts = {}) {
 
 /** Compare installed host-bundle.json metadata against canonical plugin.json version. */
 export function checkHostBundleDrift(canonicalRoot, opts = {}) {
-  const bundleRoot = opts.bundleRoot || resolveBundleRoot(opts.argv1, opts.fallbackRoot || canonicalRoot);
+  const env = opts.env || process.env;
+  const bundleRoot = opts.bundleRoot || resolveBundleRoot(opts.argv1, opts.fallbackRoot || canonicalRoot, env);
   const bundleMeta = readJsonSafe(path.join(bundleRoot, 'host-bundle.json'));
   if (!bundleMeta || typeof bundleMeta !== 'object') return null;
   const resolvedCanonical = (
     opts.canonicalRoot
     || (canonicalRoot && canonWsPath(canonicalRoot) !== canonWsPath(bundleRoot) ? canonicalRoot : '')
-    || process.env.OMAGY_PLUGIN_ROOT
+    || env.OMAGY_PLUGIN_ROOT
     || (typeof bundleMeta.pluginRoot === 'string' && bundleMeta.pluginRoot ? bundleMeta.pluginRoot : '')
     || canonicalRoot
   );
@@ -778,8 +797,10 @@ export function buildCompactClaudeContract() {
   ].join('\n');
 }
 
-export function hasClaudeRulesFile(roots = []) {
-  const userClaudeRoot = process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), '.claude');
+export function hasClaudeRulesFile(roots = [], env = process.env) {
+  const e = env || process.env;
+  const home = String(e.HOME || '').trim() || os.homedir();
+  const userClaudeRoot = e.CLAUDE_CONFIG_DIR ? path.resolve(e.CLAUDE_CONFIG_DIR) : path.join(home, '.claude');
   const homeRule = path.join(userClaudeRoot, 'rules', 'oh-my-agy.md');
   if (fs.existsSync(homeRule)) return true;
   return (Array.isArray(roots) ? roots : []).some((r) => fs.existsSync(path.join(String(r), '.claude', 'rules', 'oh-my-agy.md')));
@@ -824,9 +845,18 @@ function readHudStartupResult(regFile) {
 }
 
 /** Idempotently start/reuse loopback desktop HUD daemon (zero token leak in message, zero sidecars/hud/dispatch import). */
-export async function ensureDesktopHudDaemon({ host, workspace = process.cwd(), pluginRoot, env = process.env, argv1 = process.argv[1] || '' } = {}) {
+export async function ensureDesktopHudDaemon({
+  host,
+  workspace = process.cwd(),
+  pluginRoot,
+  env = process.env,
+  argv1 = process.argv[1] || '',
+  runtimeDir = '',
+  startupTimeoutMs = 6000,
+} = {}) {
+  const reqEnv = env || process.env;
   const ws = canonWsPath(workspace);
-  if (host === 'claude' && hasClaudeLaunchHud(ws) && env.OMAGY_DESKTOP_HUD !== '1') {
+  if (host === 'claude' && hasClaudeLaunchHud(ws) && reqEnv.OMAGY_DESKTOP_HUD !== '1') {
     const launchPort = computeDesktopHudPort(ws, { channel: 'launch' });
     return {
       started: false,
@@ -838,7 +868,7 @@ export async function ensureDesktopHudDaemon({ host, workspace = process.cwd(), 
     };
   }
 
-  const regFile = desktopHudRegistryFile(ws, env?.OMAGY_RUNTIME_DIR || '');
+  const regFile = desktopHudRegistryFile(ws, runtimeDir || reqEnv.OMAGY_RUNTIME_DIR || '', { env: reqEnv });
   const existing = readHudStartupResult(regFile);
   if (existing && (await probeHudHealth(existing.port, existing.token))) {
     const url = `http://127.0.0.1:${existing.port}/`;
@@ -852,7 +882,7 @@ export async function ensureDesktopHudDaemon({ host, workspace = process.cwd(), 
     };
   }
 
-  const bundleRoot = resolveBundleRoot(argv1, pluginRoot);
+  const bundleRoot = resolveBundleRoot(argv1, pluginRoot, reqEnv);
   const serverScript = [
     path.join(bundleRoot, 'sidecars', 'hud', 'main.mjs'),
     path.join(pluginRoot || bundleRoot, 'sidecars', 'hud', 'main.mjs'),
@@ -860,25 +890,70 @@ export async function ensureDesktopHudDaemon({ host, workspace = process.cwd(), 
   if (!serverScript) return { started: false, reused: false, port: 0, url: '', message: '' };
 
   const port = computeDesktopHudPort(ws, { channel: 'daemon' });
+  const childEnv = {};
+  for (const [k, v] of Object.entries(reqEnv)) {
+    if (v === undefined) continue;
+    if (/^(?:ANTIGRAVITY_|AGY_|NODE_OPTIONS$)/i.test(k)) continue;
+    childEnv[k] = v;
+  }
+  childEnv.OMAGY_RUNTIME_DIR = path.dirname(regFile);
   const cp = spawn(process.execPath, [serverScript, 'desktop-serve', '--workspace', ws, '--host', host, '--port', String(port), '--registry', regFile], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...env, OMAGY_RUNTIME_DIR: path.dirname(regFile) },
+    env: childEnv,
   });
+  let childDone = false;
+  let wakeWait = null;
+  const markChildDone = () => {
+    childDone = true;
+    if (wakeWait) {
+      const fn = wakeWait;
+      wakeWait = null;
+      fn();
+    }
+  };
+  cp.once('exit', markChildDone);
+  cp.once('error', markChildDone);
   cp.unref();
 
+  const waitStep = (ms) => new Promise((resolve) => {
+    if (childDone) { resolve(); return; }
+    const onWake = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(() => {
+      if (wakeWait === onWake) wakeWait = null;
+      resolve();
+    }, ms);
+    wakeWait = onWake;
+  });
+
+  const timeoutMs = Number.isFinite(Number(startupTimeoutMs)) && Number(startupTimeoutMs) > 0
+    ? Math.floor(Number(startupTimeoutMs))
+    : 6000;
+  const deadline = Date.now() + timeoutMs;
   let ready = null;
-  for (let i = 0; i < 75; i += 1) {
+  while (Date.now() < deadline) {
     const reg = readHudStartupResult(regFile);
     if (reg && (await probeHudHealth(reg.port, reg.token, 1500))) {
       ready = reg;
       break;
     }
-    await new Promise((r) => { setTimeout(r, 80); });
+    if (childDone) {
+      const finalReg = readHudStartupResult(regFile);
+      if (finalReg && (await probeHudHealth(finalReg.port, finalReg.token, 1500))) {
+        ready = finalReg;
+      }
+      break;
+    }
+    const rem = deadline - Date.now();
+    if (rem <= 0) break;
+    await waitStep(Math.min(80, rem));
   }
+  cp.removeListener('exit', markChildDone);
+  cp.removeListener('error', markChildDone);
+
   if (!ready) {
-    try { if (cp.pid) process.kill(cp.pid, 'SIGTERM'); } catch { /* fail open: daemon already exited */ }
+    try { if (cp.pid && !childDone) process.kill(cp.pid, 'SIGTERM'); } catch { /* fail open: daemon already exited */ }
     try {
       const stale = readJsonSafe(regFile);
       if (stale && cp.pid && Number(stale.pid) === Number(cp.pid)) fs.unlinkSync(regFile);
