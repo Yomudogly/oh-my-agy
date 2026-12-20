@@ -39,7 +39,7 @@ All workflow state is plain JSON and Markdown under `.omagy/`, and the lifecycle
 oh-my-agy/
 ├── .gitattributes            # LF line-ending normalization across POSIX & Windows checkouts
 ├── .github/workflows/ci.yml  # 3-OS GitHub Actions CI matrix (ubuntu, macos, windows on Node 24)
-├── plugin.json               # Antigravity manifest (v0.15.0, strict 10-key JSON · hooks 4 · mcpServers 1)
+├── plugin.json               # Antigravity manifest (v0.15.1, strict 10-key JSON · hooks 4 · mcpServers 1)
 ├── assets/
 │   ├── logo.png              # Transparent plugin icon (346x346)
 │   └── sidecar-hud.webp      # Live Aux Pane HUD showcase screenshot (<=2 MB WebP)
@@ -51,14 +51,15 @@ oh-my-agy/
 │   ├── run.sh                # Pure POSIX Node >=18 launcher for the read-only MCP server
 │   └── server.mjs            # Zero-dep stdio JSON-RPC 2.0 MCP server (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`)
 ├── hooks/
-│   ├── run.sh                # Pure POSIX Node >=18 locator (numeric nvm/mise/asdf/nodenv), dual OMAGY_HOST/--host= routing, fail-open lifecycle hooks
-│   ├── omagy-hook.mjs        # hot-path hook runtime (~155.7 KB <170 KB: systemMessage, split PreToolUse guards, lazy transcriptPath reads, Stop continuationActive)
+│   ├── run.sh                # Pure POSIX Node >=18 locator (2-pass numeric nvm/mise/asdf/nodenv), warm POSIX UDS transport, dual OMAGY_HOST/--host= routing, fail-open lifecycle hooks
+│   ├── omagy-daemon.mjs      # cold-safe idle-reaped (15m) POSIX UDS hook worker (0o700/0o600, strict OS env allowlist, server-pinned paths, mtime hot-reload)
+│   ├── omagy-hook.mjs        # hot-path hook runtime (~157.5 KiB <170 KB: systemMessage, split PreToolUse guards, lazy transcriptPath reads, Stop continuationActive)
 │   ├── omagy-host.mjs        # polyglot Claude/Codex wire codecs, PLUGIN_ROOT/PLUGIN_DATA helpers, 4 embedded lifecycle guards, SSRF/sanitization & bundle drift
 │   ├── omagy-host-setup.mjs  # lazy-loaded `host-setup` & `host-validate` generator for Claude Code & OpenAI Codex
 │   ├── omagy-skill.mjs       # lazy-loaded non-lifecycle CLI dispatcher + zero-dep `skill-validate` & `skill-init` (`47` CLI subcommands)
-│   ├── omagy-cli.mjs         # lazy-loaded zero-dep cold CLI (<93.7 KB; 13 COLD_CLI_EVENTS)
+│   ├── omagy-cli.mjs         # lazy-loaded zero-dep cold CLI (<87.5 KB; 13 COLD_CLI_EVENTS)
 │   ├── omagy-audit.mjs       # lazy-loaded repo & CI audit CLIs (`docs-drift`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`, `ci-audit`, `ci-triage`, `co-change`, `session-turns`, `guidance-inspect`, `evidence-sweep`, `quality-audit`, `pr-program`)
-│   ├── omagy-selftest.mjs    # lazy-loaded 119-check offline selftest suite (`T1`–`T10`, `T20`–`T83`)
+│   ├── omagy-selftest.mjs    # lazy-loaded 123-check offline selftest suite (`T1`–`T10`, `T20`–`T87`)
 │   └── skill-eval-cases.json # 24-skill positive + owner-paired negative routing benchmark corpus (100% rank-1, 100% negSurvival, 0 collisions)
 ├── sidecars/hud/             # Modular Desktop-only HUD (`main.mjs` <175 KB + lazy `selftest.mjs` + `catalog-meta.mjs` + `dispatch.mjs` + `ui.mjs` + `client.mjs`; `on-failure` restart)
 ├── agents/                   # 21 role subagents (`subagent`/`mainAgent`/`tools` + Gemini 4 `inherit`-first + `commandExecutionPolicy: sandbox`)
@@ -98,7 +99,7 @@ Run the Antigravity strict schema validator and offline hook, routing, and HUD s
 
 ```bash
 agy plugin validate --strict ~/.gemini/config/plugins/oh-my-agy                 # -> hooks 4 · mcpServers 1 · skills 24 · agents 21
-sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh selftest                     # -> {"selftest":"PASS","passed":119,"failed":0}
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh selftest                     # -> {"selftest":"PASS","passed":123,"failed":0}
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh skill-eval --min-rank1 95    # -> SKILL-EVAL: PASS (skills=24, rank1=100%)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh skill-validate ~/.gemini/config/plugins/oh-my-agy/skills --strict
 sh ~/.gemini/config/plugins/oh-my-agy/sidecars/hud/run.sh selftest              # -> {"selftest":"PASS",...}
@@ -228,7 +229,7 @@ In Antigravity, trigger skills with `/<skill>` in chat (for example `/autopilot 
 
 ## Architecture & Runtime Notes
 
-- **Hooks, `systemMessage` Protocol, Embedded Guards & Compaction Recovery**: `SessionStart` and `PreInvocation` strip UTF-8 BOMs, sanitize `[Message ...]` / `<SYSTEM_MESSAGE>` / `<CONTEXT_SUMMARY>` relay blocks (`sanitizeRelayedText`) alongside code fences, blockquotes, URLs, quotes, negations, and help queries before `/skill` / `$skill` detection, and emit `{ systemMessage: { systemMessage, metadata? } }` steps deterministically capped at `<= 6,000` chars (with `metadata.user_markdown` on user-facing notices). `SessionStart` embeds `.omagy/evidence/.gitignore` creation + 30-day TTL `evidence-sweep`, `plan-attestation-guard` (`prd_normalized_hash` `[PLAN CHANGED]` drift warnings), and one-shot SHA-256 `handoff` takeover (`<!-- omagy-handoff-claimed: ... -->`). When `<CONTEXT_SUMMARY>` compaction is detected (`compactionEpoch`), `PreInvocation` automatically re-injects `omagy_wiki/` (`<= 3,500` chars, expiry-filtered & secret-redacted) plus `.omagy/ultragoal/notepad.md` (`<= 2,000` chars). A shared-first `[oh-my-agy] Codebase map` (`<= 1,800` chars, opt-out via `OMAGY_MAP=0`) and nested subdirectory `AGENTS.md` / child `omagy_wiki/` files (discovered via canonicalized lazy `transcriptPath` read-tracking) are injected on demand.
+- **Hooks, Warm POSIX UDS Worker, `systemMessage` Protocol, Embedded Guards & Compaction Recovery**: On POSIX hosts, `hooks/run.sh` routes lifecycle events to a default-on idle-reaped (`15 min`) single-UID UDS worker (`hooks/omagy-daemon.mjs`, `0o700`/`0o600` no-`+`-ACL verification, strict minimal base-OS env allowlist, server-pinned execution/config paths, automatic mtime hot-reload, and transparent stdin-preserving cold Node fallback on Windows, overrides, or `OMAGY_HOOK_DAEMON=0`). `SessionStart` and `PreInvocation` strip UTF-8 BOMs, sanitize `[Message ...]` / `<SYSTEM_MESSAGE>` / `<CONTEXT_SUMMARY>` relay blocks (`sanitizeRelayedText`) alongside code fences, blockquotes, URLs, quotes, negations, and help queries before `/skill` / `$skill` detection, and emit `{ systemMessage: { systemMessage, metadata? } }` steps deterministically capped at `<= 6,000` chars (with `metadata.user_markdown` on user-facing notices). `SessionStart` embeds `.omagy/evidence/.gitignore` creation + 30-day TTL `evidence-sweep`, `plan-attestation-guard` (`prd_normalized_hash` `[PLAN CHANGED]` drift warnings), and one-shot SHA-256 `handoff` takeover (`<!-- omagy-handoff-claimed: ... -->`). When `<CONTEXT_SUMMARY>` compaction is detected (`compactionEpoch`), `PreInvocation` automatically re-injects `omagy_wiki/` (`<= 3,500` chars, expiry-filtered & secret-redacted) plus `.omagy/ultragoal/notepad.md` (`<= 2,000` chars). A lazy folder-grouped shared-first `[oh-my-agy] Codebase map` (`<= 1,800` chars, opt-out via `OMAGY_MAP=0`) and nested subdirectory `AGENTS.md` / child `omagy_wiki/` files (discovered via canonicalized lazy `transcriptPath` read-tracking) are injected on demand.
 - **Bounded Continuation, `continuationActive`, Context-Overflow Bail-Out & Freshness/Drift Guards**: `Stop` exits immediately on context-overflow errors (`isContextOverflowStop`) or repeat `continuationActive: true` turns without state changes, re-enters active autonomous loops at most 2 consecutive times without a state update, honors `awaiting_confirmation` holds, and enforces permission-denial / user-refusal finality (`blocked`). On completion claims, `checkVerificationFreshness` inspects the trailing `<= 512 KB` of the transcript to nudge once (`runtimeFile(conv, 'freshness')`) when code files outside `.omagy/`, `omagy_wiki/`, and `<appDataDir>/brain/` were edited after the last passing test or when the last test failed, while `scanDiffBlockers` (`runtimeFile(conv, 'drift')`) catches left-behind blockers, unexempted suppressions, bare empty `catch` blocks, protected-block tampering, and `open-caller:<symbol>` broken call sites.
 - **Split Write-Only `PreToolUse` Guards**: `hooks.json` splits `PreToolUse` into **`oh-my-agy-write-guards`** (enabled by default, `--guard-scope=write`, write-only matcher — zero `read_file`/`view_file` hot-path overhead, using lazy `transcriptPath` read-tracking to enforce `notifications-guard`, `append-only-guard`, `agreements-guard`, `generated-file-guard`, `protected-block-guard`, and `write-existing-file-guard`) and **`oh-my-agy-planning-guard`** (opt-in, `--guard-scope=planning`, enforcing planning-phase & `ralplan_gate` write boundaries).
 - **Zero-Dep Strictly Read-Only MCP Server (`oh-my-agy_state`)**: `mcp_config.json` + `mcp/run.sh` + `mcp/server.mjs` expose 6 read-only, zero-shell, workspace-contained JSON-RPC 2.0 tools (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) audited by `mcp-audit`, while `sh <plugin>/hooks/run.sh` remains available as the cross-host CLI fallback.

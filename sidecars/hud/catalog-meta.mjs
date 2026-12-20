@@ -101,7 +101,7 @@ export const SKILL_GUIDE_META = {
   release: {
     category: 'Review, QA & Cleanup',
     flags: ['--blue-green'],
-    quickStart: '/release prepare v0.15.0 changelog, manifest sync, and dry-run packaging',
+    quickStart: '/release prepare v0.15.1 changelog, manifest sync, and dry-run packaging',
     howToUse: 'End-to-end release engineering covering pre-release quality/license/docs-drift gates, SemVer classification, CHANGELOG sync, dry-run packaging, operator-gated two-color rollouts (--blue-green), and human-confirmed tag/publish steps.',
   },
   'visual-ralph': {

@@ -1,6 +1,6 @@
 # How to Use `oh-my-agy`
 
-This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.15.0`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
+This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.15.1`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
 
 ---
 
@@ -320,7 +320,7 @@ Runs pre-release quality gates (`selftest`, `skill-validate --strict`, `docs-dri
   - `--blue-green`: Operator-gated two-color preflight (`build_commit`, `schema.pending`), explicit `Operator runs:` cutover/rollback handoff commands, and post-swap health verification (`references/blue-green-deploy.md`).
 - **Example**:
   ```text
-  /release Prepare v0.15.0 release notes, manifest sync, and dry-run bundle validation
+  /release Prepare v0.15.1 release notes, manifest sync, and dry-run bundle validation
   ```
 
 #### `/ci` — CI/CD Pipeline Lifecycle (Scaffold, Run, Triage & Harden)
@@ -377,7 +377,7 @@ Cleanly terminates active workflow modes (`autopilot`, `deep-interview`, `ralpla
 
 #### `/doctor` — Diagnostics, Setup, Notifications, Deep Init & Session Forensics
 All-in-one operational health, setup, notification, and transcript forensics toolkit:
-- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 24 · agents 21`), `hooks/run.sh selftest` (`119/119`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`24` skills, `100%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `co-change`, `guidance-inspect`, `evidence-sweep --dry-run`, `quality-audit`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H31`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 93.7 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 21-agent `tools:` YAML frontmatter, `plugin.json` `v0.15.0` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
+- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 24 · agents 21`), `hooks/run.sh selftest` (`123/123`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`24` skills, `100%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `co-change`, `guidance-inspect`, `evidence-sweep --dry-run`, `quality-audit`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H32`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 87.5 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 21-agent `tools:` YAML frontmatter, `plugin.json` `v0.15.1` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
 - **Flags**:
   - `--setup`: Verifies user/project plugin installation, safely bootstraps project `AGENTS.md`, and updates `.gitignore` (`references/setup-and-init-deep.md`).
   - `--guidance`: Audits `AGENTS.md` / `AGENTS.override.md` shadowing, symlink safety, and managed-block integrity via `hooks/run.sh guidance-inspect`.
@@ -561,7 +561,7 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
 ### Built-In Hook CLI Commands (47 Total)
 
 ```bash
-# 1. Run the 119-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
+# 1. Run the 123-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh selftest
 
 # 2. Evaluate TF-IDF skill routing accuracy, owner-negative survival, and cosine collisions across all 24 skills (>=95% default)
