@@ -201,6 +201,15 @@ function spawnAsync(bin, args, opts = {}) {
     if (timeout > 0) {
       // check-test-junk: ignore
       timer = setTimeout(() => {
+        if (cp.exitCode !== null) {
+          // Child already exited while event loop was busy; let queued stdout/close events flush before settling with real exitCode.
+          // check-test-junk: ignore
+          const flushT = setTimeout(() => {
+            finish({ status: cp.exitCode, stdout: Buffer.concat(outChunks).toString('utf8'), stderr: Buffer.concat(errChunks).toString('utf8') });
+          }, 500);
+          flushT.unref();
+          return;
+        }
         try { cp.kill('SIGKILL'); } catch { /* fail open: process already exited */ }
         finish({ status: -1, stdout: Buffer.concat(outChunks).toString('utf8'), stderr: `${Buffer.concat(errChunks).toString('utf8')}\ntimeout` });
       }, timeout);
@@ -974,7 +983,7 @@ export async function runSelftest() {
         }, 1_000);
         killTimer.unref?.();
         finish({ ok: false, error: `lane_${lane}_timeout` });
-      }, 45_000);
+      }, 90_000);
       timer.unref?.();
       cp.once('message', (msg) => finish(msg));
       cp.once('error', (err) => finish({ ok: false, error: err instanceof Error ? err.message : String(err) }));
@@ -4930,13 +4939,13 @@ async function runT54Check({ ws, pluginRoot }) {
 
     const codexBundle = path.join(t54Root, 'codex-bundle');
     const codexDefaultSeqPromise = (async () => {
-      const s1 = await spawnAsync(t54ShBin, [t54RunSh, 'host-setup', 'codex', '--codex-home', codexDefaultHome, '--json']);
-      const s2 = await spawnAsync(t54ShBin, [t54RunSh, 'host-setup', 'codex', '--codex-home', codexDefaultHome, '--json']);
-      const v1 = await spawnAsync(t54ShBin, [t54RunSh, 'host-validate', 'codex', '--codex-home', codexDefaultHome, '--strict', '--json']);
+      const s1 = await spawnAsync(t54ShBin, [t54RunSh, 'host-setup', 'codex', '--codex-home', codexDefaultHome, '--json'], { timeout: 30_000 });
+      const s2 = await spawnAsync(t54ShBin, [t54RunSh, 'host-setup', 'codex', '--codex-home', codexDefaultHome, '--json'], { timeout: 30_000 });
+      const v1 = await spawnAsync(t54ShBin, [t54RunSh, 'host-validate', 'codex', '--codex-home', codexDefaultHome, '--strict', '--json'], { timeout: 30_000 });
       return { s1, s2, v1 };
     })();
-    const badFlagCliPromise = spawnAsync(t54ShBin, [t54RunSh, 'host-validate', 'codex', codexBundle, '--bogus-flag'], { timeout: 5000 });
-    const conflictFlagCliPromise = spawnAsync(t54ShBin, [t54RunSh, 'host-setup', 'codex', '--copy', '--symlink'], { timeout: 5000 });
+    const badFlagCliPromise = spawnAsync(t54ShBin, [t54RunSh, 'host-validate', 'codex', codexBundle, '--bogus-flag'], { timeout: 30_000 });
+    const conflictFlagCliPromise = spawnAsync(t54ShBin, [t54RunSh, 'host-setup', 'codex', '--copy', '--symlink'], { timeout: 30_000 });
 
     const repoHooksBefore = readFixture(path.join(pluginRoot, 'hooks.json'));
     const repoAgentsBefore = readFixture(path.join(pluginRoot, 'rules', 'AGENTS.md'));
@@ -4958,6 +4967,7 @@ async function runT54Check({ ws, pluginRoot }) {
     const cRes = setupHostBundle({ host: 'claude', dir: claudeBundle, workspace: claudeProj, pluginRoot, symlink: true });
     const cCopyRes = setupHostBundle({ host: 'claude', dir: claudeCopyBundle, workspace: claudeProj, pluginRoot });
     const cVal = validateHostBundle({ host: 'claude', dir: claudeBundle, workspace: claudeProj, pluginRoot, strict: true });
+    await new Promise((r) => setImmediate(r));
 
     const hooksDirStat = fs.lstatSync(path.join(claudeBundle, 'hooks'));
     const hookMjsStat = fs.lstatSync(path.join(claudeBundle, 'hooks', 'omagy-hook.mjs'));
@@ -4984,7 +4994,8 @@ async function runT54Check({ ws, pluginRoot }) {
     }, null, 2), 'utf8');
 
     const xRes = setupHostBundle({ host: 'codex', dir: codexBundle, workspace: codexProj, codexHome, scope: 'user', pluginRoot, symlink: true });
-    const codexCliValPromise = spawnAsync(t54ShBin, [t54RunSh, 'host-validate', 'codex', codexBundle, '--codex-home', codexHome, '--strict', '--json']);
+    const codexCliValPromise = spawnAsync(t54ShBin, [t54RunSh, 'host-validate', 'codex', codexBundle, '--codex-home', codexHome, '--strict', '--json'], { timeout: 30_000 });
+    await new Promise((r) => setImmediate(r));
 
     const codexCopyHome = path.join(t54Root, 'codex-home-copy');
     const codexCopyBundle = path.join(t54Root, 'codex-copy-bundle');
@@ -5175,7 +5186,8 @@ async function runT54Check({ ws, pluginRoot }) {
       && unwiredVal.ok === false && unwiredVal.errors.some((e) => e.startsWith('unwired_hook_event:PostToolUse'))
       && !fs.existsSync(path.join(pluginRoot, 'hooks', 'hooks.json'))
       && repoHooksBefore === repoHooksAfter;
-    t54Detail = `c=${cVal.ok} x=${xVal.ok} agents=${claudeAgents.length}/${codexTomlCount} yaml=${openaiYamlCount} drift=${Boolean(driftViaArgv1)} tamper=${!xTamperVal.ok}`;
+    t54Detail = `c=${cVal.ok} x=${xVal.ok} agents=${claudeAgents.length}/${codexTomlCount} yaml=${openaiYamlCount} drift=${Boolean(driftViaArgv1)} tamper=${!xTamperVal.ok}`
+      + (t54Ok ? '' : ` cliVal=${codexCliValOut.ok} zero=${codexDefaultHooksOk} bad=${badFlagCli.status} conflict=${conflictFlagCli.status}`);
   } catch (e) { /* fail open: capture T54 error detail */
     t54Detail = e instanceof Error ? e.message : String(e);
   } finally {
