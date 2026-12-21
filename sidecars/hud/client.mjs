@@ -11,7 +11,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     let activeView = ALLOWED.includes(params.get('view')) ? params.get('view') : 'overview';
     let selectedWikiSlug = params.get('slug') || '';
     let wikiCategory = 'All';
-    let wikiViewMode = params.get('wikimode') === 'list' ? 'list' : '3d';
+    let wikiViewMode = params.get('wikimode') === 'list' ? 'list' : 'map';
     let overviewReviewTab = '';
     let skillSearch = '';
     let skillCategory = 'All';
@@ -1300,45 +1300,18 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     }
 
     const mmState = {
-      graph: { nodes: [], edges: [] },
+      entries: [],
+      scope: 'all',
+      graph: { nodes: [], edges: [], groups: [] },
+      focusGraph: { centerSlug: '', center: null, incoming: [], outgoing: [], mutual: [], incomingCount: 0, outgoingCount: 0, mutualCount: 0 },
       nodeBySlug: new Map(),
       neighborMap: new Map(),
-      yaw: 0.35,
-      pitch: 0.18,
-      zoom: 1,
-      velYaw: 0,
-      velPitch: 0,
-      targetYaw: null,
-      targetPitch: null,
-      autoOrbit: !prefersReducedMotion(),
-      orbitHoldUntil: 0,
-      dragging: false,
-      pointerId: null,
-      startX: 0,
-      startY: 0,
-      lastX: 0,
-      lastY: 0,
-      dragMoved: 0,
+      outMap: new Map(),
+      inMap: new Map(),
       hoverSlug: '',
-      hitNodes: [],
-      width: 420,
-      height: 288,
-      dpr: 1,
-      rafId: 0,
-      pulsePhase: 0,
       initialized: false,
-      initialFocused: false,
       resizeObs: null,
     };
-
-    function computeFocusAngles(node) {
-      if (!node) return { yaw: 0.35, pitch: 0.18 };
-      const yaw = Math.atan2(node.x, -node.z);
-      const horiz = Math.hypot(node.x, node.z);
-      const rawPitch = Math.atan2(-node.y, horiz) + 0.08;
-      const pitch = Math.max(-1.18, Math.min(1.18, rawPitch));
-      return { yaw, pitch };
-    }
 
     function updateMindMapReadout() {
       const el = document.getElementById('wiki-mm-readout');
@@ -1346,819 +1319,407 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       const focusSlug = mmState.hoverSlug || selectedWikiSlug;
       const node = focusSlug ? mmState.nodeBySlug.get(focusSlug) : null;
       if (!node) {
-        el.textContent = 'Drag to orbit 3D mind-map \u00b7 Click any .md node to open';
+        el.textContent = 'Select or hover any page to trace its incoming and outgoing connections';
         return;
       }
       const prefix = mmState.hoverSlug ? 'Inspect' : 'Active';
-      const linkLabel = node.degree === 1 ? '1 link' : (node.degree + ' links');
-      el.innerHTML = '<span class="muted">' + prefix + ':</span> <code>' + esc(node.slug) + '.md</code> <span class="muted">\u00b7 ' + esc(node.category) + ' \u00b7 ' + linkLabel + '</span>';
+      const outN = mmState.outMap.get(node.slug)?.size || 0;
+      const inN = mmState.inMap.get(node.slug)?.size || 0;
+      const connText = (outN === 0 && inN === 0)
+        ? 'isolated'
+        : (outN + ' out \u00b7 ' + inN + ' in');
+      el.innerHTML = '<span class="muted">' + prefix + ':</span> <code>' + esc(node.slug) + '.md</code> <span class="muted">\u00b7 ' + esc(node.category) + ' \u00b7 ' + connText + '</span>';
     }
 
-    function syncMindMapOrbitButton() {
-      const btn = document.getElementById('wiki-mm-orbit-btn');
-      if (btn) {
-        btn.setAttribute('aria-pressed', mmState.autoOrbit ? 'true' : 'false');
-        const lbl = btn.querySelector('.wiki-mm-orbit-label');
-        const nextText = mmState.autoOrbit ? 'Orbit: On' : 'Orbit: Off';
-        if (lbl) {
-          lbl.textContent = nextText;
+    function syncMindMapScopeButtons() {
+      const allBtn = document.getElementById('wiki-mm-scope-all');
+      const focusBtn = document.getElementById('wiki-mm-scope-focus');
+      if (allBtn) allBtn.setAttribute('aria-pressed', mmState.scope === 'all' ? 'true' : 'false');
+      if (focusBtn) focusBtn.setAttribute('aria-pressed', mmState.scope === 'focus' ? 'true' : 'false');
+    }
+
+    function applyAtlasHighlightState() {
+      const stage = document.getElementById('wiki-mindmap-stage');
+      if (!stage || mmState.scope !== 'all') return;
+      const focusSlug = mmState.hoverSlug || selectedWikiSlug;
+      const focusNeighbors = focusSlug && mmState.neighborMap.has(focusSlug) ? mmState.neighborMap.get(focusSlug) : new Set();
+      const focusOut = focusSlug && mmState.outMap.has(focusSlug) ? mmState.outMap.get(focusSlug) : new Set();
+      const focusIn = focusSlug && mmState.inMap.has(focusSlug) ? mmState.inMap.get(focusSlug) : new Set();
+
+      stage.querySelectorAll('.wiki-atlas-row').forEach((row) => {
+        const slug = row.dataset.wikiSlug || '';
+        const node = mmState.nodeBySlug.get(slug);
+        const isSel = slug === selectedWikiSlug;
+        const isFocus = slug === focusSlug;
+        const isNb = focusNeighbors.has(slug);
+        const inFilter = node ? node.inFilter : true;
+        const dim = (!inFilter && !isSel && !isFocus) || (Boolean(focusSlug) && !isFocus && !isNb);
+        row.classList.toggle('is-selected', isSel);
+        row.classList.toggle('is-dim', dim);
+        row.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        const dirEl = row.querySelector('.wiki-atlas-dir');
+        if (dirEl) {
+          dirEl.classList.remove('is-out', 'is-in', 'is-bi');
+          if (!focusSlug || isFocus || !isNb) {
+            dirEl.textContent = '';
+          } else {
+            const isOut = focusOut.has(slug);
+            const isIn = focusIn.has(slug);
+            if (isOut && isIn) {
+              dirEl.classList.add('is-bi');
+              dirEl.textContent = '\u21c4';
+              dirEl.title = 'Mutual link with ' + focusSlug;
+            } else if (isOut) {
+              dirEl.classList.add('is-out');
+              dirEl.textContent = '\u2192';
+              dirEl.title = 'Linked from ' + focusSlug;
+            } else {
+              dirEl.classList.add('is-in');
+              dirEl.textContent = '\u2190';
+              dirEl.title = 'References ' + focusSlug;
+            }
+          }
+        }
+      });
+
+      const svg = document.getElementById('wiki-mindmap-svg');
+      if (!svg) return;
+      svg.querySelectorAll('.wiki-mm-arc').forEach((arc) => {
+        const src = arc.dataset.src || '';
+        const dst = arc.dataset.dst || '';
+        const isBi = arc.dataset.bi === '1';
+        arc.classList.remove('is-out', 'is-in', 'is-bi', 'is-dim');
+        if (!focusSlug) return;
+        const touches = src === focusSlug || dst === focusSlug;
+        if (!touches) {
+          arc.classList.add('is-dim');
+          return;
+        }
+        const other = src === focusSlug ? dst : src;
+        const isOut = focusOut.has(other);
+        const isIn = focusIn.has(other);
+        if (isBi || (isOut && isIn)) arc.classList.add('is-bi');
+        else if (isOut) arc.classList.add('is-out');
+        else arc.classList.add('is-in');
+      });
+
+      svg.querySelectorAll('.wiki-mm-spine-dot').forEach((dot) => {
+        const slug = dot.dataset.wikiSlug || '';
+        const isFocus = slug === focusSlug;
+        const isNb = focusNeighbors.has(slug);
+        dot.classList.toggle('is-dim', Boolean(focusSlug) && !isFocus && !isNb);
+        dot.setAttribute('r', isFocus ? '4.5' : (isNb ? '3.7' : '3'));
+      });
+
+      const ring = svg.querySelector('.wiki-mm-spine-ring');
+      if (ring) {
+        const focusDot = focusSlug ? svg.querySelector('.wiki-mm-spine-dot[data-wiki-slug="' + CSS.escape(focusSlug) + '"]') : null;
+        if (focusDot) {
+          ring.setAttribute('cx', focusDot.getAttribute('cx') || '10');
+          ring.setAttribute('cy', focusDot.getAttribute('cy') || '0');
+          ring.style.display = '';
         } else {
-          btn.innerHTML = renderHudIcon('orbit', 13) + '<span class="wiki-mm-orbit-label">' + nextText + '</span>';
+          ring.style.display = 'none';
         }
       }
     }
 
-    function syncWikiMindMapData(entries, focusSlug, snapImmediate = false) {
-      const graph = buildWikiMindMapGraph(entries || [], wikiCategory);
+    function syncWikiAtlasArcs() {
+      const stage = document.getElementById('wiki-mindmap-stage');
+      const svg = document.getElementById('wiki-mindmap-svg');
+      const rowsWrap = stage ? stage.querySelector('.wiki-atlas-rows') : null;
+      const railWrap = stage ? stage.querySelector('.wiki-atlas-rail-wrap') : null;
+      if (!stage || !svg || !rowsWrap || !railWrap || mmState.scope !== 'all') return;
+
+      const totalH = Math.max(120, rowsWrap.offsetHeight || 220);
+      const railW = Math.max(64, railWrap.clientWidth || 116);
+      svg.setAttribute('viewBox', '0 0 ' + railW + ' ' + totalH);
+      svg.setAttribute('height', String(totalH));
+
+      const yBySlug = new Map();
+      rowsWrap.querySelectorAll('.wiki-atlas-row').forEach((row) => {
+        const slug = row.dataset.wikiSlug || '';
+        if (slug) {
+          yBySlug.set(slug, row.offsetTop + (row.offsetHeight * 0.5));
+        }
+      });
+
+      const sx = 12;
+      const maxSpanPx = Math.max(24, totalH - 28);
+      const maxArcDepth = Math.max(24, railW - 22);
+      const edges = mmState.graph.edges || [];
+      const nodes = mmState.graph.nodes || [];
+
+      const arcsHtml = edges.map((e) => {
+        const y1 = yBySlug.get(e.source);
+        const y2 = yBySlug.get(e.target);
+        if (y1 === undefined || y2 === undefined) return '';
+        const dy = Math.abs(y2 - y1);
+        const norm = Math.min(1, dy / maxSpanPx);
+        const depth = Math.min(maxArcDepth, 16 + Math.pow(norm, 0.72) * (maxArcDepth - 16));
+        const cx = sx + depth;
+        return \`<path class="wiki-mm-arc" data-src="\${esc(e.source)}" data-dst="\${esc(e.target)}" data-bi="\${e.bidirectional ? '1' : '0'}" d="M \${sx} \${y1.toFixed(1)} C \${cx.toFixed(1)} \${y1.toFixed(1)}, \${cx.toFixed(1)} \${y2.toFixed(1)}, \${sx} \${y2.toFixed(1)}"></path>\`;
+      }).join('');
+
+      const spineLine = nodes.length > 1
+        ? (() => {
+            const ys = [...yBySlug.values()];
+            const minY = Math.min(...ys);
+            const maxY = Math.max(...ys);
+            return \`<line x1="\${sx}" y1="\${minY.toFixed(1)}" x2="\${sx}" y2="\${maxY.toFixed(1)}" stroke="var(--hud-border)" stroke-width="1"></line>\`;
+          })()
+        : '';
+
+      const dotsHtml = nodes.map((n) => {
+        const y = yBySlug.get(n.slug);
+        if (y === undefined) return '';
+        const pal = getWikiCatColor(n.category);
+        return \`<circle class="wiki-mm-spine-dot" data-wiki-slug="\${esc(n.slug)}" cx="\${sx}" cy="\${y.toFixed(1)}" r="3" fill="\${esc(pal.main)}"></circle>\`;
+      }).join('');
+
+      svg.innerHTML = spineLine + arcsHtml + dotsHtml + \`<circle class="wiki-mm-spine-ring" cx="\${sx}" cy="0" r="6.2" style="display:none;"></circle>\`;
+      applyAtlasHighlightState();
+    }
+
+    function renderWikiAtlasStage() {
+      const stage = document.getElementById('wiki-mindmap-stage');
+      if (!stage) return;
+      const entries = mmState.entries || [];
+      if (!entries.length) {
+        stage.innerHTML = '<div class="wiki-atlas-empty">No wiki pages yet &mdash; run <code>/wiki add</code> to create your first page.</div>';
+        return;
+      }
+
+      if (mmState.scope === 'focus') {
+        const fg = mmState.focusGraph;
+        const c = fg.center;
+        if (!c) {
+          stage.innerHTML = '<div class="wiki-atlas-empty">Select a wiki page to inspect its connections.</div>';
+          return;
+        }
+        const renderColItems = (list, dirSymbol, emptyText) => {
+          if (!list.length) return \`<div class="wiki-rel-empty">\${emptyText}</div>\`;
+          return \`<div class="wiki-rel-list">\${list.map((it) => \`
+            <button type="button" class="wiki-rel-item" data-wiki-slug="\${esc(it.slug)}" onclick="selectWikiSlug(this.dataset.wikiSlug)" title="Open \${esc(it.slug)}.md">
+              <span class="wiki-atlas-row-main">
+                <span class="wiki-cat-dot" data-cat="\${esc(it.category)}" aria-hidden="true"></span>
+                <span class="wiki-rel-item-title">\${esc(it.title)}</span>
+              </span>
+              <span class="badge tabular">\${it.mutual ? '\u21c4' : dirSymbol}</span>
+            </button>\`).join('')}</div>\`;
+        };
+        stage.innerHTML = \`
+          <div class="wiki-rel-view">
+            <div class="wiki-rel-focal">
+              <div class="wiki-atlas-row-main">
+                <span class="wiki-cat-dot" data-cat="\${esc(c.category)}" aria-hidden="true"></span>
+                <span class="wiki-rel-focal-title">\${esc(c.title)}</span>
+              </div>
+              <span class="badge tabular">\${c.outDegree} out &middot; \${c.inDegree} in</span>
+            </div>
+            <div class="wiki-rel-grid">
+              <div class="wiki-rel-col">
+                <div class="wiki-rel-col-head"><span>Referenced by</span><span class="tabular">\${fg.incomingCount}</span></div>
+                \${renderColItems(fg.incoming, '\u2190', 'No pages reference this page yet.')}
+              </div>
+              <div class="wiki-rel-col">
+                <div class="wiki-rel-col-head"><span>Links to</span><span class="tabular">\${fg.outgoingCount}</span></div>
+                \${renderColItems(fg.outgoing, '\u2192', 'Add [[slug]] links in Markdown to connect pages.')}
+              </div>
+            </div>
+          </div>\`;
+        return;
+      }
+
+      const g = mmState.graph;
+      const groupsHtml = (g.groups || []).map((grp) => {
+        const grpNodes = g.nodes.slice(grp.startIndex, grp.endIndex + 1);
+        const rowsHtml = grpNodes.map((n) => {
+          const isSel = n.slug === selectedWikiSlug;
+          return \`
+            <button type="button" class="wiki-atlas-row \${isSel ? 'is-selected' : ''} \${n.degree === 0 ? 'is-orphan' : ''}" data-wiki-slug="\${esc(n.slug)}" aria-pressed="\${isSel ? 'true' : 'false'}" onclick="selectWikiSlug(this.dataset.wikiSlug)" title="\${esc(n.title)} (omagy_wiki/\${esc(n.slug)}.md · \${n.outDegree} out, \${n.inDegree} in)">
+              <span class="wiki-atlas-row-main">
+                <span class="wiki-cat-dot" data-cat="\${esc(n.category)}" aria-hidden="true"></span>
+                <span class="wiki-atlas-row-title">\${esc(n.title)}</span>
+              </span>
+              <span class="wiki-atlas-row-meta">
+                <span class="wiki-atlas-dir" aria-hidden="true"></span>
+                <span class="wiki-atlas-deg">\${n.degree === 0 ? '\u2014' : n.degree}</span>
+              </span>
+            </button>\`;
+        }).join('');
+        return \`
+          <div class="wiki-atlas-group-head">
+            <span class="wiki-cat-dot" data-cat="\${esc(grp.category)}" aria-hidden="true"></span>
+            <span>\${esc(grp.category)}</span>
+            <span class="tabular">(\${grp.count})</span>
+          </div>
+          \${rowsHtml}\`;
+      }).join('');
+
+      stage.innerHTML = \`
+        <div class="wiki-atlas-layout">
+          <div class="wiki-atlas-rows" role="group" aria-label="Wiki pages grouped by category">\${groupsHtml}</div>
+          <div class="wiki-atlas-rail-wrap" aria-hidden="true">
+            <svg id="wiki-mindmap-svg" class="wiki-mm-svg"></svg>
+          </div>
+        </div>\`;
+      requestAnimationFrame(syncWikiAtlasArcs);
+    }
+
+    function syncWikiMindMapData(entries, focusSlug) {
+      mmState.entries = Array.isArray(entries) ? entries : [];
+      const graph = buildWikiMindMapGraph(mmState.entries, wikiCategory);
       mmState.graph = graph;
       mmState.nodeBySlug = new Map(graph.nodes.map((n) => [n.slug, n]));
       const nb = new Map();
-      for (const n of graph.nodes) nb.set(n.slug, new Set());
-      for (const e of graph.edges) {
-        if (nb.has(e.source)) nb.get(e.source).add(e.target);
-        if (nb.has(e.target)) nb.get(e.target).add(e.source);
+      const outMap = new Map();
+      const inMap = new Map();
+      for (const n of graph.nodes) {
+        nb.set(n.slug, new Set());
+        outMap.set(n.slug, new Set());
+        inMap.set(n.slug, new Set());
+      }
+      for (const item of mmState.entries) {
+        const src = String(item?.slug || '').trim();
+        if (!src || !mmState.nodeBySlug.has(src)) continue;
+        for (const rawDst of (Array.isArray(item.links) ? item.links : [])) {
+          const dst = String(rawDst || '').trim();
+          if (dst && dst !== src && mmState.nodeBySlug.has(dst)) {
+            outMap.get(src).add(dst);
+            inMap.get(dst).add(src);
+            nb.get(src).add(dst);
+            nb.get(dst).add(src);
+          }
+        }
       }
       mmState.neighborMap = nb;
+      mmState.outMap = outMap;
+      mmState.inMap = inMap;
+      mmState.focusGraph = buildWikiFocusMindMap(mmState.entries, focusSlug || selectedWikiSlug);
       if (mmState.hoverSlug && !mmState.nodeBySlug.has(mmState.hoverSlug)) {
         mmState.hoverSlug = '';
       }
-      if (focusSlug && mmState.nodeBySlug.has(focusSlug) && (!mmState.initialFocused || snapImmediate)) {
-        const ang = computeFocusAngles(mmState.nodeBySlug.get(focusSlug));
-        mmState.yaw = ang.yaw;
-        mmState.pitch = ang.pitch;
-        mmState.targetYaw = null;
-        mmState.targetPitch = null;
-        mmState.initialFocused = true;
-      }
+      syncMindMapScopeButtons();
+      renderWikiAtlasStage();
       updateMindMapReadout();
-      requestMindMapDraw();
     }
 
     function focusMindMapOnSlug(slug) {
-      const node = slug ? mmState.nodeBySlug.get(slug) : null;
-      if (!node) return;
-      const ang = computeFocusAngles(node);
-      mmState.velYaw = 0;
-      mmState.velPitch = 0;
-      mmState.orbitHoldUntil = Date.now() + 3600;
-      if (prefersReducedMotion()) {
-        mmState.yaw = ang.yaw;
-        mmState.pitch = ang.pitch;
-        mmState.targetYaw = null;
-        mmState.targetPitch = null;
-        requestMindMapDraw();
+      if (!slug || !mmState.nodeBySlug.has(slug)) return;
+      if (mmState.scope === 'focus') {
+        mmState.focusGraph = buildWikiFocusMindMap(mmState.entries, slug);
+        renderWikiAtlasStage();
       } else {
-        mmState.targetYaw = ang.yaw;
-        mmState.targetPitch = ang.pitch;
-        startWikiMindMapLoop();
+        applyAtlasHighlightState();
       }
       updateMindMapReadout();
     }
 
-    function resizeWikiMindMap() {
-      const stage = document.getElementById('wiki-mindmap-stage');
-      const canvas = document.getElementById('wiki-mindmap-canvas');
-      if (!stage || !canvas) return;
-      const rect = stage.getBoundingClientRect();
-      if (rect.width < 20 || rect.height < 20) return;
-      const dpr = Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
-      const w = Math.round(rect.width);
-      const h = Math.round(rect.height);
-      if (mmState.width !== w || mmState.height !== h || mmState.dpr !== dpr || canvas.width !== Math.round(w * dpr)) {
-        mmState.width = w;
-        mmState.height = h;
-        mmState.dpr = dpr;
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-      }
-    }
-
-    function drawRoundedCapsule(ctx, x, y, w, h, r) {
-      const rad = Math.min(r, w * 0.5, h * 0.5);
-      ctx.beginPath();
-      ctx.moveTo(x + rad, y);
-      ctx.arcTo(x + w, y, x + w, y + h, rad);
-      ctx.arcTo(x + w, y + h, x, y + h, rad);
-      ctx.arcTo(x, y + h, x, y, rad);
-      ctx.arcTo(x, y, x + w, y, rad);
-      ctx.closePath();
-    }
-
-    function isHudLightMode() {
-      if (document.documentElement.classList.contains('light')) return true;
-      if (document.documentElement.classList.contains('dark')) return false;
-      if (document.documentElement.style.colorScheme === 'dark') return false;
-      if (document.documentElement.style.colorScheme === 'light') return true;
-      try {
-        return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-      } catch { /* fail open: fallback to dark mode */
-        return false;
-      }
-    }
-
-    function colorWithAlpha(col, alpha) {
-      const a = Math.max(0, Math.min(1, Number(alpha) || 0));
-      const raw = String(col || '').trim();
-      if (raw.startsWith('#') && raw.length === 7) {
-        const r = parseInt(raw.slice(1, 3), 16);
-        const g = parseInt(raw.slice(3, 5), 16);
-        const b = parseInt(raw.slice(5, 7), 16);
-        if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
-          return 'rgba(' + r + ',' + g + ',' + b + ',' + a.toFixed(3) + ')';
-        }
-      }
-      return raw || ('rgba(59,130,246,' + a.toFixed(3) + ')');
-    }
-
-    function drawWikiMindMapFrame() {
-      const canvas = document.getElementById('wiki-mindmap-canvas');
-      if (!canvas) return;
-      resizeWikiMindMap();
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const w = mmState.width;
-      const h = mmState.height;
-      const dpr = mmState.dpr;
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, w, h);
-
-      const isLight = isHudLightMode();
-      const cs = getComputedStyle(document.documentElement);
-      const primaryCol = cs.getPropertyValue('--hud-primary').trim() || (isLight ? '#2563eb' : '#3b82f6');
-      const fgCol = cs.getPropertyValue('--hud-fg').trim() || (isLight ? '#0f172a' : '#e5e7eb');
-      const mutedCol = cs.getPropertyValue('--hud-muted').trim() || (isLight ? '#475569' : '#94a3b8');
-
-      const nodes = mmState.graph.nodes || [];
-      const edges = mmState.graph.edges || [];
-      if (!nodes.length) {
-        ctx.fillStyle = mutedCol;
-        ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('No Wiki .md pages found in omagy_wiki/', w * 0.5, h * 0.5);
-        ctx.restore();
-        return;
-      }
-
-      const focusSlug = mmState.hoverSlug || selectedWikiSlug;
-      const focusNode = focusSlug ? mmState.nodeBySlug.get(focusSlug) : null;
-      const focusPal = focusNode ? getWikiCatColor(focusNode.category) : { main: primaryCol, hi: '#dbeafe', rim: primaryCol };
-      const focusNeighbors = focusSlug && mmState.neighborMap.has(focusSlug)
-        ? mmState.neighborMap.get(focusSlug)
-        : new Set();
-
-      // Hoist overlay insets once per frame
-      const topOverlayEl = document.getElementById('wiki-mm-overlay-top');
-      const topInset = (topOverlayEl && topOverlayEl.offsetHeight > 0) ? (topOverlayEl.offsetHeight + 16) : 50;
-      const legendEl = document.getElementById('wiki-mm-legend');
-      const bottomInset = (legendEl && !legendEl.hidden && legendEl.childElementCount > 0)
-        ? Math.max(38, (legendEl.offsetHeight || 26) + 16)
-        : 10;
-
-      // 1. Atmospheric Liquid Glass stage bloom + delicate dashed horizon ring & polar anchors
-      const bloomR = Math.min(w, h) * 0.56;
-      const stageBloom = ctx.createRadialGradient(w * 0.5, h * 0.5, bloomR * 0.06, w * 0.5, h * 0.5, bloomR);
-      stageBloom.addColorStop(0, colorWithAlpha(focusPal.main, isLight ? 0.11 : 0.16));
-      stageBloom.addColorStop(0.58, colorWithAlpha(focusPal.main, isLight ? 0.035 : 0.055));
-      stageBloom.addColorStop(1, colorWithAlpha(focusPal.main, 0));
-      ctx.fillStyle = stageBloom;
-      ctx.fillRect(0, 0, w, h);
-
-      ctx.save();
-      ctx.setLineDash([2, 6]);
-      ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(226, 232, 240, 0.12)';
-      ctx.lineWidth = 1;
-      const segs = 48;
-      ctx.beginPath();
-      for (let s = 0; s <= segs; s += 1) {
-        const ang = (s / segs) * Math.PI * 2;
-        const pr = projectMindMapPoint({ x: Math.cos(ang) * 0.98, y: 0, z: Math.sin(ang) * 0.98 }, mmState.yaw, mmState.pitch, mmState.zoom, w, h);
-        if (s === 0) ctx.moveTo(pr.sx, pr.sy);
-        else ctx.lineTo(pr.sx, pr.sy);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.18)' : 'rgba(226, 232, 240, 0.22)';
-      for (const py of [-0.94, 0.94]) {
-        const pole = projectMindMapPoint({ x: 0, y: py, z: 0 }, mmState.yaw, mmState.pitch, mmState.zoom, w, h);
-        ctx.beginPath();
-        ctx.arc(pole.sx, pole.sy, 1.6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // 2. Project all 3D nodes
-      const projected = nodes.map((n) => {
-        const pr = projectMindMapPoint(n, mmState.yaw, mmState.pitch, mmState.zoom, w, h);
-        return { node: n, sx: pr.sx, sy: pr.sy, z: pr.z, persp: pr.persp };
-      });
-
-      // 3. Depth-sorted gradient light-thread edges + tapered glowing comet pulses
-      const projEdges = edges.map((e) => {
-        const pA = projected[e.sourceIndex];
-        const pB = projected[e.targetIndex];
-        const nA = pA.node;
-        const nB = pB.node;
-        let mx = (nA.x + nB.x) * 0.5;
-        let my = (nA.y + nB.y) * 0.5;
-        let mz = (nA.z + nB.z) * 0.5;
-        const mLen = Math.hypot(mx, my, mz) || 1;
-        const bow = 1.14 / mLen;
-        mx *= bow; my *= bow; mz *= bow;
-        const pMid = projectMindMapPoint({ x: mx, y: my, z: mz }, mmState.yaw, mmState.pitch, mmState.zoom, w, h);
-        const cpX = (2 * pMid.sx) - (0.5 * (pA.sx + pB.sx));
-        const cpY = (2 * pMid.sy) - (0.5 * (pA.sy + pB.sy));
-        return {
-          edge: e,
-          pA,
-          pB,
-          cpX,
-          cpY,
-          avgZ: (pA.z + pB.z) * 0.5,
-          active: Boolean(focusSlug && (e.source === focusSlug || e.target === focusSlug)),
-          inFilter: nA.inFilter && nB.inFilter,
-        };
-      }).sort((a, b) => b.avgZ - a.avgZ);
-
-      const reduced = prefersReducedMotion();
-      ctx.lineCap = 'round';
-      for (const pe of projEdges) {
-        const depthNorm = Math.max(0, Math.min(1, (1.15 - pe.avgZ) / 2.3));
-        if (pe.active) {
-          const srcPal = getWikiCatColor(pe.pA.node.category);
-          const tgtPal = getWikiCatColor(pe.pB.node.category);
-          const edgeGrad = ctx.createLinearGradient(pe.pA.sx, pe.pA.sy, pe.pB.sx, pe.pB.sy);
-          edgeGrad.addColorStop(0, srcPal.main || primaryCol);
-          edgeGrad.addColorStop(1, tgtPal.main || primaryCol);
-
-          // Soft ambient glow pass beneath crisp light-thread
-          ctx.beginPath();
-          ctx.moveTo(pe.pA.sx, pe.pA.sy);
-          ctx.quadraticCurveTo(pe.cpX, pe.cpY, pe.pB.sx, pe.pB.sy);
-          ctx.strokeStyle = edgeGrad;
-          ctx.globalAlpha = pe.inFilter ? (isLight ? 0.14 : 0.22) : 0.07;
-          ctx.lineWidth = 5.5;
-          ctx.stroke();
-
-          // Crisp 1.3px core light-thread
-          ctx.beginPath();
-          ctx.moveTo(pe.pA.sx, pe.pA.sy);
-          ctx.quadraticCurveTo(pe.cpX, pe.cpY, pe.pB.sx, pe.pB.sy);
-          ctx.strokeStyle = edgeGrad;
-          ctx.globalAlpha = pe.inFilter ? (isLight ? 0.85 : 0.92) : 0.4;
-          ctx.lineWidth = 1.3;
-          ctx.stroke();
-
-          if (!reduced) {
-            const tRaw = (mmState.pulsePhase + (pe.edge.sourceIndex * 0.19)) % 1;
-            const forward = pe.edge.source === focusSlug || pe.edge.bidirectional || pe.edge.target !== focusSlug;
-            const tHead = forward ? tRaw : (1 - tRaw);
-            const dir = forward ? 1 : -1;
-            const cometCol = isLight ? srcPal.main : srcPal.hi;
-
-            // Tapered glowing comet tail along Bezier curve
-            for (let step = 6; step >= 1; step -= 1) {
-              const tt = tHead - (dir * step * 0.022);
-              if (tt < 0 || tt > 1) continue;
-              const omtT = 1 - tt;
-              const tx = (omtT * omtT * pe.pA.sx) + (2 * omtT * tt * pe.cpX) + (tt * tt * pe.pB.sx);
-              const ty = (omtT * omtT * pe.pA.sy) + (2 * omtT * tt * pe.cpY) + (tt * tt * pe.pB.sy);
-              const frac = 1 - (step / 7);
-              ctx.beginPath();
-              ctx.arc(tx, ty, 0.7 + (frac * 1.45), 0, Math.PI * 2);
-              ctx.fillStyle = cometCol;
-              ctx.globalAlpha = frac * (isLight ? 0.45 : 0.62);
-              ctx.fill();
-            }
-
-            // Glowing comet head + specular core
-            const omt = 1 - tHead;
-            const px = (omt * omt * pe.pA.sx) + (2 * omt * tHead * pe.cpX) + (tHead * tHead * pe.pB.sx);
-            const py = (omt * omt * pe.pA.sy) + (2 * omt * tHead * pe.cpY) + (tHead * tHead * pe.pB.sy);
-            const headGlow = ctx.createRadialGradient(px, py, 0.5, px, py, 6.5);
-            headGlow.addColorStop(0, colorWithAlpha(cometCol, isLight ? 0.78 : 0.92));
-            headGlow.addColorStop(1, colorWithAlpha(cometCol, 0));
-            ctx.globalAlpha = 1;
-            ctx.fillStyle = headGlow;
-            ctx.beginPath();
-            ctx.arc(px, py, 6.5, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.beginPath();
-            ctx.arc(px, py, 2.0, 0, Math.PI * 2);
-            ctx.fillStyle = isLight ? srcPal.main : '#ffffff';
-            ctx.globalAlpha = 0.96;
-            ctx.fill();
-          }
-        } else {
-          const baseAlpha = pe.inFilter ? (0.08 + depthNorm * 0.11) : 0.04;
-          ctx.beginPath();
-          ctx.moveTo(pe.pA.sx, pe.pA.sy);
-          ctx.quadraticCurveTo(pe.cpX, pe.cpY, pe.pB.sx, pe.pB.sy);
-          ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 1)' : 'rgba(148, 163, 184, 1)';
-          ctx.globalAlpha = focusSlug ? (baseAlpha * 0.72) : baseAlpha;
-          ctx.lineWidth = 0.95;
-          ctx.stroke();
-        }
-      }
-      ctx.globalAlpha = 1;
-
-      // 4. Pass A — Painter's back-to-front Liquid Glass droplet orbs
-      const sortedNodes = [...projected].sort((a, b) => b.z - a.z);
-      const nextHits = [];
-      const hitBySlug = new Map();
-      const labelCandidates = [];
-      const pulseWave = reduced ? 0 : (0.5 + (0.5 * Math.sin(mmState.pulsePhase * Math.PI * 2)));
-
-      for (const item of sortedNodes) {
-        const n = item.node;
-        const pal = getWikiCatColor(n.category);
-        const isSelected = n.slug === selectedWikiSlug;
-        const isHovered = n.slug === mmState.hoverSlug;
-        const isNeighbor = focusNeighbors.has(n.slug);
-        const depthNorm = Math.max(0, Math.min(1, (1.15 - item.z) / 2.3));
-        const perspScale = Math.max(0.68, Math.min(1.45, item.persp * 3.1));
-        const baseR = 7.8 + Math.min(5.2, n.degree * 0.65);
-        const r = baseR * perspScale * (isSelected ? 1.18 : (isHovered ? 1.12 : 1));
-
-        let nodeAlpha = 0.48 + (depthNorm * 0.52);
-        if (!n.inFilter && !isSelected && !isHovered) nodeAlpha *= 0.26;
-        else if (focusSlug && !isSelected && !isHovered && !isNeighbor) nodeAlpha *= 0.58;
-
-        ctx.save();
-        ctx.globalAlpha = Math.max(0.18, Math.min(1, nodeAlpha));
-
-        // Ambient category bloom halo behind droplet
-        const haloR = r * ((isSelected || isHovered) ? 2.55 : 1.75);
-        const haloAlpha = (isSelected || isHovered)
-          ? (isLight ? 0.26 : 0.40)
-          : (isLight ? 0.11 : 0.19);
-        const bloom = ctx.createRadialGradient(item.sx, item.sy, r * 0.35, item.sx, item.sy, haloR);
-        bloom.addColorStop(0, colorWithAlpha(pal.main, haloAlpha));
-        bloom.addColorStop(1, colorWithAlpha(pal.main, 0));
-        ctx.fillStyle = bloom;
-        ctx.beginPath();
-        ctx.arc(item.sx, item.sy, haloR, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Thin pulsing concentric glass ring on selected / hovered
-        if (isSelected || isHovered) {
-          const ringR = r * (1.42 + (pulseWave * 0.16));
-          ctx.beginPath();
-          ctx.arc(item.sx, item.sy, ringR, 0, Math.PI * 2);
-          ctx.strokeStyle = colorWithAlpha(isSelected ? primaryCol : pal.main, 0.66 - (pulseWave * 0.22));
-          ctx.lineWidth = isSelected ? 1.35 : 1.15;
-          ctx.stroke();
-
-          if (isSelected) {
-            ctx.beginPath();
-            ctx.arc(item.sx, item.sy, r * 1.24, 0, Math.PI * 2);
-            ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.42)';
-            ctx.lineWidth = 0.9;
-            ctx.stroke();
-          }
-        }
-
-        // Translucent frosted-glass droplet body
-        const bodyGrad = ctx.createRadialGradient(
-          item.sx - (r * 0.24),
-          item.sy - (r * 0.26),
-          r * 0.08,
-          item.sx,
-          item.sy,
-          r,
-        );
-        bodyGrad.addColorStop(0, isLight ? 'rgba(255,255,255,0.84)' : colorWithAlpha(pal.hi, 0.72));
-        bodyGrad.addColorStop(0.38, colorWithAlpha(pal.main, isLight ? 0.62 : 0.58));
-        bodyGrad.addColorStop(0.82, colorWithAlpha(pal.main, isLight ? 0.78 : 0.74));
-        bodyGrad.addColorStop(1, colorWithAlpha(pal.rim, isLight ? 0.54 : 0.76));
-        ctx.beginPath();
-        ctx.arc(item.sx, item.sy, r, 0, Math.PI * 2);
-        ctx.fillStyle = bodyGrad;
-        ctx.fill();
-
-        // Subtle bottom-right internal caustic bounce
-        const caustic = ctx.createRadialGradient(
-          item.sx + (r * 0.30),
-          item.sy + (r * 0.32),
-          r * 0.05,
-          item.sx + (r * 0.28),
-          item.sy + (r * 0.30),
-          r * 0.60,
-        );
-        caustic.addColorStop(0, colorWithAlpha(pal.hi, isLight ? 0.56 : 0.44));
-        caustic.addColorStop(1, colorWithAlpha(pal.hi, 0));
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(item.sx, item.sy, r * 0.95, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.fillStyle = caustic;
-        ctx.fillRect(item.sx - r, item.sy - r, r * 2, r * 2);
-
-        // Crisp inner top-left specular crescent highlight
-        ctx.translate(item.sx - (r * 0.30), item.sy - (r * 0.32));
-        ctx.rotate(-0.68);
-        const specGrad = ctx.createLinearGradient(0, -r * 0.22, 0, r * 0.22);
-        specGrad.addColorStop(0, isLight ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.88)');
-        specGrad.addColorStop(1, 'rgba(255,255,255,0.06)');
-        ctx.fillStyle = specGrad;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, r * 0.34, r * 0.19, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        // Luminous glass rim stroke
-        const rimGrad = ctx.createLinearGradient(item.sx - r, item.sy - r, item.sx + r, item.sy + r);
-        rimGrad.addColorStop(0, isSelected ? 'rgba(255,255,255,0.96)' : (isLight ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.68)'));
-        rimGrad.addColorStop(0.5, colorWithAlpha(pal.hi, isSelected ? 0.72 : 0.36));
-        rimGrad.addColorStop(1, isSelected ? colorWithAlpha(primaryCol, 0.85) : (isLight ? colorWithAlpha(pal.rim, 0.32) : 'rgba(255,255,255,0.22)'));
-        ctx.beginPath();
-        ctx.arc(item.sx, item.sy, r, 0, Math.PI * 2);
-        ctx.lineWidth = isSelected ? 1.65 : 1.15;
-        ctx.strokeStyle = rimGrad;
-        ctx.stroke();
-
-        ctx.restore();
-
-        const hitEntry = {
-          slug: n.slug,
-          sx: item.sx,
-          sy: item.sy,
-          hitR: Math.max(15, r + 6),
-          boxX: 0,
-          boxY: 0,
-          boxW: 0,
-          boxH: 0,
-          z: item.z,
-        };
-        nextHits.push(hitEntry);
-        hitBySlug.set(n.slug, hitEntry);
-
-        let priority = 0;
-        if (isHovered) priority = 4;
-        else if (isSelected) priority = 3;
-        else if (isNeighbor && n.inFilter) priority = 2;
-        else if (n.inFilter && item.z < 0.28) priority = 1;
-
-        if (priority > 0) {
-          labelCandidates.push({
-            item,
-            pal,
-            r,
-            isSelected,
-            isHovered,
-            isNeighbor,
-            depthNorm,
-            priority,
-          });
-        }
-      }
-
-      // 5. Pass B — Depth-aware, collision-culled frosted glass pill labels (>= 12px)
-      labelCandidates.sort((a, b) => (b.priority - a.priority) || (a.item.z - b.item.z));
-      const placedLabels = [];
-      const collidesLabel = (x, y, bw, bh) => {
-        const pad = 4;
-        for (const b of placedLabels) {
-          if (!(x + bw + pad <= b.x || b.x + b.w + pad <= x || y + bh + pad <= b.y || b.y + b.h + pad <= y)) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      const dotR = 3.2;
-      const dotGap = 6;
-      const padL = 8;
-      const padR = 9;
-      const boxH = 22;
-
-      for (const cand of labelCandidates) {
-        const { item, pal, r, isSelected, isHovered, isNeighbor, depthNorm } = cand;
-        const n = item.node;
-        const showFull = isSelected || isHovered;
-        const rawLabel = showFull
-          ? (n.slug + '.md')
-          : (n.slug.length > 18 ? (n.slug.slice(0, 17) + '\u2026') : n.slug);
-        ctx.font = (showFull ? '600 ' : '500 ') + '12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        const textW = Math.ceil(ctx.measureText(rawLabel).width);
-        const boxW = padL + (dotR * 2) + dotGap + textW + padR;
-        const boxX = Math.max(8, Math.min(w - boxW - 8, item.sx - (boxW * 0.5)));
-
-        const maxY = Math.max(topInset, h - boxH - bottomInset);
-        const belowY = Math.max(topInset, Math.min(maxY, item.sy + r + 6));
-        const aboveY = Math.max(topInset, Math.min(maxY, item.sy - r - boxH - 6));
-
-        let chosenY = null;
-        if (!collidesLabel(boxX, belowY, boxW, boxH)) {
-          chosenY = belowY;
-        } else if (!collidesLabel(boxX, aboveY, boxW, boxH)) {
-          chosenY = aboveY;
-        } else if (showFull) {
-          chosenY = belowY;
-        } else {
-          continue;
-        }
-
-        placedLabels.push({ x: boxX, y: chosenY, w: boxW, h: boxH });
-        const hitRef = hitBySlug.get(n.slug);
-        if (hitRef) {
-          hitRef.boxX = boxX;
-          hitRef.boxY = chosenY;
-          hitRef.boxW = boxW;
-          hitRef.boxH = boxH;
-        }
-
-        const labelAlpha = showFull
-          ? 0.98
-          : (isNeighbor ? Math.max(0.76, 0.62 + (depthNorm * 0.36)) : Math.max(0.56, 0.44 + (depthNorm * 0.48)));
-
-        ctx.save();
-        ctx.globalAlpha = Math.max(0.24, Math.min(1, labelAlpha));
-
-        // Frosted glass pill with soft elevation shadow
-        ctx.shadowColor = isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(0, 0, 0, 0.42)';
-        ctx.shadowBlur = showFull ? 12 : 8;
-        ctx.shadowOffsetX = 0;
-        ctx.shadowOffsetY = 3;
-        drawRoundedCapsule(ctx, boxX, chosenY, boxW, boxH, 999);
-        ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.86)' : 'rgba(20, 27, 42, 0.80)';
-        ctx.fill();
-
-        ctx.shadowColor = 'transparent';
-        ctx.shadowBlur = 0;
-        ctx.shadowOffsetY = 0;
-
-        ctx.lineWidth = showFull ? 1.35 : 1;
-        ctx.strokeStyle = isSelected
-          ? primaryCol
-          : (isHovered ? pal.main : (isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.18)'));
-        ctx.stroke();
-
-        // Top specular glass hairline
-        if (boxW > 24) {
-          ctx.beginPath();
-          ctx.moveTo(boxX + 10, chosenY + 1.1);
-          ctx.lineTo(boxX + boxW - 10, chosenY + 1.1);
-          ctx.strokeStyle = isLight ? 'rgba(255, 255, 255, 0.86)' : 'rgba(255, 255, 255, 0.28)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-
-        // Leading category color dot
-        const dotCx = boxX + padL + dotR;
-        const dotCy = chosenY + (boxH * 0.5);
-        ctx.beginPath();
-        ctx.arc(dotCx, dotCy, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = pal.main;
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(dotCx - 0.9, dotCy - 0.9, 1.0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-        ctx.fill();
-
-        ctx.fillStyle = fgCol;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(rawLabel, boxX + padL + (dotR * 2) + dotGap, dotCy + 0.5);
-        ctx.restore();
-      }
-
-      // Reverse so frontmost nodes are checked first during pointer hit-testing
-      mmState.hitNodes = nextHits.reverse();
-      ctx.restore();
-    }
-
-    function findHitMindMapSlug(clientX, clientY) {
-      const canvas = document.getElementById('wiki-mindmap-canvas');
-      if (!canvas) return '';
-      const rect = canvas.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-      for (const hNode of mmState.hitNodes) {
-        const dx = x - hNode.sx;
-        const dy = y - hNode.sy;
-        if ((dx * dx + dy * dy) <= (hNode.hitR * hNode.hitR)) return hNode.slug;
-        if (hNode.boxW > 0 && hNode.boxH > 0 && x >= hNode.boxX && x <= hNode.boxX + hNode.boxW && y >= hNode.boxY && y <= hNode.boxY + hNode.boxH) {
-          return hNode.slug;
-        }
-      }
-      return '';
-    }
-
-    function stepWikiMindMap(nowTs) {
-      mmState.rafId = 0;
-      if (activeView !== 'wiki' || wikiViewMode !== '3d' || document.hidden) {
-        return;
-      }
-      let keepAnimating = false;
-      const reduced = prefersReducedMotion();
-
-      if (!mmState.dragging) {
-        if (mmState.targetYaw !== null && mmState.targetPitch !== null) {
-          const dYaw = ((mmState.targetYaw - mmState.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-          const dPitch = mmState.targetPitch - mmState.pitch;
-          if (Math.abs(dYaw) < 0.004 && Math.abs(dPitch) < 0.004) {
-            mmState.yaw = mmState.targetYaw;
-            mmState.pitch = mmState.targetPitch;
-            mmState.targetYaw = null;
-            mmState.targetPitch = null;
-          } else {
-            mmState.yaw += dYaw * 0.14;
-            mmState.pitch += dPitch * 0.14;
-            keepAnimating = true;
-          }
-        } else {
-          if (Math.abs(mmState.velYaw) > 0.0002 || Math.abs(mmState.velPitch) > 0.0002) {
-            mmState.yaw += mmState.velYaw;
-            mmState.pitch = Math.max(-1.28, Math.min(1.28, mmState.pitch + mmState.velPitch));
-            mmState.velYaw *= 0.90;
-            mmState.velPitch *= 0.90;
-            keepAnimating = true;
-          } else {
-            mmState.velYaw = 0;
-            mmState.velPitch = 0;
-          }
-          if (mmState.autoOrbit && !reduced && Date.now() >= mmState.orbitHoldUntil) {
-            mmState.yaw += 0.0038;
-            keepAnimating = true;
-          }
-        }
-      }
-
-      if (!reduced && (mmState.graph.edges || []).length > 0 && (selectedWikiSlug || mmState.hoverSlug)) {
-        mmState.pulsePhase = ((nowTs || performance.now()) * 0.00042) % 1;
-        keepAnimating = true;
-      }
-
-      drawWikiMindMapFrame();
-      if (keepAnimating) {
-        mmState.rafId = requestAnimationFrame(stepWikiMindMap);
-      }
-    }
-
-    function requestMindMapDraw() {
-      if (activeView !== 'wiki' || wikiViewMode !== '3d' || document.hidden) return;
-      if (mmState.rafId) return;
-      mmState.rafId = requestAnimationFrame(stepWikiMindMap);
-    }
-
-    function startWikiMindMapLoop() {
-      requestMindMapDraw();
-    }
-
-    function initWikiMindMapCanvas() {
+    function initWikiMindMapStage() {
       if (mmState.initialized) return;
-      const canvas = document.getElementById('wiki-mindmap-canvas');
       const stage = document.getElementById('wiki-mindmap-stage');
-      if (!canvas || !stage) return;
+      if (!stage) return;
       mmState.initialized = true;
 
-      canvas.addEventListener('pointerdown', (ev) => {
-        mmState.dragging = true;
-        mmState.pointerId = ev.pointerId;
-        mmState.startX = ev.clientX;
-        mmState.startY = ev.clientY;
-        mmState.lastX = ev.clientX;
-        mmState.lastY = ev.clientY;
-        mmState.dragMoved = 0;
-        mmState.velYaw = 0;
-        mmState.velPitch = 0;
-        mmState.targetYaw = null;
-        mmState.targetPitch = null;
-        canvas.classList.add('is-dragging');
-        try { canvas.setPointerCapture(ev.pointerId); } catch { /* fail open: pointer capture unsupported */ }
-      });
-
-      canvas.addEventListener('pointermove', (ev) => {
-        if (mmState.dragging && ev.pointerId === mmState.pointerId) {
-          const dx = ev.clientX - mmState.lastX;
-          const dy = ev.clientY - mmState.lastY;
-          mmState.lastX = ev.clientX;
-          mmState.lastY = ev.clientY;
-          mmState.dragMoved += Math.hypot(dx, dy);
-          const dYaw = -dx * 0.0075;
-          const dPitch = dy * 0.0075;
-          mmState.yaw += dYaw;
-          mmState.pitch = Math.max(-1.28, Math.min(1.28, mmState.pitch + dPitch));
-          mmState.velYaw = dYaw * 0.65;
-          mmState.velPitch = dPitch * 0.65;
-          mmState.orbitHoldUntil = Date.now() + 3600;
-          requestMindMapDraw();
-          return;
-        }
-        const hit = findHitMindMapSlug(ev.clientX, ev.clientY);
-        if (hit !== mmState.hoverSlug) {
-          mmState.hoverSlug = hit;
-          canvas.classList.toggle('is-hover-node', Boolean(hit));
-          updateMindMapReadout();
-          requestMindMapDraw();
-        }
-      });
-
-      const endPointer = (ev) => {
-        if (!mmState.dragging || (mmState.pointerId !== null && ev.pointerId !== mmState.pointerId)) return;
-        const wasTap = mmState.dragMoved < 6;
-        mmState.dragging = false;
-        mmState.pointerId = null;
-        canvas.classList.remove('is-dragging');
-        try { canvas.releasePointerCapture(ev.pointerId); } catch { /* fail open: pointer already released */ }
-        if (wasTap) {
-          const hit = findHitMindMapSlug(ev.clientX, ev.clientY);
-          if (hit) {
-            window.selectWikiSlug(hit);
-            return;
-          }
-        }
-        startWikiMindMapLoop();
+      const slugFromEvent = (target) => {
+        const row = target && typeof target.closest === 'function' ? target.closest('.wiki-atlas-row, .wiki-rel-item') : null;
+        return row ? (row.dataset.wikiSlug || '') : '';
       };
 
-      canvas.addEventListener('pointerup', endPointer);
-      canvas.addEventListener('pointercancel', endPointer);
-      canvas.addEventListener('pointerleave', () => {
-        if (!mmState.dragging && mmState.hoverSlug) {
-          mmState.hoverSlug = '';
-          canvas.classList.remove('is-hover-node');
+      stage.addEventListener('pointerover', (ev) => {
+        const slug = slugFromEvent(ev.target);
+        if (slug && slug !== mmState.hoverSlug) {
+          mmState.hoverSlug = slug;
+          applyAtlasHighlightState();
           updateMindMapReadout();
-          requestMindMapDraw();
         }
       });
 
-      canvas.addEventListener('wheel', (ev) => {
-        if (!ev.ctrlKey && !ev.metaKey) return;
-        ev.preventDefault();
-        const delta = ev.deltaY < 0 ? 0.12 : -0.12;
-        mmState.zoom = Math.max(0.65, Math.min(1.85, mmState.zoom + delta));
-        requestMindMapDraw();
-      }, { passive: false });
+      stage.addEventListener('pointerleave', () => {
+        if (mmState.hoverSlug) {
+          mmState.hoverSlug = '';
+          applyAtlasHighlightState();
+          updateMindMapReadout();
+        }
+      });
+
+      stage.addEventListener('focusin', (ev) => {
+        const slug = slugFromEvent(ev.target);
+        if (slug && slug !== mmState.hoverSlug) {
+          mmState.hoverSlug = slug;
+          applyAtlasHighlightState();
+          updateMindMapReadout();
+        }
+      });
+
+      stage.addEventListener('focusout', (ev) => {
+        const nextSlug = slugFromEvent(ev.relatedTarget);
+        if (mmState.hoverSlug && !nextSlug) {
+          mmState.hoverSlug = '';
+          applyAtlasHighlightState();
+          updateMindMapReadout();
+        }
+      });
 
       if (typeof ResizeObserver === 'function') {
         mmState.resizeObs = new ResizeObserver(() => {
-          resizeWikiMindMap();
-          requestMindMapDraw();
+          if (activeView === 'wiki' && wikiViewMode === 'map' && mmState.scope === 'all') {
+            syncWikiAtlasArcs();
+          }
         });
         mmState.resizeObs.observe(stage);
       } else {
         window.addEventListener('resize', () => {
-          resizeWikiMindMap();
-          requestMindMapDraw();
+          if (activeView === 'wiki' && wikiViewMode === 'map' && mmState.scope === 'all') {
+            syncWikiAtlasArcs();
+          }
         });
       }
     }
 
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && activeView === 'wiki' && wikiViewMode === '3d') {
-        startWikiMindMapLoop();
-      }
-    });
-
     window.setWikiViewMode = function(mode) {
-      wikiViewMode = mode === 'list' ? 'list' : '3d';
-      if (wikiViewMode !== '3d' && mmState.rafId) {
-        cancelAnimationFrame(mmState.rafId);
-        mmState.rafId = 0;
-      }
+      wikiViewMode = mode === 'list' ? 'list' : 'map';
       const wrap = document.getElementById('wiki-mindmap-wrap');
-      if (wrap) wrap.hidden = wikiViewMode !== '3d';
+      if (wrap) wrap.hidden = wikiViewMode !== 'map';
       syncUrlState();
       if (latestData) renderWikiContentOnly(latestData);
-      if (wikiViewMode === '3d') {
-        requestAnimationFrame(() => {
-          resizeWikiMindMap();
-          startWikiMindMapLoop();
-        });
+      if (wikiViewMode === 'map') {
+        requestAnimationFrame(syncWikiAtlasArcs);
       }
     };
 
-    window.toggleWikiMindMapOrbit = function() {
-      mmState.autoOrbit = !mmState.autoOrbit;
-      if (mmState.autoOrbit) mmState.orbitHoldUntil = 0;
-      syncMindMapOrbitButton();
-      startWikiMindMapLoop();
+    window.setWikiMindMapScope = function(scope) {
+      const next = scope === 'focus' ? 'focus' : 'all';
+      if (mmState.scope === next) return;
+      mmState.scope = next;
+      mmState.hoverSlug = '';
+      mmState.focusGraph = buildWikiFocusMindMap(mmState.entries, selectedWikiSlug);
+      syncMindMapScopeButtons();
+      renderWikiAtlasStage();
+      updateMindMapReadout();
     };
 
-    window.zoomWikiMindMap = function(step) {
-      mmState.zoom = Math.max(0.65, Math.min(1.85, mmState.zoom + (Number(step) || 0)));
-      requestMindMapDraw();
-    };
-
-    window.resetWikiMindMap = function() {
-      mmState.zoom = 1;
-      mmState.velYaw = 0;
-      mmState.velPitch = 0;
-      if (selectedWikiSlug && mmState.nodeBySlug.has(selectedWikiSlug)) {
-        focusMindMapOnSlug(selectedWikiSlug);
+    function initStickyNavObserver() {
+      const sentinel = document.getElementById('hud-nav-sentinel');
+      const stickyEl = document.getElementById('main-tab-bar');
+      if (!sentinel || !stickyEl) return;
+      if (typeof IntersectionObserver === 'function') {
+        const obs = new IntersectionObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          stickyEl.classList.toggle('is-stuck', !entry.isIntersecting && entry.boundingClientRect.top < 8);
+        }, { threshold: [0], rootMargin: '-8px 0px 0px 0px' });
+        obs.observe(sentinel);
       } else {
-        mmState.yaw = 0.35;
-        mmState.pitch = 0.18;
-        mmState.targetYaw = null;
-        mmState.targetPitch = null;
-        requestMindMapDraw();
+        const onScroll = () => {
+          const rect = sentinel.getBoundingClientRect();
+          stickyEl.classList.toggle('is-stuck', rect.top < 8);
+        };
+        window.addEventListener('scroll', onScroll, { passive: true });
+        onScroll();
       }
-    };
+    }
 
     function setTab(view) {
       const prevView = activeView;
@@ -2196,9 +1757,8 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       syncSlidingTabPill(document.getElementById('main-tab-bar'), !didSwitch);
       requestAnimationFrame(() => {
         syncAllSlidingPills(true);
-        if (activeView === 'wiki' && wikiViewMode === '3d') {
-          resizeWikiMindMap();
-          startWikiMindMapLoop();
+        if (activeView === 'wiki' && wikiViewMode === 'map') {
+          syncWikiAtlasArcs();
         }
       });
     }
@@ -2325,17 +1885,21 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       if (cmdPaletteSelected >= cmdPaletteItems.length) cmdPaletteSelected = cmdPaletteItems.length - 1;
       if (cmdPaletteSelected < 0) cmdPaletteSelected = 0;
       listEl.innerHTML = cmdPaletteItems.slice(0, 40).map((it, idx) => {
-        const catIcon = it.category === 'Skill' ? 'skills'
-          : (it.category === 'Subagent' ? 'subagents'
-            : (it.category === 'Wiki' ? 'wiki'
-              : (it.category === 'Artifact' ? 'book' : 'overview')));
+        const catKey = String(it.category || '').toLowerCase();
+        const viewTarget = it.action && it.action.type === 'view' ? String(it.action.target || '').toLowerCase() : '';
+        const catIcon = viewTarget && ['overview', 'workflows', 'skills', 'subagents', 'wiki'].includes(viewTarget)
+          ? viewTarget
+          : (catKey === 'skills' || catKey === 'skill' ? 'skills'
+            : (catKey === 'subagents' || catKey === 'subagent' ? 'subagents'
+              : (catKey === 'wiki' ? 'wiki'
+                : (catKey === 'artifacts' || catKey === 'artifact' ? 'book' : 'overview'))));
         return \`
         <button type="button" role="option" aria-selected="\${idx === cmdPaletteSelected ? 'true' : 'false'}" class="cmd-palette-item \${idx === cmdPaletteSelected ? 'is-selected' : ''}" data-pal-idx="\${idx}" onclick="executeCommandPaletteIdx(this.dataset.palIdx)">
           <span class="row-gap-md flex-1-min0">
             <span class="section-icon-chip" aria-hidden="true">\${renderHudIcon(catIcon, 13)}</span>
             <span class="flex-1-min0">
               <span class="fw-600 fs-12">\${highlightMatch(it.title, cmdPaletteQuery)}</span>
-              <span class="muted fs-12" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">\${highlightMatch(it.subtitle, cmdPaletteQuery)}</span>
+              <span class="muted fs-12 cmd-palette-sub">\${highlightMatch(it.subtitle, cmdPaletteQuery)}</span>
             </span>
           </span>
           <span class="badge">\${esc(it.category)}</span>
@@ -2517,6 +2081,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       }
     });
 
+    initStickyNavObserver();
     setTab(activeView);
 
     function applySnapshot(data, forceRender = false) {
@@ -2765,9 +2330,12 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     }
 
     function renderCodeReviewRow(c) {
-      const recCls = c.recommendation === 'APPROVE'
+      const recUpper = String(c.recommendation || '').trim().toUpperCase();
+      const recCls = recUpper === 'APPROVE' || recUpper === 'PASS'
         ? 'badge badge-live'
-        : (c.recommendation === 'REQUEST CHANGES' ? 'badge badge-danger' : 'badge badge-active');
+        : (recUpper === 'REQUEST CHANGES' || recUpper === 'BLOCK'
+          ? 'badge badge-danger'
+          : (recUpper === 'COMMENT' || recUpper === 'WATCH' ? 'badge badge-warn' : 'badge'));
       return \`
         <div class="list-row-card">
           <div class="flex-1-min0">
@@ -2858,22 +2426,34 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
             \${lastCompleted ? \`<span class="muted tabular fs-12" title="Most recent completed mode">Last: <code>\${esc(lastCompleted.mode)}</code> (\${esc(lastCompleted.phase)})</span>\` : ''}
           </div>
           <div class="launchpad-grid">
-            <div class="launchpad-item">
-              <div><div class="section-heading-row fw-600 fs-12">\${renderHudIcon('search', 13)}<span>$deep-interview</span></div><div class="muted fs-12 mt-xxs">Clarify vague scope before planning</div></div>
-              <button type="button" class="action-btn" onclick="runQuickCommand(this, '/deep-interview', 'active-chat')">Start Interview</button>
-            </div>
-            <div class="launchpad-item">
-              <div><div class="section-heading-row fw-600 fs-12">\${renderHudIcon('layers', 13)}<span>$ralplan --light</span></div><div class="muted fs-12 mt-xxs">Fast structured implementation plan</div></div>
-              <button type="button" class="action-btn" onclick="runQuickCommand(this, '/ralplan --light', 'active-chat')">Quick Plan</button>
-            </div>
-            <div class="launchpad-item">
-              <div><div class="section-heading-row fw-600 fs-12">\${renderHudIcon('spark', 13)}<span>$autopilot</span></div><div class="muted fs-12 mt-xxs">End-to-end interview, plan &amp; goals</div></div>
-              <button type="button" class="action-btn action-btn-primary" onclick="runQuickCommand(this, '/autopilot', 'active-chat')">Launch Autopilot</button>
-            </div>
-            <div class="launchpad-item">
-              <div><div class="section-heading-row fw-600 fs-12">\${renderHudIcon('activity', 13)}<span>$analyze</span></div><div class="muted fs-12 mt-xxs">Read-only repository investigation</div></div>
-              <button type="button" class="action-btn" onclick="runQuickCommand(this, '/analyze', 'active-chat')">Analyze Repo</button>
-            </div>
+            <button type="button" class="launchpad-item launchpad-item-primary" onclick="runQuickCommand(this, '/autopilot', 'active-chat')" title="Launch end-to-end interview, plan, and goals">
+              <div class="launchpad-item-head">
+                <span class="launchpad-item-title">\${renderHudIcon('spark', 13)}<span>$autopilot</span></span>
+                <span class="launchpad-item-cue" aria-hidden="true">&rarr;</span>
+              </div>
+              <div class="launchpad-item-desc">End-to-end interview, plan &amp; goals</div>
+            </button>
+            <button type="button" class="launchpad-item" onclick="runQuickCommand(this, '/deep-interview', 'active-chat')" title="Start Socratic interview to clarify vague scope">
+              <div class="launchpad-item-head">
+                <span class="launchpad-item-title">\${renderHudIcon('search', 13)}<span>$deep-interview</span></span>
+                <span class="launchpad-item-cue" aria-hidden="true">&rarr;</span>
+              </div>
+              <div class="launchpad-item-desc">Clarify vague scope before planning</div>
+            </button>
+            <button type="button" class="launchpad-item" onclick="runQuickCommand(this, '/ralplan --light', 'active-chat')" title="Create a fast structured implementation plan">
+              <div class="launchpad-item-head">
+                <span class="launchpad-item-title">\${renderHudIcon('layers', 13)}<span>$ralplan --light</span></span>
+                <span class="launchpad-item-cue" aria-hidden="true">&rarr;</span>
+              </div>
+              <div class="launchpad-item-desc">Fast structured implementation plan</div>
+            </button>
+            <button type="button" class="launchpad-item" onclick="runQuickCommand(this, '/analyze', 'active-chat')" title="Run a read-only repository investigation">
+              <div class="launchpad-item-head">
+                <span class="launchpad-item-title">\${renderHudIcon('activity', 13)}<span>$analyze</span></span>
+                <span class="launchpad-item-cue" aria-hidden="true">&rarr;</span>
+              </div>
+              <div class="launchpad-item-desc">Read-only repository investigation</div>
+            </button>
           </div>\`;
       }
 
@@ -2892,8 +2472,8 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         <div class="cmd-actions section-divider-top">
           \${primaryControlHtml}
           \${cancelControlHtml}
-          <button type="button" class="action-btn" onclick="runQuickCommand(this, '/hud --handoff', 'active-chat')">\${renderHudIcon('handoff', 13)}<span>Create Handoff</span></button>
-          <button type="button" class="action-btn" onclick="runQuickCommand(this, '/doctor', 'active-chat')">\${renderHudIcon('doctor', 13)}<span>Run /doctor</span></button>
+          <button type="button" class="action-btn" onclick="runQuickCommand(this, '/hud --handoff', 'active-chat')" title="Create session handoff artifact">\${renderHudIcon('handoff', 13)}<span>Handoff</span></button>
+          <button type="button" class="action-btn" onclick="runQuickCommand(this, '/doctor', 'active-chat')" title="Run /doctor diagnostics in active chat">\${renderHudIcon('doctor', 13)}<span>Doctor</span></button>
         </div>\`;
 
       const qgRows = (data.qualityGates || []).map((g) => \`<li><code>\${esc(g.stage)}</code> &rarr; <code>\${esc(g.skill)}</code> (\${esc(g.mode)}, \${esc(g.model)})</li>\`).join('');
@@ -2948,15 +2528,12 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
           </div>\` : '';
         ugHtml = \`
           <div class="card">
-            <div class="row-between-top mb-md">
-              <div class="gauge-header-row">
-                \${renderRadialGaugeSvg(pct, 'Goals', ug.counts.complete + '/' + ug.counts.total, pct >= 100 ? 'ok' : 'primary', 64)}
-                <div class="flex-1-160 min0">
-                  <div class="fw-600 wrap-anywhere">Ultragoal: \${esc(ug.objective || 'Active Plan')}\${ugScope}</div>
-                  \${ugDocsHtml}
-                </div>
+            <div class="gauge-header-row mb-md">
+              \${renderRadialGaugeSvg(pct, 'Goals', ug.counts.complete + '/' + ug.counts.total, pct >= 100 ? 'ok' : 'primary', 64)}
+              <div class="flex-1-160 min0">
+                <div class="ug-objective-title" title="Ultragoal: \${esc(ug.objective || 'Active Plan')}">Ultragoal: \${esc(ug.objective || 'Active Plan')}\${ugScope}</div>
+                \${ugDocsHtml}
               </div>
-              <span class="badge badge-active tabular">\${ug.counts.complete}/\${ug.counts.total}</span>
             </div>
             <div class="table-wrap"><table class="hud-table"><thead><tr><th class="col-id">ID</th><th class="col-main">Goal</th><th class="col-status">Status</th></tr></thead><tbody>\${goalRows}</tbody></table></div>
             \${ledgerHtml}
@@ -3296,16 +2873,16 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         return arr.length > 6 ? \`\${shown} <span class="muted">(+\${arr.length - 6} more)</span>\` : shown;
       };
       const diffBreakdownHtml = hasDiffActivity ? \`
-        <div class="health-item" style="margin-top:0;margin-bottom:8px;font-size:12px;">
+        <div class="health-item fs-12 mb-sm">
           \${reusedSyms.length ? \`<div><span class="muted">Reused in diff:</span> \${fmtSymList(reusedSyms)}</div>\` : ''}
-          \${createdSyms.length ? \`<div style="\${reusedSyms.length ? 'margin-top:3px;' : ''}"><span class="muted">New in diff:</span> \${fmtSymList(createdSyms)}</div>\` : ''}
+          \${createdSyms.length ? \`<div class="\${reusedSyms.length ? 'mt-xxs' : ''}"><span class="muted">New in diff:</span> \${fmtSymList(createdSyms)}</div>\` : ''}
         </div>\` : '';
 
       const openCallersHtml = openCallersCount ? \`
         <div class="health-section-title">Orphaned Call Sites (Removed in Diff, Still Called)</div>
         \${(ch.openCallers || []).map((oc) => \`
           <div class="health-item">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <div class="row-between">
               <code>\${esc(oc.symbol)}()</code>
               <span class="badge badge-active">\${esc(oc.file)}:\${esc(oc.line)}</span>
             </div>
@@ -3316,9 +2893,9 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         <div class="health-section-title">Documented Shortcuts (<code>shortcut:</code> &amp; <code>ceiling:</code> comments)</div>
         \${(ch.debtItems || []).map((it) => \`
           <div class="health-item">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+            <div class="row-between mb-xs">
               <code>\${esc(it.file)}:\${esc(it.line)}</code>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <div class="row-wrap-sm">
                 <span class="badge">\${esc(it.marker || 'shortcut')}</span>
                 \${it.noTrigger ? '<span class="badge">missing upgrade condition</span>' : ''}
               </div>
@@ -3329,15 +2906,15 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
 
       const codeHealthHtml = \`
         <div class="card">
-          <div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
-            <div>
+          <div class="mb-sm">
+            <div class="row-between">
               <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('activity', 13)}</span><span>Code Health &amp; Technical Debt</span></div>
-              <div class="muted fs-12 mt-xxs">Uncommitted git diff symbol reuse, orphaned call sites, floor-guard anti-tampering, verification freshness, and documented code shortcuts</div>
+              <div class="row-wrap-sm">
+                \${fg.total > 0 ? \`<button type="button" class="action-btn" onclick="runQuickCommand(this, '/doctor', 'active-chat')" title="Inspect and resolve floor-guard findings">Fix with /doctor</button>\` : ''}
+                <span class="\${vfBadgeCls}" title="\${esc(vfDetail)}">Verification: \${esc(vfStatus.toUpperCase())}</span>
+              </div>
             </div>
-            <div class="row-wrap-sm">
-              \${fg.total > 0 ? \`<button type="button" class="action-btn" onclick="runQuickCommand(this, '/doctor', 'active-chat')" title="Inspect and resolve floor-guard findings">Fix with /doctor</button>\` : ''}
-              <span class="\${vfBadgeCls}" title="\${esc(vfDetail)}">Verification: \${esc(vfStatus.toUpperCase())}</span>
-            </div>
+            <div class="muted fs-12 mt-xxs">Uncommitted git diff symbol reuse, orphaned call sites, floor-guard anti-tampering, verification freshness, and documented code shortcuts</div>
           </div>
           <div class="health-grid">
             <div class="health-stat">
@@ -3375,12 +2952,12 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         const dsBadgeCls = ds.ok ? 'badge badge-live' : 'badge badge-danger';
         designSystemHtml = \`
           <div class="card">
-            <div class="row-between-top mb-sm">
-              <div>
-                <div class="fw-600">Design System Governance (<code>\${esc(ds.file || 'DESIGN.md')}</code>)</div>
-                <div class="muted fs-12 mt-xxs tabular">\${(ds.sectionsFound || []).length}/8 sections &middot; \${Number(ds.tokenCount || 0)} token(s) &middot; \${(ds.categoriesFound || []).length} categories</div>
+            <div class="mb-sm">
+              <div class="row-between">
+                <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('layers', 13)}</span><span>Design System Governance (<code>\${esc(ds.file || 'DESIGN.md')}</code>)</span></div>
+                <span class="\${dsBadgeCls}">\${ds.ok ? 'PASS' : 'FAIL'}</span>
               </div>
-              <span class="\${dsBadgeCls}">\${ds.ok ? 'PASS' : 'FAIL'}</span>
+              <div class="muted fs-12 mt-xxs tabular">\${(ds.sectionsFound || []).length}/8 sections &middot; \${Number(ds.tokenCount || 0)} token(s) &middot; \${(ds.categoriesFound || []).length} categories</div>
             </div>
             \${(ds.categoriesFound || []).length ? \`<div class="row-wrap-sm mb-sm">\${ds.categoriesFound.map((cat) => \`<span class="badge">\${esc(cat)}</span>\`).join('')}</div>\` : ''}
             \${dsChecks.length ? \`
@@ -3410,12 +2987,12 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       const fxClustersOpen = Boolean(persistedDetailsState['ov-failure-clusters']);
       const forensicsNotifHtml = \`
         <div class="card">
-          <div class="row-between-top mb-sm">
-            <div>
-              <div class="fw-600">Session Forensics &amp; Notification Channels</div>
-              <div class="muted fs-12 mt-xxs">Transcript compaction/failure health and boolean channel readiness (no secrets surfaced)</div>
+          <div class="mb-sm">
+            <div class="row-between">
+              <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('pulse', 13)}</span><span>Session Forensics &amp; Notification Channels</span></div>
+              <span class="badge \${fx.available ? 'badge-active' : ''}">\${fx.available ? 'TRANSCRIPT SCANNED' : 'NO TRANSCRIPT'}</span>
             </div>
-            <span class="badge \${fx.available ? 'badge-active' : ''}">\${fx.available ? 'TRANSCRIPT SCANNED' : 'NO TRANSCRIPT'}</span>
+            <div class="muted fs-12 mt-xxs">Transcript compaction/failure health and boolean channel readiness (no secrets surfaced)</div>
           </div>
           <div class="health-grid mb-sm">
             <div class="health-stat">
@@ -3473,7 +3050,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         </tr>\`).join('');
       const doctorHtml = \`
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <div class="row-between mb-sm">
             <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('doctor', 13)}</span><span>Diagnostics &amp; Runtime Health</span></div>
             <div class="row-wrap-sm">
               \${needsDoctorFix ? \`<button type="button" class="action-btn" onclick="runQuickCommand(this, '/doctor', 'active-chat')" title="Run full diagnostics in active chat">Run /doctor</button>\` : ''}
@@ -3482,7 +3059,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
               <span class="badge">Stale Modes: \${(doc.staleModes || []).length ? esc(doc.staleModes.join(', ')) : 'none'}</span>
             </div>
           </div>
-          \${(doc.qualityGateErrors || []).length ? \`<ul style="margin:0 0 8px 0;padding-left:18px;">\${doc.qualityGateErrors.map((e) => \`<li>\${esc(e)}</li>\`).join('')}</ul>\` : ''}
+          \${(doc.qualityGateErrors || []).length ? \`<ul class="ul-compact mb-sm">\${doc.qualityGateErrors.map((e) => \`<li>\${esc(e)}</li>\`).join('')}</ul>\` : ''}
           \${qgRows ? \`<div class="mb-md"><div class="muted fs-12 mb-xs">Configured Quality Gates:</div><ul class="ul-compact">\${qgRows}</ul></div>\` : ''}
           <div class="mb-md">
             <span class="muted">Latest PreInvocation Routing:</span>
@@ -3604,7 +3181,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
                 <button type="button" class="action-btn" data-input-id="\${esc(inputId)}" onclick="copyFromInput(this, this.dataset.inputId)" title="Copy command to clipboard">\${renderHudIcon('copy', 13)}<span>Copy</span></button>\`;
         return \`
           <div class="card wf-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+            <div class="row-between mb-md">
               <div class="section-heading-row"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon(wf.active ? 'pulse' : 'workflows', 13)}</span><span class="fw-600">\${esc(wf.title)}</span></div>
               \${wf.active ? \`<span class="badge badge-active">ACTIVE (\${esc(wf.currentPhase)})</span>\` : \`<span class="badge">\${esc(wf.modeKey)}</span>\`}
             </div>
@@ -3679,7 +3256,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
               </div>
               <span class="badge"><span class="cat-dot" data-accent-key="\${esc(accentKey)}" aria-hidden="true"></span>\${highlightMatch(s.category, skillSearch)}</span>
             </div>
-            \${flagsHtml ? \`<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;" role="group" aria-label="Skill flags for \${esc(s.name)}">\${flagsHtml}</div>\` : ''}
+            \${flagsHtml ? \`<div class="row-wrap mb-md" role="group" aria-label="Skill flags for \${esc(s.name)}">\${flagsHtml}</div>\` : ''}
             <div class="mb-xs">\${highlightMatch(s.howToUse, skillSearch)}</div>
             <div class="cmd-box">
               <input type="text" class="cmd-input" id="\${esc(inputId)}" data-input-key="\${esc(inputKey)}" value="\${esc(val)}" oninput="onPromptEdit(this.dataset.inputKey, this.value)" />
@@ -3698,7 +3275,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         <button type="button" class="tab-btn \${skillCategory === c ? 'active' : ''}" role="tab" aria-selected="\${skillCategory === c ? 'true' : 'false'}" tabindex="\${skillCategory === c ? '0' : '-1'}" data-skill-cat="\${esc(c)}" onclick="setSkillCategory(this.dataset.skillCat)">\${esc(c)}</button>\`).join('');
       document.getElementById('view-skills').innerHTML = \`
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="row-between mb-md">
             <span class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('skills', 13)}</span><span>Skills Catalog</span></span>
             <span id="skills-match-count" class="badge tabular" aria-live="polite">\${allSkills.length} skills</span>
           </div>
@@ -3760,13 +3337,13 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         <div class="card cat-accent-card" data-accent-key="\${esc(accentKey)}">
           <div class="row-between mb-xs">
             <code class="fw-600 fs-13">\${highlightMatch(a.name, subagentSearch)}</code>
-            <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+            <div class="row-wrap">
               <span class="badge"><span class="cat-dot" data-accent-key="\${esc(accentKey)}" aria-hidden="true"></span>\${highlightMatch(a.lane, subagentSearch)}</span>
               \${isCodex ? '' : renderModelTierMeter(activeTier)}
             </div>
           </div>
           <div class="mb-sm">\${highlightMatch(a.whenToUse, subagentSearch)}</div>
-          \${isCodex ? '' : \`<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:6px;" role="group" aria-label="Model tier for \${esc(a.name)}">
+          \${isCodex ? '' : \`<div class="row-wrap mb-sm" role="group" aria-label="Model tier for \${esc(a.name)}">
             <span class="muted fs-12">Model:</span>\${modelPills}
           </div>\`}
           <div class="cmd-box">
@@ -3844,10 +3421,9 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       }
       const legendEl = document.getElementById('wiki-mm-legend');
       if (legendEl) {
-        const topCats = metrics.categories.slice(0, 5);
-        if (topCats.length > 0) {
+        if (metrics.totalEdges > 0) {
           legendEl.hidden = false;
-          legendEl.innerHTML = topCats.map((c) => \`<span class="wiki-mm-legend-item"><span class="wiki-cat-dot" data-cat="\${esc(c.category)}" aria-hidden="true"></span><span>\${esc(c.category)}</span></span>\`).join('');
+          legendEl.innerHTML = '<span class="wiki-mm-edge-key"><span class="wiki-mm-edge-swatch is-out" aria-hidden="true"></span><span>Out</span></span><span class="wiki-mm-edge-key"><span class="wiki-mm-edge-swatch is-in" aria-hidden="true"></span><span>In</span></span>';
         } else {
           legendEl.hidden = true;
           legendEl.innerHTML = '';
@@ -3881,13 +3457,9 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       }
       const wrapEl = document.getElementById('wiki-mindmap-wrap');
       if (wrapEl) {
-        wrapEl.hidden = wikiViewMode !== '3d';
+        wrapEl.hidden = wikiViewMode !== 'map';
       }
-      syncMindMapOrbitButton();
       syncWikiMindMapData(entries, activeEntry ? activeEntry.slug : '');
-      if (activeView === 'wiki' && wikiViewMode === '3d') {
-        startWikiMindMapLoop();
-      }
       const edgeCount = mmState.graph.edges.length;
       const headerEl = document.getElementById('wiki-explorer-header');
       if (headerEl) {
@@ -3899,7 +3471,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
           </div>
           <div class="row-gap-md">
             <div class="wiki-mode-switch" data-sliding-tabs="wiki-mode" role="tablist" aria-label="Wiki Explorer display mode">
-              <button type="button" role="tab" class="wiki-mode-btn \${wikiViewMode === '3d' ? 'active' : ''}" aria-selected="\${wikiViewMode === '3d' ? 'true' : 'false'}" tabindex="\${wikiViewMode === '3d' ? '0' : '-1'}" data-wiki-mode="3d" onclick="setWikiViewMode(this.dataset.wikiMode)">\${renderHudIcon('map', 13)}<span>3D Map</span></button>
+              <button type="button" role="tab" class="wiki-mode-btn \${wikiViewMode === 'map' ? 'active' : ''}" aria-selected="\${wikiViewMode === 'map' ? 'true' : 'false'}" tabindex="\${wikiViewMode === 'map' ? '0' : '-1'}" data-wiki-mode="map" onclick="setWikiViewMode(this.dataset.wikiMode)">\${renderHudIcon('map', 13)}<span>Atlas</span></button>
               <button type="button" role="tab" class="wiki-mode-btn \${wikiViewMode === 'list' ? 'active' : ''}" aria-selected="\${wikiViewMode === 'list' ? 'true' : 'false'}" tabindex="\${wikiViewMode === 'list' ? '0' : '-1'}" data-wiki-mode="list" onclick="setWikiViewMode(this.dataset.wikiMode)">\${renderHudIcon('list', 13)}<span>List</span></button>
             </div>
             \${activeEntry ? \`<code class="wiki-path-pill \${animateWikiDoc ? 'wiki-path-flash' : ''}">omagy_wiki/\${esc(activeEntry.slug)}.md</code>\` : ''}
@@ -3988,18 +3560,16 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
               <div id="wiki-search-results"></div>
               <div id="wiki-category-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;" role="group" aria-label="Wiki categories"></div>
               <div id="wiki-mindmap-wrap" class="wiki-mm-wrap">
-                <div id="wiki-mindmap-stage" class="wiki-mm-stage">
-                  <div id="wiki-mm-overlay-top" class="wiki-mm-overlay-top">
-                    <div id="wiki-mm-readout" class="wiki-mm-readout">Drag to orbit 3D mind-map &middot; Click any .md node to open</div>
-                    <div class="wiki-mm-controls" role="group" aria-label="3D Mind-Map Controls">
-                      <button type="button" id="wiki-mm-orbit-btn" class="wiki-mm-btn" aria-pressed="true" onclick="toggleWikiMindMapOrbit()" title="Toggle automatic 3D orbital rotation">\${renderHudIcon('orbit', 13)}<span class="wiki-mm-orbit-label">Orbit: On</span></button>
-                      <button type="button" class="wiki-mm-btn" data-zoom="-0.15" onclick="zoomWikiMindMap(this.dataset.zoom)" aria-label="Zoom out 3D mind-map" title="Zoom out">&minus;</button>
-                      <button type="button" class="wiki-mm-btn" data-zoom="0.15" onclick="zoomWikiMindMap(this.dataset.zoom)" aria-label="Zoom in 3D mind-map" title="Zoom in">+</button>
-                      <button type="button" class="wiki-mm-btn" onclick="resetWikiMindMap()" title="Reset camera orientation and zoom">\${renderHudIcon('reset', 13)}<span>Reset</span></button>
-                    </div>
+                <div class="wiki-mm-toolbar">
+                  <div class="wiki-mm-scope-group" role="group" aria-label="Wiki atlas view">
+                    <button type="button" id="wiki-mm-scope-all" class="wiki-mm-btn" aria-pressed="true" onclick="setWikiMindMapScope('all')" title="View all pages with live connection arc spine">\${renderHudIcon('map', 13)}<span>Arc Map</span></button>
+                    <button type="button" id="wiki-mm-scope-focus" class="wiki-mm-btn" aria-pressed="false" onclick="setWikiMindMapScope('focus')" title="Inspect incoming and outgoing connections for the active page">\${renderHudIcon('focus', 13)}<span>Connections</span></button>
                   </div>
-                  <canvas id="wiki-mindmap-canvas" class="wiki-mm-canvas" role="img" aria-label="Interactive 3D mind-map of project wiki Markdown files and cross-links"></canvas>
-                  <div id="wiki-mm-legend" class="wiki-mm-legend" aria-hidden="true" hidden></div>
+                  <div id="wiki-mm-legend" class="wiki-mm-legend" hidden></div>
+                </div>
+                <div id="wiki-mindmap-stage" class="wiki-mm-stage"></div>
+                <div class="wiki-mm-footer">
+                  <div id="wiki-mm-readout" class="wiki-mm-readout" aria-live="polite">Select or hover any page to trace its incoming and outgoing connections</div>
                 </div>
               </div>
               <div id="wiki-explorer-results"></div>
@@ -4008,7 +3578,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
             <div class="card" id="wiki-lint-card"></div>
           </div>
         \`;
-        initWikiMindMapCanvas();
+        initWikiMindMapStage();
       }
       const agOpen = Boolean(persistedDetailsState['wiki-agreements']);
       const agCard = document.getElementById('wiki-agreements-card');
@@ -4125,6 +3695,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       requestAnimationFrame(() => syncAllSlidingPills(true));
     }
 
+    initStickyNavObserver();
     setTab(activeView);
     connectEventStream();
     loadSnapshot(true);

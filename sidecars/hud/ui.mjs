@@ -293,7 +293,7 @@ export function fenceUntrustedContext(tag, text, maxLen = 1200) {
   }
   clean = clean.trim();
   if (clean.length > cap) {
-    clean = clean.slice(0, cap).trimEnd() + '... [truncated]';
+    clean = clean.slice(0, cap).trimEnd() + '\u2026 [truncated]';
   }
   const closeTagRe = new RegExp('<\\s*/\\s*' + safeTag + '\\s*>', 'gi');
   const fencedBody = clean
@@ -815,152 +815,163 @@ export function buildWikiMindMapGraph(entries = [], filterCategory = 'All') {
       rawLinks: Array.isArray(item?.links) ? item.links.map((l) => String(l || '').trim()).filter(Boolean) : [],
     });
   }
-  const slugs = [...bySlug.keys()];
-  const n = slugs.length;
-  if (!n) return { nodes: [], edges: [] };
+  const rawSlugs = [...bySlug.keys()];
+  const n = rawSlugs.length;
+  if (!n) return { nodes: [], edges: [], groups: [] };
 
-  const idxBySlug = new Map(slugs.map((s, i) => [s, i]));
   const directedSet = new Set();
+  const inCountBySlug = new Map(rawSlugs.map((s) => [s, 0]));
+  const outCountBySlug = new Map(rawSlugs.map((s) => [s, 0]));
+  const pairSetBySlug = new Map(rawSlugs.map((s) => [s, new Set()]));
   for (const [src, item] of bySlug.entries()) {
+    const seenOut = new Set();
     for (const dst of item.rawLinks) {
-      if (dst !== src && bySlug.has(dst)) {
+      if (dst !== src && bySlug.has(dst) && !seenOut.has(dst)) {
+        seenOut.add(dst);
         directedSet.add(`${src}\u0000${dst}`);
+        outCountBySlug.set(src, (outCountBySlug.get(src) || 0) + 1);
+        inCountBySlug.set(dst, (inCountBySlug.get(dst) || 0) + 1);
+        pairSetBySlug.get(src).add(dst);
+        pairSetBySlug.get(dst).add(src);
       }
     }
   }
 
+  const catGroups = new Map();
+  for (const slug of rawSlugs) {
+    const cat = bySlug.get(slug).category;
+    if (!catGroups.has(cat)) catGroups.set(cat, []);
+    catGroups.get(cat).push(slug);
+  }
+  const orderedCats = [...catGroups.entries()]
+    .sort((a, b) => (b[1].length - a[1].length) || a[0].localeCompare(b[0]));
+
+  const catFilter = String(filterCategory || 'All');
+  const nodes = [];
+  const groups = [];
+  orderedCats.forEach(([category, catSlugs], groupIndex) => {
+    const sorted = [...catSlugs].sort((a, b) => {
+      const degDiff = (pairSetBySlug.get(b)?.size || 0) - (pairSetBySlug.get(a)?.size || 0);
+      return degDiff || a.localeCompare(b);
+    });
+    const startIndex = nodes.length;
+    for (const slug of sorted) {
+      const info = bySlug.get(slug);
+      nodes.push({
+        slug,
+        title: info.title,
+        category: info.category,
+        tags: info.tags,
+        expired: info.expired,
+        degree: pairSetBySlug.get(slug)?.size || 0,
+        inDegree: inCountBySlug.get(slug) || 0,
+        outDegree: outCountBySlug.get(slug) || 0,
+        inFilter: catFilter === 'All' || info.category === catFilter,
+        rowIndex: nodes.length,
+        groupIndex,
+      });
+    }
+    groups.push({
+      category,
+      count: sorted.length,
+      startIndex,
+      endIndex: nodes.length - 1,
+    });
+  });
+
+  const idxBySlug = new Map(nodes.map((nd, idx) => [nd.slug, idx]));
   const pairMap = new Map();
-  const degree = new Array(n).fill(0);
   for (const key of directedSet) {
     const [src, dst] = key.split('\u0000');
     const a = src < dst ? src : dst;
     const b = src < dst ? dst : src;
     const pairKey = `${a}\u0000${b}`;
     if (!pairMap.has(pairKey)) {
+      const srcIdx = idxBySlug.get(src);
+      const dstIdx = idxBySlug.get(dst);
       pairMap.set(pairKey, {
         source: src,
         target: dst,
-        sourceIndex: idxBySlug.get(src),
-        targetIndex: idxBySlug.get(dst),
+        sourceIndex: srcIdx,
+        targetIndex: dstIdx,
         bidirectional: directedSet.has(`${dst}\u0000${src}`),
+        span: Math.abs(dstIdx - srcIdx),
       });
-      degree[idxBySlug.get(src)] += 1;
-      degree[idxBySlug.get(dst)] += 1;
     }
   }
-  const edges = [...pairMap.values()];
+  const edges = [...pairMap.values()].sort((a, b) => (a.span - b.span) || (a.sourceIndex - b.sourceIndex));
 
-  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  const cats = [...new Set(slugs.map((s) => bySlug.get(s).category))];
-  const pos = slugs.map((s, i) => {
-    if (n === 1) return { x: 0, y: 0, z: -0.6 };
-    const catIdx = Math.max(0, cats.indexOf(bySlug.get(s).category));
-    const t = (i + 0.5) / n;
-    const y = 1 - 2 * t;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = goldenAngle * i + (catIdx * 0.65);
-    return {
-      x: Math.cos(theta) * r,
-      y: y * 0.86,
-      z: Math.sin(theta) * r,
-    };
-  });
-
-  if (n > 1) {
-    const maxDeg = Math.max(1, ...degree);
-    for (let iter = 0; iter < 36; iter += 1) {
-      const fx = new Array(n).fill(0);
-      const fy = new Array(n).fill(0);
-      const fz = new Array(n).fill(0);
-      for (let i = 0; i < n; i += 1) {
-        for (let j = i + 1; j < n; j += 1) {
-          let dx = pos[i].x - pos[j].x;
-          let dy = pos[i].y - pos[j].y;
-          let dz = pos[i].z - pos[j].z;
-          const distSq = dx * dx + dy * dy + dz * dz + 0.04;
-          const dist = Math.sqrt(distSq);
-          const rep = 0.085 / distSq;
-          dx = (dx / dist) * rep;
-          dy = (dy / dist) * rep;
-          dz = (dz / dist) * rep;
-          fx[i] += dx; fy[i] += dy; fz[i] += dz;
-          fx[j] -= dx; fy[j] -= dy; fz[j] -= dz;
-        }
-      }
-      for (const e of edges) {
-        const i = e.sourceIndex;
-        const j = e.targetIndex;
-        const dx = pos[j].x - pos[i].x;
-        const dy = pos[j].y - pos[i].y;
-        const dz = pos[j].z - pos[i].z;
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.001;
-        const pull = (dist - 0.92) * 0.075;
-        const px = (dx / dist) * pull;
-        const py = (dy / dist) * pull;
-        const pz = (dz / dist) * pull;
-        fx[i] += px; fy[i] += py; fz[i] += pz;
-        fx[j] -= px; fy[j] -= py; fz[j] -= pz;
-      }
-      for (let i = 0; i < n; i += 1) {
-        pos[i].x += Math.max(-0.18, Math.min(0.18, fx[i]));
-        pos[i].y += Math.max(-0.18, Math.min(0.18, fy[i]));
-        pos[i].z += Math.max(-0.18, Math.min(0.18, fz[i]));
-        const rad = Math.sqrt(pos[i].x * pos[i].x + pos[i].y * pos[i].y + pos[i].z * pos[i].z) || 1;
-        const targetRad = 0.78 + (1 - (degree[i] / maxDeg) * 0.22) * 0.24;
-        const blend = rad + (targetRad - rad) * 0.35;
-        const scale = blend / rad;
-        pos[i].x *= scale;
-        pos[i].y *= scale;
-        pos[i].z *= scale;
-      }
-    }
-  }
-
-  const catFilter = String(filterCategory || 'All');
-  const nodes = slugs.map((slug, idx) => {
-    const info = bySlug.get(slug);
-    return {
-      slug,
-      title: info.title,
-      category: info.category,
-      tags: info.tags,
-      expired: info.expired,
-      degree: degree[idx],
-      inFilter: catFilter === 'All' || info.category === catFilter,
-      x: Number(pos[idx].x.toFixed(4)),
-      y: Number(pos[idx].y.toFixed(4)),
-      z: Number(pos[idx].z.toFixed(4)),
-    };
-  });
-
-  return { nodes, edges };
+  return { nodes, edges, groups };
 }
 
-export function projectMindMapPoint(pt, yaw = 0, pitch = 0, zoom = 1, width = 420, height = 280) {
-  const x = Number(pt?.x) || 0;
-  const y = Number(pt?.y) || 0;
-  const z = Number(pt?.z) || 0;
-  const cosY = Math.cos(yaw);
-  const sinY = Math.sin(yaw);
-  const cosP = Math.cos(pitch);
-  const sinP = Math.sin(pitch);
-  const x1 = x * cosY + z * sinY;
-  const z1 = -x * sinY + z * cosY;
-  const y2 = y * cosP - z1 * sinP;
-  const z2 = y * sinP + z1 * cosP;
-  const camDist = 3.15;
-  const safeZoom = Math.max(0.55, Math.min(2.2, Number(zoom) || 1));
-  const safeW = Math.max(180, width);
-  const safeH = Math.max(180, height);
-  const baseSpan = Math.min(safeW, safeH) * 1.06;
-  const aspect = safeW / safeH;
-  const spanX = baseSpan * (aspect > 1.35 ? Math.min(1.42, Math.sqrt(aspect)) : 1);
-  const persp = safeZoom / Math.max(0.75, camDist + z2);
+export function buildWikiFocusMindMap(entries = [], focusSlug = '') {
+  const rawList = Array.isArray(entries) ? entries : [];
+  const bySlug = new Map();
+  for (const item of rawList) {
+    const slug = String(item?.slug || '').trim();
+    if (!slug || bySlug.has(slug)) continue;
+    bySlug.set(slug, {
+      slug,
+      title: String(item?.title || slug),
+      category: String(item?.category || 'uncategorized'),
+      tags: Array.isArray(item?.tags) ? item.tags.map(String) : [],
+      expired: Boolean(item?.expired),
+      links: Array.isArray(item?.links) ? [...new Set(item.links.map((l) => String(l || '').trim()).filter(Boolean))] : [],
+    });
+  }
+  const slugs = [...bySlug.keys()];
+  if (!slugs.length) {
+    return {
+      centerSlug: '',
+      center: null,
+      incoming: [],
+      outgoing: [],
+      mutual: [],
+      incomingCount: 0,
+      outgoingCount: 0,
+      mutualCount: 0,
+    };
+  }
+  const centerSlug = bySlug.has(String(focusSlug || '').trim()) ? String(focusSlug).trim() : slugs[0];
+  const centerInfo = bySlug.get(centerSlug);
+  const outSet = new Set(centerInfo.links.filter((dst) => dst !== centerSlug && bySlug.has(dst)));
+  const inSet = new Set();
+  for (const [src, info] of bySlug.entries()) {
+    if (src !== centerSlug && info.links.includes(centerSlug)) {
+      inSet.add(src);
+    }
+  }
+  const toItem = (s) => {
+    const info = bySlug.get(s);
+    const mutual = outSet.has(s) && inSet.has(s);
+    return {
+      slug: s,
+      title: info.title,
+      category: info.category,
+      mutual,
+      linkCount: info.links.filter((dst) => dst !== s && bySlug.has(dst)).length,
+    };
+  };
+  const mutual = [...outSet].filter((s) => inSet.has(s)).sort().map(toItem);
+  const incoming = [...inSet].sort((a, b) => (Number(outSet.has(b)) - Number(outSet.has(a))) || a.localeCompare(b)).map(toItem);
+  const outgoing = [...outSet].sort((a, b) => (Number(inSet.has(b)) - Number(inSet.has(a))) || a.localeCompare(b)).map(toItem);
+
   return {
-    sx: (width * 0.5) + (x1 * spanX * persp),
-    sy: (height * 0.5) + (y2 * baseSpan * persp),
-    z: z2,
-    persp,
+    centerSlug,
+    center: {
+      slug: centerSlug,
+      title: centerInfo.title,
+      category: centerInfo.category,
+      inDegree: inSet.size,
+      outDegree: outSet.size,
+      degree: new Set([...inSet, ...outSet]).size,
+    },
+    incoming,
+    outgoing,
+    mutual,
+    incomingCount: inSet.size,
+    outgoingCount: outSet.size,
+    mutualCount: mutual.length,
   };
 }
 
@@ -1188,7 +1199,9 @@ export function renderHudIcon(name, size = 14, extraClass = '') {
     doctor: '<path d="M8 2.25 13 4.3v3.6c0 3.05-2.1 5.3-5 6.1-2.9-.8-5-3.05-5-6.1V4.3L8 2.25Z"/><path d="M8 5.6v4.6M5.7 7.9h4.6"/>',
     orbit: '<circle cx="8" cy="8" r="2"/><ellipse cx="8" cy="8" rx="6" ry="2.6" transform="rotate(-28 8 8)"/>',
     reset: '<path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L2.8 6.3"/><path d="M2.8 3.2v3.1h3.1"/>',
-    map: '<circle cx="8" cy="8" r="5.5"/><path d="M2.7 8h10.6M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11"/>',
+    map: '<circle cx="8" cy="8" r="2"/><circle cx="3" cy="3.8" r="1.5"/><circle cx="13" cy="3.8" r="1.5"/><circle cx="3" cy="12.2" r="1.5"/><circle cx="13" cy="12.2" r="1.5"/><path d="M4.2 4.8 6.4 6.7M11.8 4.8 9.6 6.7M4.2 11.2 6.4 9.3M11.8 11.2 9.6 9.3"/>',
+    focus: '<circle cx="8" cy="8" r="2.1"/><circle cx="8" cy="8" r="5.25"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6"/>',
+    fit: '<path d="M2.5 5.5v-3h3M13.5 5.5v-3h-3M2.5 10.5v3h3M13.5 10.5v3h-3"/>',
     list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.75" cy="4" r=".75" fill="currentColor" stroke="none"/><circle cx="2.75" cy="8" r=".75" fill="currentColor" stroke="none"/><circle cx="2.75" cy="12" r=".75" fill="currentColor" stroke="none"/>',
     check: '<path d="m3.25 8.25 3.1 3.1 6.4-6.7"/>',
     pulse: '<path d="M1.75 8.25h2.6l1.7-4 2.4 7.5 1.85-4.25h3.95"/>',
@@ -1338,7 +1351,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     parseWorkflowStageLabel.toString(),
     resolveWorkflowStageState.toString(),
     buildWikiMindMapGraph.toString(),
-    projectMindMapPoint.toString(),
+    buildWikiFocusMindMap.toString(),
     buildTaskDagWaves.toString(),
     buildBacklinksIndex.toString(),
     extractMarkdownToc.toString(),
@@ -1359,9 +1372,17 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
   <title>Oh My Agy</title>
   <script src="/preload.js"></script>
   <style>
-    /* hallmark: refined-liquid-glass-workbench | system-sans + ui-monospace | concentric-surfaces | two-tier-glass */
+    /* Hallmark · genre: modern-minimal · theme: neutral-212121 · contrast: pass (40–41) · mobile: pass (34, 49, 50–56) · pre-emit critique: P5 H5 E5 S5 R5 V5 */
     :root {
       color-scheme: dark light;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 20px;
+      --space-6: 24px;
       --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
       --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
       --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
@@ -1370,6 +1391,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --dur-short: 220ms;
       --dur-long: 420ms;
       --hud-ease: var(--ease-out);
+      --z-sticky-nav: 40;
       --z-backdrop: 90;
       --z-drawer: 100;
       --z-palette-backdrop: 110;
@@ -1379,31 +1401,31 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --radius-inner: 12px;
       --radius-control: 10px;
       --radius-pill: 9999px;
-      --hud-glass-blur: 18px;
-      --hud-glass-sat: 165%;
-      --hud-bg: var(--background, #0d1017);
-      --hud-content: var(--content, #131822);
-      --hud-card: var(--card, #161b26);
-      --hud-sidebar: var(--sidebar, #10141d);
-      --hud-border: var(--border, rgba(148, 163, 184, 0.18));
-      --hud-fg: var(--foreground, #e5e7eb);
-      --hud-muted: var(--muted-foreground, #94a3b8);
+      --hud-glass-blur: 14px;
+      --hud-glass-sat: 125%;
+      --hud-bg: var(--background, #212121);
+      --hud-content: var(--content, #262626);
+      --hud-card: var(--card, #2a2a2a);
+      --hud-sidebar: var(--sidebar, #1b1b1b);
+      --hud-border: var(--border, rgba(255, 255, 255, 0.10));
+      --hud-fg: var(--foreground, #ececec);
+      --hud-muted: var(--muted-foreground, #a1a1aa);
       --hud-primary: var(--primary, #3b82f6);
       --hud-primary-fg: var(--primary-foreground, #ffffff);
-      --hud-border-strong: rgba(148, 163, 184, 0.34);
-      --hud-surface-subtle: rgba(255, 255, 255, 0.048);
-      --hud-surface-hover: rgba(255, 255, 255, 0.09);
+      --hud-border-strong: rgba(255, 255, 255, 0.20);
+      --hud-surface-subtle: rgba(255, 255, 255, 0.045);
+      --hud-surface-hover: rgba(255, 255, 255, 0.085);
       --hud-surface-active: rgba(255, 255, 255, 0.13);
       --hud-input-bg: rgba(0, 0, 0, 0.24);
-      --hud-glass-bg: rgba(22, 27, 38, 0.78);
-      --hud-glass-bg-elevated: rgba(24, 31, 46, 0.74);
-      --hud-glass-bg-subtle: rgba(255, 255, 255, 0.055);
-      --hud-glass-border: rgba(255, 255, 255, 0.13);
-      --hud-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-      --hud-glass-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.52), 0 2px 6px rgba(0, 0, 0, 0.24);
-      --hud-glass-shadow-pill: 0 4px 14px -4px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-      --hud-ambient-a: rgba(59, 130, 246, 0.14);
-      --hud-ambient-b: rgba(16, 185, 129, 0.10);
+      --hud-glass-bg: rgba(42, 42, 42, 0.90);
+      --hud-glass-bg-elevated: rgba(46, 46, 46, 0.92);
+      --hud-glass-bg-subtle: rgba(255, 255, 255, 0.045);
+      --hud-glass-border: rgba(255, 255, 255, 0.11);
+      --hud-glass-specular: none;
+      --hud-glass-shadow: 0 4px 16px -8px rgba(0, 0, 0, 0.44);
+      --hud-glass-shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.34);
+      --hud-sticky-bg: rgba(33, 33, 33, 0.92);
+      --hud-sticky-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.56);
       --hud-primary-tint: rgba(59, 130, 246, 0.14);
       --hud-primary-tint-strong: rgba(59, 130, 246, 0.20);
       --hud-primary-tint-hover: rgba(59, 130, 246, 0.28);
@@ -1433,10 +1455,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-lane-execution: #10b981;
       --hud-lane-design: #ec4899;
       --hud-lane-discovery: #06b6d4;
-      --hud-scrim: rgba(4, 7, 13, 0.56);
+      --hud-scrim: rgba(0, 0, 0, 0.58);
       --hud-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
       --hud-shadow-card: var(--hud-glass-shadow);
-      --hud-img-outline: oklch(100% 0 0 / 0.14);
+      --hud-img-outline: oklch(100% 0 0 / 0.10);
       --hud-shadow-drawer: -14px 0 38px rgba(0, 0, 0, 0.48);
       --wiki-cat-architecture: #3b82f6; --wiki-cat-architecture-hi: #dbeafe; --wiki-cat-architecture-rim: #1e3a8a;
       --wiki-cat-pattern: #10b981; --wiki-cat-pattern-hi: #d1fae5; --wiki-cat-pattern-rim: #065f46;
@@ -1446,154 +1468,156 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --wiki-cat-debugging: #ef4444; --wiki-cat-debugging-hi: #fee2e2; --wiki-cat-debugging-rim: #7f1d1d;
       --wiki-cat-environment: #14b8a6; --wiki-cat-environment-hi: #ccfbf1; --wiki-cat-environment-rim: #134e4a;
       --wiki-cat-session-log: #ec4899; --wiki-cat-session-log-hi: #fce7f3; --wiki-cat-session-log-rim: #831843;
-      --wiki-cat-default: #64748b; --wiki-cat-default-hi: #f1f5f9; --wiki-cat-default-rim: #1e293b;
+      --wiki-cat-default: #71717a; --wiki-cat-default-hi: #f4f4f5; --wiki-cat-default-rim: #27272a;
     }
     :root[data-host="codex"] {
       --hud-bg: var(--background, #212121);
       --hud-content: var(--content, #262626);
       --hud-card: var(--card, #2a2a2a);
       --hud-sidebar: var(--sidebar, #1b1b1b);
-      --hud-border: var(--border, rgba(255, 255, 255, 0.11));
-      --hud-border-strong: rgba(255, 255, 255, 0.22);
+      --hud-border: var(--border, rgba(255, 255, 255, 0.10));
+      --hud-border-strong: rgba(255, 255, 255, 0.20);
       --hud-fg: var(--foreground, #ececec);
       --hud-muted: var(--muted-foreground, #a1a1aa);
-      --hud-surface-subtle: rgba(255, 255, 255, 0.048);
+      --hud-surface-subtle: rgba(255, 255, 255, 0.045);
       --hud-surface-hover: rgba(255, 255, 255, 0.085);
-      --hud-surface-active: rgba(255, 255, 255, 0.125);
-      --hud-input-bg: rgba(0, 0, 0, 0.26);
-      --hud-glass-bg: rgba(42, 42, 42, 0.80);
-      --hud-glass-bg-elevated: rgba(46, 46, 46, 0.76);
-      --hud-glass-bg-subtle: rgba(255, 255, 255, 0.05);
-      --hud-glass-border: rgba(255, 255, 255, 0.12);
+      --hud-surface-active: rgba(255, 255, 255, 0.13);
+      --hud-input-bg: rgba(0, 0, 0, 0.24);
+      --hud-glass-bg: rgba(42, 42, 42, 0.90);
+      --hud-glass-bg-elevated: rgba(46, 46, 46, 0.92);
+      --hud-glass-bg-subtle: rgba(255, 255, 255, 0.045);
+      --hud-glass-border: rgba(255, 255, 255, 0.11);
+      --hud-sticky-bg: rgba(33, 33, 33, 0.92);
+      --hud-sticky-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.56);
       --hud-scrim: rgba(0, 0, 0, 0.58);
     }
     @media (prefers-color-scheme: light) {
       :root,
       :root[data-host="codex"] {
-        --hud-bg: var(--background, #f1f5f9);
+        --hud-bg: var(--background, #f5f5f5);
         --hud-content: var(--content, #ffffff);
         --hud-card: var(--card, #ffffff);
-        --hud-sidebar: var(--sidebar, #e8eef6);
-        --hud-border: var(--border, rgba(15, 23, 42, 0.12));
-        --hud-fg: var(--foreground, #0f172a);
-        --hud-muted: var(--muted-foreground, #475569);
+        --hud-sidebar: var(--sidebar, #ebebeb);
+        --hud-border: var(--border, rgba(23, 23, 23, 0.11));
+        --hud-fg: var(--foreground, #171717);
+        --hud-muted: var(--muted-foreground, #52525b);
         --hud-primary: var(--primary, #2563eb);
         --hud-primary-fg: var(--primary-foreground, #ffffff);
-        --hud-border-strong: rgba(15, 23, 42, 0.24);
-        --hud-surface-subtle: rgba(15, 23, 42, 0.04);
-        --hud-surface-hover: rgba(15, 23, 42, 0.075);
-        --hud-surface-active: rgba(15, 23, 42, 0.11);
-        --hud-input-bg: rgba(255, 255, 255, 0.68);
-        --hud-glass-bg: rgba(255, 255, 255, 0.82);
-        --hud-glass-bg-elevated: rgba(255, 255, 255, 0.78);
-        --hud-glass-bg-subtle: rgba(15, 23, 42, 0.038);
-        --hud-glass-border: rgba(15, 23, 42, 0.11);
-        --hud-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -0.5px 0 rgba(15, 23, 42, 0.05);
-        --hud-glass-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
-        --hud-glass-shadow-pill: 0 3px 10px -3px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96);
-        --hud-ambient-a: rgba(37, 99, 235, 0.10);
-        --hud-ambient-b: rgba(5, 150, 105, 0.08);
-        --hud-primary-tint: rgba(37, 99, 235, 0.12);
-        --hud-primary-tint-strong: rgba(37, 99, 235, 0.17);
-        --hud-primary-tint-hover: rgba(37, 99, 235, 0.24);
-        --hud-primary-border: rgba(37, 99, 235, 0.40);
+        --hud-border-strong: rgba(23, 23, 23, 0.22);
+        --hud-surface-subtle: rgba(23, 23, 23, 0.04);
+        --hud-surface-hover: rgba(23, 23, 23, 0.075);
+        --hud-surface-active: rgba(23, 23, 23, 0.11);
+        --hud-input-bg: rgba(255, 255, 255, 0.85);
+        --hud-glass-bg: rgba(255, 255, 255, 0.92);
+        --hud-glass-bg-elevated: rgba(255, 255, 255, 0.95);
+        --hud-glass-bg-subtle: rgba(23, 23, 23, 0.035);
+        --hud-glass-border: rgba(23, 23, 23, 0.10);
+        --hud-glass-specular: none;
+        --hud-glass-shadow: 0 4px 14px -8px rgba(0, 0, 0, 0.12);
+        --hud-glass-shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.10);
+        --hud-sticky-bg: rgba(245, 245, 245, 0.92);
+        --hud-sticky-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.14);
+        --hud-primary-tint: rgba(37, 99, 235, 0.11);
+        --hud-primary-tint-strong: rgba(37, 99, 235, 0.16);
+        --hud-primary-tint-hover: rgba(37, 99, 235, 0.22);
+        --hud-primary-border: rgba(37, 99, 235, 0.38);
         --hud-primary-ink: #1d4ed8;
         --hud-ok: #059669;
         --hud-ok-fg: #ffffff;
-        --hud-ok-tint: rgba(5, 150, 105, 0.12);
-        --hud-ok-border: rgba(5, 150, 105, 0.38);
+        --hud-ok-tint: rgba(5, 150, 105, 0.11);
+        --hud-ok-border: rgba(5, 150, 105, 0.36);
         --hud-ok-ink: #047857;
         --hud-warn: #d97706;
-        --hud-warn-tint: rgba(217, 119, 6, 0.12);
-        --hud-warn-border: rgba(217, 119, 6, 0.40);
+        --hud-warn-tint: rgba(217, 119, 6, 0.11);
+        --hud-warn-border: rgba(217, 119, 6, 0.38);
         --hud-warn-ink: #b45309;
         --hud-danger: #dc2626;
-        --hud-danger-tint: rgba(220, 38, 38, 0.11);
-        --hud-danger-border: rgba(220, 38, 38, 0.38);
+        --hud-danger-tint: rgba(220, 38, 38, 0.10);
+        --hud-danger-border: rgba(220, 38, 38, 0.36);
         --hud-danger-ink: #b91c1c;
-        --hud-scrim: rgba(15, 23, 42, 0.34);
-        --hud-shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.08);
+        --hud-scrim: rgba(0, 0, 0, 0.32);
+        --hud-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.08);
         --hud-shadow-card: var(--hud-glass-shadow);
         --hud-img-outline: oklch(0% 0 0 / 0.10);
-        --hud-shadow-drawer: -12px 0 32px rgba(15, 23, 42, 0.18);
+        --hud-shadow-drawer: -12px 0 32px rgba(0, 0, 0, 0.16);
       }
     }
     html.light,
     html.light[data-host="codex"] {
       color-scheme: light;
-      --hud-bg: var(--background, #f1f5f9);
+      --hud-bg: var(--background, #f5f5f5);
       --hud-content: var(--content, #ffffff);
       --hud-card: var(--card, #ffffff);
-      --hud-sidebar: var(--sidebar, #e8eef6);
-      --hud-border: var(--border, rgba(15, 23, 42, 0.12));
-      --hud-fg: var(--foreground, #0f172a);
-      --hud-muted: var(--muted-foreground, #475569);
+      --hud-sidebar: var(--sidebar, #ebebeb);
+      --hud-border: var(--border, rgba(23, 23, 23, 0.11));
+      --hud-fg: var(--foreground, #171717);
+      --hud-muted: var(--muted-foreground, #52525b);
       --hud-primary: var(--primary, #2563eb);
       --hud-primary-fg: var(--primary-foreground, #ffffff);
-      --hud-border-strong: rgba(15, 23, 42, 0.24);
-      --hud-surface-subtle: rgba(15, 23, 42, 0.04);
-      --hud-surface-hover: rgba(15, 23, 42, 0.075);
-      --hud-surface-active: rgba(15, 23, 42, 0.11);
-      --hud-input-bg: rgba(255, 255, 255, 0.68);
-      --hud-glass-bg: rgba(255, 255, 255, 0.82);
-      --hud-glass-bg-elevated: rgba(255, 255, 255, 0.78);
-      --hud-glass-bg-subtle: rgba(15, 23, 42, 0.038);
-      --hud-glass-border: rgba(15, 23, 42, 0.11);
-      --hud-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -0.5px 0 rgba(15, 23, 42, 0.05);
-      --hud-glass-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
-      --hud-glass-shadow-pill: 0 3px 10px -3px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96);
-      --hud-ambient-a: rgba(37, 99, 235, 0.10);
-      --hud-ambient-b: rgba(5, 150, 105, 0.08);
-      --hud-primary-tint: rgba(37, 99, 235, 0.12);
-      --hud-primary-tint-strong: rgba(37, 99, 235, 0.17);
-      --hud-primary-tint-hover: rgba(37, 99, 235, 0.24);
-      --hud-primary-border: rgba(37, 99, 235, 0.40);
+      --hud-border-strong: rgba(23, 23, 23, 0.22);
+      --hud-surface-subtle: rgba(23, 23, 23, 0.04);
+      --hud-surface-hover: rgba(23, 23, 23, 0.075);
+      --hud-surface-active: rgba(23, 23, 23, 0.11);
+      --hud-input-bg: rgba(255, 255, 255, 0.85);
+      --hud-glass-bg: rgba(255, 255, 255, 0.92);
+      --hud-glass-bg-elevated: rgba(255, 255, 255, 0.95);
+      --hud-glass-bg-subtle: rgba(23, 23, 23, 0.035);
+      --hud-glass-border: rgba(23, 23, 23, 0.10);
+      --hud-glass-specular: none;
+      --hud-glass-shadow: 0 4px 14px -8px rgba(0, 0, 0, 0.12);
+      --hud-glass-shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.10);
+      --hud-sticky-bg: rgba(245, 245, 245, 0.92);
+      --hud-sticky-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.14);
+      --hud-primary-tint: rgba(37, 99, 235, 0.11);
+      --hud-primary-tint-strong: rgba(37, 99, 235, 0.16);
+      --hud-primary-tint-hover: rgba(37, 99, 235, 0.22);
+      --hud-primary-border: rgba(37, 99, 235, 0.38);
       --hud-primary-ink: #1d4ed8;
       --hud-ok: #059669;
       --hud-ok-fg: #ffffff;
-      --hud-ok-tint: rgba(5, 150, 105, 0.12);
-      --hud-ok-border: rgba(5, 150, 105, 0.38);
+      --hud-ok-tint: rgba(5, 150, 105, 0.11);
+      --hud-ok-border: rgba(5, 150, 105, 0.36);
       --hud-ok-ink: #047857;
       --hud-warn: #d97706;
-      --hud-warn-tint: rgba(217, 119, 6, 0.12);
-      --hud-warn-border: rgba(217, 119, 6, 0.40);
+      --hud-warn-tint: rgba(217, 119, 6, 0.11);
+      --hud-warn-border: rgba(217, 119, 6, 0.38);
       --hud-warn-ink: #b45309;
       --hud-danger: #dc2626;
-      --hud-danger-tint: rgba(220, 38, 38, 0.11);
-      --hud-danger-border: rgba(220, 38, 38, 0.38);
+      --hud-danger-tint: rgba(220, 38, 38, 0.10);
+      --hud-danger-border: rgba(220, 38, 38, 0.36);
       --hud-danger-ink: #b91c1c;
-      --hud-scrim: rgba(15, 23, 42, 0.34);
-      --hud-shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.08);
+      --hud-scrim: rgba(0, 0, 0, 0.32);
+      --hud-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.08);
       --hud-shadow-card: var(--hud-glass-shadow);
       --hud-img-outline: oklch(0% 0 0 / 0.10);
-      --hud-shadow-drawer: -12px 0 32px rgba(15, 23, 42, 0.18);
+      --hud-shadow-drawer: -12px 0 32px rgba(0, 0, 0, 0.16);
     }
     html.dark,
     html.dark[data-host="codex"] {
       color-scheme: dark;
-      --hud-bg: var(--background, #0d1017);
-      --hud-content: var(--content, #131822);
-      --hud-card: var(--card, #161b26);
-      --hud-sidebar: var(--sidebar, #10141d);
-      --hud-border: var(--border, rgba(148, 163, 184, 0.18));
-      --hud-fg: var(--foreground, #e5e7eb);
-      --hud-muted: var(--muted-foreground, #94a3b8);
+      --hud-bg: var(--background, #212121);
+      --hud-content: var(--content, #262626);
+      --hud-card: var(--card, #2a2a2a);
+      --hud-sidebar: var(--sidebar, #1b1b1b);
+      --hud-border: var(--border, rgba(255, 255, 255, 0.10));
+      --hud-fg: var(--foreground, #ececec);
+      --hud-muted: var(--muted-foreground, #a1a1aa);
       --hud-primary: var(--primary, #3b82f6);
       --hud-primary-fg: var(--primary-foreground, #ffffff);
-      --hud-border-strong: rgba(148, 163, 184, 0.34);
-      --hud-surface-subtle: rgba(255, 255, 255, 0.048);
-      --hud-surface-hover: rgba(255, 255, 255, 0.09);
+      --hud-border-strong: rgba(255, 255, 255, 0.20);
+      --hud-surface-subtle: rgba(255, 255, 255, 0.045);
+      --hud-surface-hover: rgba(255, 255, 255, 0.085);
       --hud-surface-active: rgba(255, 255, 255, 0.13);
       --hud-input-bg: rgba(0, 0, 0, 0.24);
-      --hud-glass-bg: rgba(22, 27, 38, 0.78);
-      --hud-glass-bg-elevated: rgba(24, 31, 46, 0.74);
-      --hud-glass-bg-subtle: rgba(255, 255, 255, 0.055);
-      --hud-glass-border: rgba(255, 255, 255, 0.13);
-      --hud-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-      --hud-glass-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.52), 0 2px 6px rgba(0, 0, 0, 0.24);
-      --hud-glass-shadow-pill: 0 4px 14px -4px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-      --hud-ambient-a: rgba(59, 130, 246, 0.14);
-      --hud-ambient-b: rgba(16, 185, 129, 0.10);
+      --hud-glass-bg: rgba(42, 42, 42, 0.90);
+      --hud-glass-bg-elevated: rgba(46, 46, 46, 0.92);
+      --hud-glass-bg-subtle: rgba(255, 255, 255, 0.045);
+      --hud-glass-border: rgba(255, 255, 255, 0.11);
+      --hud-glass-specular: none;
+      --hud-glass-shadow: 0 4px 16px -8px rgba(0, 0, 0, 0.44);
+      --hud-glass-shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.34);
+      --hud-sticky-bg: rgba(33, 33, 33, 0.92);
+      --hud-sticky-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.56);
       --hud-primary-tint: rgba(59, 130, 246, 0.14);
       --hud-primary-tint-strong: rgba(59, 130, 246, 0.20);
       --hud-primary-tint-hover: rgba(59, 130, 246, 0.28);
@@ -1612,19 +1636,11 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-danger-tint: rgba(239, 68, 68, 0.13);
       --hud-danger-border: rgba(239, 68, 68, 0.44);
       --hud-danger-ink: #fca5a5;
-      --hud-scrim: rgba(4, 7, 13, 0.56);
+      --hud-scrim: rgba(0, 0, 0, 0.58);
       --hud-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
       --hud-shadow-card: var(--hud-glass-shadow);
-      --hud-img-outline: oklch(100% 0 0 / 0.14);
+      --hud-img-outline: oklch(100% 0 0 / 0.10);
       --hud-shadow-drawer: -14px 0 38px rgba(0, 0, 0, 0.48);
-    }
-    html.dark[data-host="codex"] {
-      --hud-bg: var(--background, #212121);
-      --hud-content: var(--content, #262626);
-      --hud-card: var(--card, #2a2a2a);
-      --hud-sidebar: var(--sidebar, #1b1b1b);
-      --hud-glass-bg: rgba(42, 42, 42, 0.80);
-      --hud-glass-bg-elevated: rgba(46, 46, 46, 0.76);
     }
     @supports (color: color-mix(in srgb, #000, #fff)) {
       :root,
@@ -1633,14 +1649,15 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       html.light[data-host="codex"],
       html.dark,
       html.dark[data-host="codex"] {
-        --hud-border-strong: color-mix(in srgb, var(--hud-fg) 22%, var(--hud-border));
-        --hud-surface-subtle: color-mix(in srgb, var(--hud-fg) 5.5%, transparent);
-        --hud-surface-hover: color-mix(in srgb, var(--hud-fg) 10%, transparent);
-        --hud-surface-active: color-mix(in srgb, var(--hud-fg) 14%, transparent);
-        --hud-input-bg: color-mix(in srgb, var(--hud-bg) 68%, var(--hud-card));
-        --hud-glass-bg: color-mix(in srgb, var(--hud-card) 74%, transparent);
-        --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 72%, transparent);
-        --hud-glass-border: color-mix(in srgb, var(--hud-fg) 14%, var(--hud-border));
+        --hud-border-strong: color-mix(in srgb, var(--hud-fg) 20%, var(--hud-border));
+        --hud-surface-subtle: color-mix(in srgb, var(--hud-fg) 4.8%, transparent);
+        --hud-surface-hover: color-mix(in srgb, var(--hud-fg) 9%, transparent);
+        --hud-surface-active: color-mix(in srgb, var(--hud-fg) 13.5%, transparent);
+        --hud-input-bg: color-mix(in srgb, var(--hud-bg) 70%, var(--hud-card));
+        --hud-glass-bg: color-mix(in srgb, var(--hud-card) 92%, transparent);
+        --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 94%, transparent);
+        --hud-glass-border: color-mix(in srgb, var(--hud-fg) 11%, var(--hud-border));
+        --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 90%, transparent);
         --hud-primary-tint: color-mix(in srgb, var(--hud-primary) 14%, transparent);
         --hud-primary-tint-strong: color-mix(in srgb, var(--hud-primary) 20%, transparent);
         --hud-primary-tint-hover: color-mix(in srgb, var(--hud-primary) 28%, transparent);
@@ -1659,47 +1676,42 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       @media (prefers-color-scheme: light) {
         :root,
         :root[data-host="codex"] {
-          --hud-glass-bg: color-mix(in srgb, var(--hud-card) 82%, transparent);
-          --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 78%, transparent);
+          --hud-glass-bg: color-mix(in srgb, var(--hud-card) 94%, transparent);
+          --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 96%, transparent);
+          --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 92%, transparent);
         }
       }
       html.light,
       html.light[data-host="codex"] {
-        --hud-glass-bg: color-mix(in srgb, var(--hud-card) 82%, transparent);
-        --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 78%, transparent);
+        --hud-glass-bg: color-mix(in srgb, var(--hud-card) 94%, transparent);
+        --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 96%, transparent);
+        --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 92%, transparent);
       }
       html.dark,
       html.dark[data-host="codex"] {
-        --hud-glass-bg: color-mix(in srgb, var(--hud-card) 74%, transparent);
-        --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 72%, transparent);
+        --hud-glass-bg: color-mix(in srgb, var(--hud-card) 92%, transparent);
+        --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 94%, transparent);
+        --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 90%, transparent);
       }
     }
     *, *::before, *::after { box-sizing: border-box; }
-    html { overflow-x: clip; }
+    html {
+      overflow-x: clip;
+      scroll-padding-top: 66px;
+    }
     body {
       position: relative;
       isolation: isolate;
       margin: 0;
-      padding: 14px;
+      padding: var(--space-3) var(--space-4) var(--space-4);
       background: var(--hud-bg);
       color: var(--hud-fg);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-sans);
       font-size: 13px;
       line-height: 1.48;
-      overflow-x: hidden;
       overflow-x: clip;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
-    }
-    body::before {
-      content: "";
-      position: fixed;
-      inset: 0;
-      z-index: -1;
-      pointer-events: none;
-      background:
-        radial-gradient(62% 46% at 12% 4%, var(--hud-ambient-a) 0%, transparent 72%),
-        radial-gradient(54% 44% at 92% 16%, var(--hud-ambient-b) 0%, transparent 74%);
     }
     #hud-main-shell {
       container-type: inline-size;
@@ -1737,12 +1749,11 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       outline-offset: 2px;
     }
     .card {
-      background: var(--hud-glass-bg);
-      border: 1px solid var(--hud-glass-border);
-      border-radius: var(--radius-card);
-      padding: 16px;
-      margin-bottom: 14px;
-      box-shadow: var(--hud-glass-shadow), var(--hud-glass-specular);
+      background: var(--hud-card);
+      border: 1px solid var(--hud-border);
+      border-radius: var(--radius-stage);
+      padding: var(--space-4);
+      margin-bottom: var(--space-3);
       width: 100%;
       max-width: 100%;
       min-width: 0;
@@ -1828,8 +1839,42 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       overflow-x: auto;
       scrollbar-width: none;
       border-radius: var(--radius-pill);
-      background: var(--hud-glass-bg-elevated);
-      box-shadow: var(--hud-glass-shadow), var(--hud-glass-specular);
+      background: var(--hud-content);
+      border-color: var(--hud-border);
+      box-shadow: none;
+    }
+    .tab-bar[data-sliding-tabs="skill-cat"],
+    .tab-bar[data-sliding-tabs="sa-lane"] {
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      padding: 0;
+      gap: 6px;
+    }
+    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-btn,
+    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-btn {
+      min-height: 28px;
+      padding: 4px 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-surface-subtle);
+    }
+    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-btn:hover,
+    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-btn:hover {
+      background: var(--hud-surface-hover);
+      border-color: var(--hud-border-strong);
+    }
+    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-pill-indicator,
+    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-pill-indicator {
+      border-radius: var(--radius-pill);
+      background: var(--hud-primary-tint-strong);
+      border-color: var(--hud-primary-border);
+      box-shadow: none;
+    }
+    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-btn.active,
+    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-btn.active {
+      color: var(--hud-primary-ink);
     }
     #main-tab-bar::-webkit-scrollbar,
     .tab-bar[data-sliding-tabs="ov-rev"]::-webkit-scrollbar {
@@ -1976,9 +2021,9 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       width: 100%;
       box-sizing: border-box;
       min-height: 34px;
-      padding: 8px 12px;
-      border-radius: var(--radius-inner);
-      border: 1px solid var(--hud-glass-border);
+      padding: 6px 11px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--hud-border);
       background: var(--hud-input-bg);
       color: var(--hud-fg);
       font-size: 12px;
@@ -2009,24 +2054,24 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       display: flex;
       flex-direction: column;
       align-items: stretch;
-      gap: 8px;
-      margin-top: 10px;
-      padding: 10px;
-      border-radius: 14px;
-      background: var(--hud-glass-bg-subtle);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-specular);
+      gap: var(--space-2);
+      margin-top: var(--space-3);
+      padding-top: var(--space-3);
+      border: 0;
+      border-top: 1px solid var(--hud-border);
+      border-radius: 0;
+      background: transparent;
     }
     .cmd-input {
       width: 100%;
       box-sizing: border-box;
-      min-height: 32px;
+      min-height: 34px;
       background: var(--hud-input-bg);
       color: var(--hud-fg);
-      border: 1px solid var(--hud-glass-border);
+      border: 1px solid var(--hud-border);
       border-radius: var(--radius-control);
       padding: 6px 10px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       font-size: 12px;
       transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
     }
@@ -2036,7 +2081,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .cmd-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       flex-wrap: wrap;
     }
     .action-btn {
@@ -2167,13 +2212,14 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       -webkit-overflow-scrolling: touch;
       scrollbar-width: thin;
       scrollbar-color: var(--hud-border-strong) transparent;
-      padding: 10px 12px;
-      margin-bottom: 10px;
-      border-radius: var(--radius-stage);
-      background: var(--hud-glass-bg-subtle);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-specular);
+      padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
+      margin-bottom: var(--space-3);
+      border-radius: var(--radius-inner);
+      background: var(--hud-sidebar);
+      border: 1px solid var(--hud-border);
       white-space: nowrap;
+      -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+      mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
     }
     .wf-pipeline::-webkit-scrollbar {
       height: 5px;
@@ -2365,7 +2411,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       stroke-opacity: 0.4;
     }
 
-    /* Interactive 3D Wiki Mind-Map */
+    /* Hallmark · component: wiki-atlas · genre: modern-minimal · theme: neutral-212121
+     * states: default, hover, focus-visible, selected, connected-out, connected-in, mutual, dimmed, empty
+     * pre-emit critique: P5 H5 E5 S5 R5 V5
+     */
     .wiki-cat-dot {
       display: inline-block;
       width: 7px;
@@ -2384,69 +2433,45 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .wiki-cat-dot[data-cat="session-log"] { background: var(--wiki-cat-session-log); }
     .wiki-mm-wrap {
       margin-bottom: 12px;
-      border-radius: var(--radius-card);
-      border: 1px solid var(--hud-glass-border);
-      background:
-        radial-gradient(65% 58% at 50% 48%, var(--hud-primary-tint) 0%, transparent 72%),
-        var(--hud-glass-bg-subtle);
-      box-shadow: var(--hud-glass-specular);
+      border-radius: var(--radius-stage);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
       overflow: hidden;
-      animation: hudContentReveal 180ms var(--ease-out);
     }
     .wiki-mm-wrap[hidden],
     .wiki-cat-bar[hidden],
     .wiki-mm-legend[hidden] {
       display: none !important;
     }
-    .wiki-mm-overlay-top {
-      position: absolute;
-      top: 10px;
-      inset-inline: 10px;
-      z-index: 2;
+    .wiki-mm-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
-      pointer-events: none;
+      padding: 8px 12px;
+      background: var(--hud-content);
+      border-bottom: 1px solid var(--hud-border);
     }
-    .wiki-mm-readout {
-      pointer-events: auto;
-      min-width: 0;
-      max-width: min(100%, 420px);
-      padding: 5px 12px;
-      border-radius: var(--radius-pill);
-      border: 1px solid var(--hud-glass-border);
-      background: var(--hud-glass-bg-elevated);
-      box-shadow: var(--hud-glass-shadow-pill);
-      font-size: 12px;
-      color: var(--hud-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .wiki-mm-controls {
-      pointer-events: auto;
+    .wiki-mm-scope-group {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      flex-wrap: wrap;
-      padding: 3px;
+      gap: 2px;
+      padding: 2px;
       border-radius: var(--radius-pill);
-      border: 1px solid var(--hud-glass-border);
-      background: var(--hud-glass-bg-elevated);
-      box-shadow: var(--hud-glass-shadow-pill);
+      background: var(--hud-surface-subtle);
+      border: 1px solid var(--hud-border);
     }
     .wiki-mm-btn {
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 5px;
       min-width: 28px;
       min-height: 28px;
       height: 28px;
-      padding: 3px 10px;
+      padding: 3px 11px;
       border-radius: var(--radius-pill);
       border: 1px solid transparent;
       background: transparent;
@@ -2454,12 +2479,13 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       font-size: 12px;
       font-weight: 500;
       line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
       transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform 150ms var(--ease-out);
     }
     .wiki-mm-btn:hover {
       color: var(--hud-fg);
       background: var(--hud-surface-hover);
-      border-color: var(--hud-border-strong);
     }
     .wiki-mm-btn:active:not(:disabled) {
       transform: scale(0.96);
@@ -2467,55 +2493,316 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       transition-timing-function: var(--ease-in);
     }
     .wiki-mm-btn[aria-pressed="true"] {
-      color: var(--hud-primary-ink);
-      border-color: var(--hud-primary-border);
-      background: var(--hud-primary-tint-strong);
+      color: var(--hud-fg);
+      border-color: var(--hud-border-strong);
+      background: var(--hud-surface-active);
       font-weight: 600;
     }
     .wiki-mm-stage {
       position: relative;
       width: 100%;
-      height: 332px;
-      touch-action: none;
-      user-select: none;
+      background: var(--hud-sidebar);
     }
-    .wiki-mm-legend {
-      position: absolute;
-      inset-inline-start: 10px;
-      bottom: 10px;
-      z-index: 2;
-      max-width: calc(100% - 20px);
-      display: inline-flex;
+    .wiki-atlas-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 124px;
+      align-items: stretch;
+      position: relative;
+    }
+    .wiki-atlas-rows {
+      min-width: 0;
+      padding: 6px 0 8px;
+    }
+    .wiki-atlas-group-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--hud-muted);
+    }
+    .wiki-atlas-group-head:first-child {
+      padding-top: 4px;
+    }
+    .wiki-atlas-row {
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      min-height: 34px;
+      padding: 6px 10px 6px 12px;
+      text-align: start;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--hud-fg);
+      font-size: 13px;
+      line-height: 1.35;
+      transition: background-color var(--dur-micro) var(--ease-out), opacity var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+    }
+    .wiki-atlas-row:hover {
+      background: var(--hud-surface-hover);
+    }
+    .wiki-atlas-row.is-selected {
+      background: var(--hud-primary-tint);
+      color: var(--hud-fg);
+    }
+    .wiki-atlas-row.is-selected .wiki-atlas-row-title {
+      font-weight: 600;
+      color: var(--hud-fg);
+    }
+    .wiki-atlas-row.is-dim {
+      opacity: 0.36;
+    }
+    .wiki-atlas-row:hover,
+    .wiki-atlas-row:focus-visible {
+      opacity: 1;
+    }
+    .wiki-atlas-row-main {
+      display: flex;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
-      padding: 5px 11px;
-      border-radius: var(--radius-pill);
-      background: var(--hud-glass-bg-elevated);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-shadow-pill);
-      font-size: 12px;
-      color: var(--hud-fg);
-      pointer-events: none;
+      min-width: 0;
+      flex: 1 1 auto;
     }
-    .wiki-mm-legend-item {
+    .wiki-atlas-row-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .wiki-atlas-row-meta {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      white-space: nowrap;
-      font-size: 12px;
+      gap: 6px;
+      flex-shrink: 0;
     }
-    .wiki-mm-canvas {
+    .wiki-atlas-dir {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 5px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .wiki-atlas-dir.is-out {
+      opacity: 1;
+      color: var(--hud-primary-ink);
+      background: var(--hud-primary-tint-strong);
+    }
+    .wiki-atlas-dir.is-in {
+      opacity: 1;
+      color: var(--hud-ok-ink);
+      background: var(--hud-ok-tint);
+    }
+    .wiki-atlas-dir.is-bi {
+      opacity: 1;
+      color: var(--hud-primary-ink);
+      background: var(--hud-primary-tint-strong);
+    }
+    .wiki-atlas-deg {
+      min-width: 22px;
+      text-align: end;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--hud-muted);
+    }
+    .wiki-atlas-row.is-orphan .wiki-atlas-deg {
+      opacity: 0.6;
+    }
+    .wiki-atlas-rail-wrap {
+      position: relative;
+      border-inline-start: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
+      overflow: hidden;
+    }
+    .wiki-mm-svg {
       display: block;
       width: 100%;
       height: 100%;
-      cursor: grab;
     }
-    .wiki-mm-canvas.is-dragging {
-      cursor: grabbing;
+    .wiki-mm-arc {
+      fill: none;
+      stroke: var(--hud-border-strong);
+      stroke-width: 1;
+      stroke-opacity: 0.24;
+      stroke-linecap: round;
+      transition: stroke-opacity var(--dur-micro) var(--ease-out), stroke-width var(--dur-micro) var(--ease-out);
     }
-    .wiki-mm-canvas.is-hover-node {
+    .wiki-mm-arc.is-dim {
+      stroke-opacity: 0.06;
+    }
+    .wiki-mm-arc.is-out {
+      stroke: var(--hud-primary);
+      stroke-width: 1.7;
+      stroke-opacity: 0.92;
+    }
+    .wiki-mm-arc.is-in {
+      stroke: var(--hud-ok);
+      stroke-width: 1.65;
+      stroke-opacity: 0.9;
+      stroke-dasharray: 4 3;
+    }
+    .wiki-mm-arc.is-bi {
+      stroke: var(--hud-primary);
+      stroke-width: 1.95;
+      stroke-opacity: 0.96;
+    }
+    .wiki-mm-spine-dot {
+      transition: opacity var(--dur-micro) var(--ease-out), r var(--dur-micro) var(--ease-out);
+    }
+    .wiki-mm-spine-dot.is-dim {
+      opacity: 0.26;
+    }
+    .wiki-mm-spine-ring {
+      fill: var(--hud-sidebar);
+      stroke: var(--hud-primary);
+      stroke-width: 1.85;
+    }
+    .wiki-rel-view {
+      padding: 12px;
+      display: grid;
+      gap: 12px;
+    }
+    .wiki-rel-focal {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: var(--radius-inner);
+      background: var(--hud-content);
+      border: 1px solid var(--hud-primary-border);
+    }
+    .wiki-rel-focal-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--hud-fg);
+    }
+    .wiki-rel-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+    .wiki-rel-col {
+      min-width: 0;
+    }
+    .wiki-rel-col-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 4px 6px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid var(--hud-border);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--hud-muted);
+    }
+    .wiki-rel-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .wiki-rel-item {
       cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      min-height: 32px;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--hud-fg);
+      font-size: 12px;
+      text-align: start;
+      transition: background-color var(--dur-micro) var(--ease-out);
+    }
+    .wiki-rel-item:hover {
+      background: var(--hud-surface-hover);
+    }
+    .wiki-rel-item-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .wiki-rel-empty {
+      padding: 10px 4px;
+      font-size: 12px;
+      color: var(--hud-muted);
+    }
+    .wiki-atlas-empty {
+      padding: 28px 16px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--hud-muted);
+    }
+    .wiki-mm-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      flex-wrap: wrap;
+      padding: 7px 12px;
+      background: var(--hud-content);
+      border-top: 1px solid var(--hud-border);
+    }
+    .wiki-mm-readout {
+      min-width: 0;
+      flex: 1 1 200px;
+      font-size: 12px;
+      color: var(--hud-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+    .wiki-mm-legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--hud-muted);
+    }
+    .wiki-mm-edge-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      font-size: 12px;
+      color: var(--hud-muted);
+    }
+    .wiki-mm-edge-swatch {
+      display: inline-block;
+      width: 14px;
+      height: 2px;
+      border-radius: 2px;
+    }
+    .wiki-mm-edge-swatch.is-out {
+      background: var(--hud-primary);
+    }
+    .wiki-mm-edge-swatch.is-in {
+      border-top: 2px dashed var(--hud-ok);
+      height: 0;
     }
     .wiki-mode-switch {
       position: relative;
@@ -2698,7 +2985,13 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .action-btn,
       .hud-select,
       .md-copy-btn,
+      #main-tab-bar,
       .wiki-mm-btn,
+      .wiki-atlas-row,
+      .wiki-atlas-dir,
+      .wiki-mm-arc,
+      .wiki-mm-spine-dot,
+      .wiki-rel-item,
       .wiki-mode-btn,
       .wiki-page-item,
       .wiki-path-pill,
@@ -2714,6 +3007,8 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .cmd-palette-backdrop,
       .cmd-palette,
       .cmd-palette-item,
+      .launchpad-item,
+      .launchpad-item-cue,
       .kpi-tile,
       .wiki-stat-tile,
       .wiki-cat-seg,
@@ -2754,6 +3049,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .wiki-mm-btn:active:not(:disabled),
       button.badge:active:not(:disabled),
       .kpi-tile:active:not(:disabled),
+      .launchpad-item:active:not(:disabled),
       button.wiki-stat-tile:active:not(:disabled),
       .md-copy-btn:active:not(:disabled) {
         transform: none;
@@ -2825,25 +3121,20 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: var(--space-2);
       flex-wrap: wrap;
-      padding: 12px 14px;
-      border-radius: var(--radius-stage);
-      background: var(--hud-glass-bg-elevated);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-specular);
+      padding: var(--space-3);
+      border-radius: var(--radius-inner);
+      background: var(--hud-sidebar);
+      border: 1px solid var(--hud-border);
     }
     .mode-hero.mode-hero-live {
       border-color: var(--hud-primary-border);
-      background:
-        linear-gradient(135deg, var(--hud-primary-tint) 0%, transparent 65%),
-        var(--hud-glass-bg-elevated);
+      background: var(--hud-sidebar);
     }
     .mode-hero.mode-hero-paused {
       border-color: var(--hud-warn-border);
-      background:
-        linear-gradient(135deg, var(--hud-warn-tint) 0%, transparent 65%),
-        var(--hud-glass-bg-elevated);
+      background: var(--hud-sidebar);
     }
     .ledger-list {
       display: grid;
@@ -2902,12 +3193,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       margin-top: 10px;
     }
     .agreement-box {
-      padding: 10px 13px;
+      padding: var(--space-3);
       border-radius: var(--radius-inner);
-      background: var(--hud-glass-bg-subtle);
-      border: 1px solid var(--hud-glass-border);
-      border-inline-start: 3px solid var(--hud-primary-border);
-      box-shadow: var(--hud-glass-specular);
+      background: var(--hud-sidebar);
+      border: 1px solid var(--hud-border);
       min-width: 0;
     }
     .agreement-body {
@@ -2918,16 +3207,20 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     }
     .health-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-      gap: 10px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
       margin-bottom: 10px;
+      border-radius: var(--radius-inner);
+      background: var(--hud-border);
+      border: 1px solid var(--hud-border);
+      overflow: hidden;
     }
     .health-stat {
       padding: 10px 12px;
-      border-radius: var(--radius-inner);
-      background: var(--hud-glass-bg-subtle);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-specular);
+      border-radius: 0;
+      background: var(--hud-sidebar);
+      border: 0;
+      box-shadow: none;
       min-width: 0;
     }
     .health-stat-label {
@@ -3030,7 +3323,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     }
     ul, ol, li { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
     code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       font-size: 12px;
       overflow-wrap: anywhere;
       word-break: break-word;
@@ -3038,7 +3331,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     pre {
       white-space: pre-wrap;
       word-break: break-word;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       font-size: 12px;
       margin: 0;
     }
@@ -3104,7 +3397,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     }
     .md-fm-key {
       color: var(--hud-muted);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       font-size: 12px;
     }
     .md-fm-val {
@@ -3187,7 +3480,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       color: var(--hud-muted);
       border-bottom: 1px solid var(--hud-border);
       background: var(--hud-surface-subtle);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
     }
     .md-copy-btn {
       cursor: pointer;
@@ -3201,7 +3494,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       border: 1px solid var(--hud-glass-border);
       background: var(--hud-glass-bg);
       color: var(--hud-muted);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-sans);
       font-size: 12px;
       font-weight: 500;
       line-height: 1.25;
@@ -3253,7 +3546,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       border: 1px solid var(--hud-primary-border);
       background: var(--hud-primary-tint);
       color: var(--hud-primary-ink);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.35;
       white-space: nowrap;
@@ -3273,7 +3566,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .drawer-backdrop {
       position: fixed;
       inset: 0;
-      background: var(--hud-scrim);
+      background: transparent;
       z-index: var(--z-backdrop);
       opacity: 0;
       visibility: hidden;
@@ -3292,11 +3585,11 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       right: 0;
       bottom: 0;
       width: min(100vw, 780px);
-      background: var(--hud-glass-bg-elevated);
-      border-inline-start: 1px solid var(--hud-glass-border);
+      background: var(--hud-card);
+      border-inline-start: 1px solid var(--hud-border);
       border-start-start-radius: var(--radius-card);
       border-end-start-radius: var(--radius-card);
-      box-shadow: var(--hud-shadow-drawer), var(--hud-glass-specular);
+      box-shadow: var(--hud-shadow-drawer);
       z-index: var(--z-drawer);
       display: flex;
       flex-direction: column;
@@ -3375,10 +3668,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       background: var(--hud-card);
     }
     .loft-error-banner {
-      border: 1px solid var(--hud-danger, #ef4444);
+      border: 1px solid var(--hud-danger);
       border-radius: 8px;
       background: var(--hud-card);
-      padding: 8px 10px;
+      padding: 8px 12px;
       margin-bottom: 8px;
       font-size: 12px;
     }
@@ -3399,7 +3692,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .fs-12 { font-size: 12px; }
     .fs-13 { font-size: 13px; }
     .fs-14 { font-size: 14px; }
-    .mono-xs { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .mono-xs { font-size: 12px; font-family: var(--font-mono); }
     .wrap-anywhere { overflow-wrap: anywhere; }
     .mt-0 { margin-top: 0; }
     .mt-xxs { margin-top: 2px; }
@@ -3421,14 +3714,14 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px 12px;
+      gap: var(--space-2) var(--space-3);
       flex-wrap: wrap;
-      padding: 12px 16px;
-      margin-bottom: 14px;
-      border-radius: var(--radius-card);
-      background: var(--hud-glass-bg-elevated);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-shadow), var(--hud-glass-specular);
+      padding: 2px 2px var(--space-2);
+      margin-bottom: var(--space-1);
+      border-radius: 0;
+      background: transparent;
+      border: 0;
+      box-shadow: none;
     }
     .hud-brand-mark {
       display: inline-flex;
@@ -3443,8 +3736,26 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       box-shadow: var(--hud-glass-specular);
       flex-shrink: 0;
     }
+    .hud-nav-sentinel {
+      height: 1px;
+      margin-top: -1px;
+      pointer-events: none;
+    }
     #main-tab-bar {
-      margin-bottom: 16px;
+      position: sticky;
+      top: 8px;
+      z-index: var(--z-sticky-nav);
+      margin-bottom: var(--space-3);
+      transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), box-shadow var(--dur-short) var(--ease-out);
+    }
+    #main-tab-bar.is-stuck {
+      background: var(--hud-sticky-bg);
+      border-color: var(--hud-border-strong);
+      box-shadow: var(--hud-sticky-shadow);
+    }
+    .wiki-markdown-body :is(h1, h2, h3, h4),
+    #wiki-lint-card {
+      scroll-margin-top: 72px;
     }
     .hud-select-wrap {
       position: relative;
@@ -3525,33 +3836,33 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .kpi-strip {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-      margin: 10px 0 12px;
+      gap: 1px;
+      margin: var(--space-3) 0;
+      border-radius: var(--radius-inner);
+      background: var(--hud-border);
+      border: 1px solid var(--hud-border);
+      overflow: hidden;
     }
     .kpi-tile {
       cursor: pointer;
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      gap: 3px;
+      gap: 2px;
       padding: 10px 12px;
-      border-radius: var(--radius-stage);
-      background: var(--hud-glass-bg-subtle);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-specular);
+      border-radius: 0;
+      background: var(--hud-sidebar);
+      border: 0;
       color: var(--hud-fg);
       text-align: start;
       min-width: 0;
-      transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform 150ms var(--ease-out);
+      transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
     }
     .kpi-tile:hover {
-      background: var(--hud-surface-hover);
-      border-color: var(--hud-border-strong);
+      background: var(--hud-content);
     }
     .kpi-tile:active:not(:disabled) {
-      transform: scale(0.96);
-      transition-duration: var(--dur-press);
-      transition-timing-function: var(--ease-in);
+      transform: none;
     }
     .kpi-tile-head {
       display: inline-flex;
@@ -3622,29 +3933,37 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     }
     .gauge-header-row {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 12px;
       flex-wrap: wrap;
       flex: 1 1 200px;
       min-width: 0;
     }
+    .ug-objective-title {
+      font-weight: 600;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .wiki-health-strip {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: var(--space-3);
       flex-wrap: wrap;
-      padding: 12px 14px;
-      margin-bottom: 10px;
-      border-radius: var(--radius-stage);
-      background: var(--hud-glass-bg-elevated);
-      border: 1px solid var(--hud-glass-border);
-      box-shadow: var(--hud-glass-specular);
+      padding: var(--space-3);
+      margin-bottom: var(--space-3);
+      border-radius: var(--radius-inner);
+      background: var(--hud-sidebar);
+      border: 1px solid var(--hud-border);
     }
     .wiki-stat-grid {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
+      gap: var(--space-1);
       flex: 1 1 220px;
       min-width: 0;
     }
@@ -3652,20 +3971,22 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       display: flex;
       flex-direction: column;
       gap: 2px;
-      padding: 8px 10px;
-      border-radius: var(--radius-inner);
-      background: var(--hud-glass-bg-subtle);
-      border: 1px solid var(--hud-glass-border);
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: transparent;
+      border: 0;
+      border-inline-start: 1px solid var(--hud-border);
+      border-start-start-radius: 0;
+      border-end-start-radius: 0;
       min-width: 0;
       text-align: start;
     }
     button.wiki-stat-tile {
       cursor: pointer;
-      transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform 150ms var(--ease-out);
+      transition: background-color var(--dur-micro) var(--ease-out);
     }
     button.wiki-stat-tile:hover {
       background: var(--hud-surface-hover);
-      border-color: var(--hud-border-strong);
     }
     button.wiki-stat-tile:active:not(:disabled) {
       transform: scale(0.96);
@@ -3745,23 +4066,13 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .model-tier-meter[data-tier="pro"] .model-tier-seg.is-on { background: var(--hud-cat-knowledge); }
     .model-tier-label {
       font-size: 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       color: var(--hud-muted);
       margin-inline-start: 4px;
     }
     .cat-accent-card {
-      border-inline-start-width: 3px;
-      border-inline-start-style: solid;
-      border-inline-start-color: var(--hud-glass-border);
+      border-color: var(--hud-border);
     }
-    .cat-accent-card[data-accent-key="orchestration"] { border-inline-start-color: var(--hud-cat-orchestration); }
-    .cat-accent-card[data-accent-key="planning"] { border-inline-start-color: var(--hud-lane-planning); }
-    .cat-accent-card[data-accent-key="execution"] { border-inline-start-color: var(--hud-cat-execution); }
-    .cat-accent-card[data-accent-key="research"] { border-inline-start-color: var(--hud-cat-research); }
-    .cat-accent-card[data-accent-key="discovery"] { border-inline-start-color: var(--hud-lane-discovery); }
-    .cat-accent-card[data-accent-key="review"] { border-inline-start-color: var(--hud-lane-review); }
-    .cat-accent-card[data-accent-key="design"] { border-inline-start-color: var(--hud-lane-design); }
-    .cat-accent-card[data-accent-key="knowledge"] { border-inline-start-color: var(--hud-cat-knowledge); }
     .cat-dot {
       display: inline-block;
       width: 7px;
@@ -3819,20 +4130,98 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .dag-node:last-child { margin-bottom: 0; }
     .launchpad-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-      gap: 10px;
-      margin-top: 10px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-2);
+      margin-top: var(--space-3);
     }
     .launchpad-item {
-      border: 1px solid var(--hud-glass-border);
-      border-radius: var(--radius-stage);
-      padding: 12px;
-      background: var(--hud-glass-bg-subtle);
-      box-shadow: var(--hud-glass-specular);
+      cursor: pointer;
       display: flex;
       flex-direction: column;
+      align-items: stretch;
       justify-content: space-between;
-      gap: 8px;
+      gap: 4px;
+      min-height: 62px;
+      padding: 10px 12px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
+      color: var(--hud-fg);
+      text-align: start;
+      min-width: 0;
+      transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform 150ms var(--ease-out);
+    }
+    .launchpad-item:hover {
+      background: var(--hud-surface-hover);
+      border-color: var(--hud-border-strong);
+    }
+    .launchpad-item:active:not(:disabled) {
+      transform: scale(0.985);
+      transition-duration: var(--dur-press);
+      transition-timing-function: var(--ease-in);
+    }
+    .launchpad-item-primary {
+      border-color: var(--hud-primary-border);
+      background: var(--hud-primary-tint);
+    }
+    .launchpad-item-primary:hover {
+      background: var(--hud-primary-tint);
+      border-color: var(--hud-primary);
+    }
+    .launchpad-item[data-btn-state] {
+      flex-direction: row;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .launchpad-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+    .launchpad-item-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--hud-fg);
+    }
+    .launchpad-item-title > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .launchpad-item-primary .launchpad-item-title {
+      color: var(--hud-primary-ink);
+    }
+    .launchpad-item-cue {
+      color: var(--hud-muted);
+      font-size: 12px;
+      line-height: 1;
+      flex-shrink: 0;
+      transition: transform var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+    }
+    .launchpad-item:hover .launchpad-item-cue {
+      color: var(--hud-fg);
+      transform: translateX(2px);
+    }
+    .launchpad-item-primary .launchpad-item-cue {
+      color: var(--hud-primary-ink);
+    }
+    .launchpad-item-desc {
+      font-size: 12px;
+      line-height: 1.38;
+      color: var(--hud-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
     }
     .cmd-palette-backdrop {
       position: fixed;
@@ -3861,7 +4250,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       background: var(--hud-glass-bg-elevated);
       border: 1px solid var(--hud-border-strong);
       border-radius: 22px;
-      box-shadow: var(--hud-shadow-drawer), var(--hud-glass-specular);
+      box-shadow: var(--hud-shadow-drawer);
       z-index: var(--z-palette);
       opacity: 0;
       visibility: hidden;
@@ -3881,20 +4270,44 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--hud-glass-border);
-      background: var(--hud-glass-bg-subtle);
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
+      color: var(--hud-muted);
+      transition: border-color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out);
+    }
+    .cmd-palette-head:focus-within {
+      border-bottom-color: var(--hud-primary);
+      box-shadow: inset 0 -1px 0 var(--hud-primary);
     }
     .cmd-palette-input {
       flex: 1 1 auto;
       margin-bottom: 0;
       width: auto;
+      border: 0;
+      border-radius: 0;
+      padding: 6px 4px;
+      background: transparent;
+      box-shadow: none;
+    }
+    .cmd-palette-input:hover,
+    .cmd-palette-input:focus,
+    .cmd-palette-input:focus-visible {
+      border-color: transparent;
+      outline: none;
+      box-shadow: none;
     }
     .cmd-palette-list {
       overflow-y: auto;
       overscroll-behavior: contain;
       max-height: 420px;
-      padding: 8px;
+      padding: 6px 8px 10px;
+    }
+    .cmd-palette-sub {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .cmd-palette-item {
       width: 100%;
@@ -3922,7 +4335,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       border-radius: 6px;
       border: 1px solid var(--hud-glass-border);
       background: var(--hud-glass-bg-subtle);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--font-mono);
       font-size: 12px;
       color: var(--hud-muted);
     }
@@ -3967,35 +4380,33 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       background: var(--hud-primary-tint);
       color: var(--hud-primary-ink);
     }
-    /* Two-tier Liquid Glass: live backdrop-filter reserved for Tier-1 floating/elevated chrome only */
+    /* Elevated floating overlay backdrop blur */
     @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-      .hud-top-bar,
-      #main-tab-bar,
-      .mode-hero,
-      .wiki-health-strip,
-      .wiki-mm-readout,
-      .wiki-mm-controls,
-      .wiki-mm-legend,
+      #main-tab-bar.is-stuck,
       .artifact-drawer,
       .cmd-palette {
         -webkit-backdrop-filter: blur(var(--hud-glass-blur)) saturate(var(--hud-glass-sat));
         backdrop-filter: blur(var(--hud-glass-blur)) saturate(var(--hud-glass-sat));
       }
-      .drawer-backdrop,
       .cmd-palette-backdrop {
         -webkit-backdrop-filter: blur(6px);
         backdrop-filter: blur(6px);
       }
     }
-    /* Adaptive Narrow Auxiliary Pane Compaction (<= 420px container width) */
+    /* Adaptive Mid/Narrow Auxiliary Pane Compaction */
+    @container hud (max-width: 600px) {
+      .wiki-stat-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
     @container hud (max-width: 420px) {
       .hud-top-bar {
-        padding: 10px 12px;
+        padding: 2px 0 8px;
         gap: 8px;
       }
       .card {
-        padding: 13px;
-        border-radius: 18px;
+        padding: var(--space-3);
+        border-radius: var(--radius-inner);
       }
       #main-tab-bar {
         padding: 3px;
@@ -4021,28 +4432,30 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .wiki-stat-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
-      .wiki-mm-stage {
-        height: 292px;
+      .wiki-atlas-layout {
+        grid-template-columns: minmax(0, 1fr) 74px;
       }
-      .wiki-mm-overlay-top {
-        top: 8px;
-        inset-inline: 8px;
+      .wiki-rel-grid {
+        grid-template-columns: 1fr;
+      }
+      .wiki-mm-toolbar {
+        padding: 6px 8px;
         gap: 6px;
-      }
-      .wiki-mm-readout {
-        padding: 4px 10px;
-        max-width: 100%;
       }
       .wiki-mm-btn {
         padding: 3px 8px;
       }
-      .wiki-mm-legend {
-        inset-inline-start: 8px;
-        bottom: 8px;
-        padding: 4px 8px;
-        gap: 6px;
+      .wiki-mm-footer {
+        padding: 6px 8px;
       }
+    }
+    @container hud (max-width: 380px) {
       .launchpad-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    @container hud (max-width: 340px) {
+      .health-grid {
         grid-template-columns: 1fr;
       }
     }
@@ -4066,18 +4479,11 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         --hud-glass-bg: var(--hud-card);
         --hud-glass-bg-elevated: var(--hud-content);
         --hud-glass-bg-subtle: var(--hud-sidebar);
+        --hud-sticky-bg: var(--hud-bg);
         --hud-glass-specular: none;
       }
-      body::before {
-        display: none;
-      }
-      .hud-top-bar,
       #main-tab-bar,
-      .mode-hero,
-      .wiki-health-strip,
-      .wiki-mm-readout,
-      .wiki-mm-controls,
-      .wiki-mm-legend,
+      #main-tab-bar.is-stuck,
       .artifact-drawer,
       .cmd-palette,
       .drawer-backdrop,
@@ -4087,9 +4493,6 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       }
     }
     @media (forced-colors: active) {
-      body::before {
-        display: none;
-      }
       .card,
       .hud-top-bar,
       .tab-bar,
@@ -4097,10 +4500,9 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .chip-btn,
       .badge,
       .kpi-tile,
+      .launchpad-item,
       .wiki-stat-tile,
-      .wiki-mm-readout,
-      .wiki-mm-controls,
-      .wiki-mm-legend,
+      .wiki-mm-wrap,
       .artifact-drawer,
       .cmd-palette {
         border: 1px solid CanvasText;
@@ -4144,6 +4546,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       </div>
     </header>
 
+    <div id="hud-nav-sentinel" class="hud-nav-sentinel" aria-hidden="true"></div>
     <nav id="main-tab-bar" class="tab-bar" data-sliding-tabs="main" role="tablist" aria-label="HUD sections">
       <span class="tab-pill-indicator" aria-hidden="true"></span>
       <button type="button" class="tab-btn active" role="tab" data-view="overview">${renderHudIcon('overview', 13)}<span>Overview</span></button>

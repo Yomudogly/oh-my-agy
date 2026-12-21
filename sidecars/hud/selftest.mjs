@@ -25,6 +25,7 @@ import {
   buildSkillCommandWithFlags,
   buildSubagentInvokeSnippet,
   buildTaskDagWaves,
+  buildWikiFocusMindMap,
   buildWikiMindMapGraph,
   computeWikiVisualMetrics,
   extractMarkdownToc,
@@ -37,7 +38,6 @@ import {
   highlightMatch,
   parseWorkflowStageLabel,
   prepareLoftSrcdoc,
-  projectMindMapPoint,
   renderHudIcon,
   renderModelTierMeter,
   renderRadialGaugeSvg,
@@ -1036,7 +1036,7 @@ export async function runSelftest() {
       && renderedFmMd.includes('<td><code class="md-inline-code">--a|--b</code></td><td>A | B</td>')
       && renderedFmMd.includes('<ol class="md-list" start="2">');
 
-    // H21: Animated Workflow Step Pipeline & Interactive 3D Wiki Mind-Map Graph/Projection
+    // H21: Animated Workflow Step Pipeline, Sticky Nav, Neutral Theme & Interactive 2D SVG Wiki Mind-Map
     const wfParsedRalplan = parseWorkflowStageLabel('$ralplan (Planner -> Architect -> Critic)');
     const wfParsedPlain = parseWorkflowStageLabel('$deep-interview');
     const apStages = ['$deep-interview', '$ralplan', '$ultragoal', '$code-review'];
@@ -1053,8 +1053,7 @@ export async function runSelftest() {
     const mmGraphRepeat = buildWikiMindMapGraph(mmSampleEntries, 'All');
     const mmGraphArch = buildWikiMindMapGraph(mmSampleEntries, 'architecture');
     const archHudEdge = mmGraphAll.edges.find((e) => (e.source === 'arch' && e.target === 'hud') || (e.source === 'hud' && e.target === 'arch'));
-    const projFront = projectMindMapPoint({ x: 0, y: 0, z: -0.8 }, 0, 0, 1, 400, 280);
-    const projBack = projectMindMapPoint({ x: 0, y: 0, z: 0.8 }, 0, 0, 1, 400, 280);
+    const mmFocusHud = buildWikiFocusMindMap(mmSampleEntries, 'hud');
     const h21Ok = wfParsedRalplan.title === '$ralplan'
       && wfParsedRalplan.sub === 'Planner \u00b7 Architect \u00b7 Critic'
       && wfParsedPlain.title === '$deep-interview'
@@ -1070,23 +1069,35 @@ export async function runSelftest() {
       && JSON.stringify(wfStateEnd.arrowStates) === JSON.stringify(['done', 'done', 'active'])
       && mmGraphAll.nodes.length === 4
       && mmGraphAll.edges.length === 4
+      && mmGraphAll.groups.length === 3
+      && mmGraphAll.groups[0]?.category === 'architecture'
+      && mmGraphAll.nodes.every((nd, idx) => nd.rowIndex === idx)
+      && mmGraphAll.edges.every((e) => Number.isInteger(e.span) && e.span >= 1)
       && Boolean(archHudEdge && archHudEdge.bidirectional === true)
       && JSON.stringify(mmGraphAll.nodes) === JSON.stringify(mmGraphRepeat.nodes)
       && mmGraphArch.nodes.filter((n) => n.inFilter).length === 2
       && mmGraphArch.nodes.filter((n) => !n.inFilter).length === 2
-      && projFront.sx === 200
-      && projFront.sy === 140
-      && projFront.persp > projBack.persp
-      && projFront.z < projBack.z
+      && mmFocusHud.centerSlug === 'hud'
+      && mmFocusHud.incomingCount === 1
+      && mmFocusHud.outgoingCount === 2
+      && mmFocusHud.mutualCount === 1
+      && mmFocusHud.incoming.length === 1
+      && mmFocusHud.outgoing.length === 2
       && HUD_HTML.includes(parseWorkflowStageLabel.toString())
       && HUD_HTML.includes(resolveWorkflowStageState.toString())
       && HUD_HTML.includes(buildWikiMindMapGraph.toString())
-      && HUD_HTML.includes(projectMindMapPoint.toString())
+      && HUD_HTML.includes(buildWikiFocusMindMap.toString())
       && HUD_HTML.includes('class="wf-pipeline"')
       && /\.wf-pipeline\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/s.test(HUD_HTML)
       && HUD_HTML.includes('data-wf-pipeline=')
       && HUD_HTML.includes('class="wf-arrow-svg"')
-      && HUD_HTML.includes('id="wiki-mindmap-canvas"')
+      && HUD_HTML.includes('id="wiki-mindmap-svg"')
+      && HUD_HTML.includes('class="wiki-atlas-layout"')
+      && HUD_HTML.includes('id="main-tab-bar"')
+      && /#main-tab-bar\s*\{[^}]*position:\s*sticky;/s.test(HUD_HTML)
+      && HUD_HTML.includes('scroll-padding-top:')
+      && !HUD_HTML.includes('body::before')
+      && !HUD_HTML.includes('radial-gradient(')
       && HUD_HTML.includes('class="wiki-mode-switch"')
       && HUD_HTML.includes('id="wiki-list-wrap"')
       && HUD_HTML.includes("if (wikiViewMode === 'list')")
@@ -2451,7 +2462,8 @@ export async function runSelftest() {
       && HUD_HTML.includes('mode-hero')
       && HUD_HTML.includes('getCategoryAccentKey(')
       && HUD_HTML.includes('renderModelTierMeter(')
-      && HUD_HTML.includes('wiki-mm-orbit-label');
+      && HUD_HTML.includes('id="wiki-mm-scope-all"')
+      && HUD_HTML.includes('id="wiki-mm-scope-focus"');
 
     let h31EOk = false;
     try {
