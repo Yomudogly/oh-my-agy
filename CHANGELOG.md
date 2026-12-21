@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.2 — 2026-12-20
+### Aux Pane HUD Redesign: Floating Sticky Navigation, Neutral `#212121` Surfaces, Hallmark Wiki Atlas (`Arc Map` + `Connections`), Transparent Preview Drawer & Overview Layout Polish (`123/123` Selftest, HUD `H1`–`H32`)
+- **Floating Sticky Pill Navigation & Neutral Surfaces (`sidecars/hud/{ui,client,selftest}.mjs`, `H21`, `H25`)**:
+  - Made the rounded `#main-tab-bar` pill bar directly sticky (`position: sticky; top: 8px;`) with an `IntersectionObserver` sentinel (`#hud-nav-sentinel`) toggling `.is-stuck` — removing the surrounding sticky wrapper bar, full-width header background, and bottom border divider while keeping `scroll-padding-top` aligned for anchored jumps.
+  - Removed ambient radial/linear background gradients (`body::before`, `.mode-hero`, `.wiki-mm-wrap`) and unified dark/light base surfaces on neutral `#212121` (`var(--background, #212121)`) and `#f5f5f5`.
+  - Made the `#artifact-drawer` document/Markdown preview backdrop transparent (`.drawer-backdrop` with zero scrim/blur), backed `.artifact-drawer` with solid `var(--hud-card)`, and fixed invalid comma-joined `box-shadow` declarations with `none`.
+- **Wiki Atlas (`Arc Map` + `Connections`) Replacing the 3D Canvas Orb (`sidecars/hud/{ui,client,main,selftest}.mjs`, `H21`, `H31`)**:
+  - Replaced the 3D Canvas mind-map (`projectMindMapPoint`) with an editorial **Wiki Atlas** (`Atlas` | `List` mode switch) featuring `buildWikiFocusMindMap` (`sidecars/hud/{ui,main}.mjs`), an **Arc Map** (full-title category-grouped rows with a pixel-aligned right-side SVG Bézier arc spine and interactive hover/focus highlighting), and a 1-hop **Connections** navigator (`Referenced by` / `Links to`) alongside `All` / `Focus` scope toggles.
+- **Overview Layout, Command Palette & Visual Hierarchy Polish (`sidecars/hud/{ui,client}.mjs`)**:
+  - Converted the `Current Workflow Mode` 4-row launcher list into a compact **2×2 grid** of fully clickable `<button>` tiles (`$autopilot` primary tint, `$deep-interview`, `$ralplan --light`, `$analyze`, collapsing to `1fr` below `380px`) with centered click feedback (`[data-btn-state]`).
+  - Flattened nested card-in-card chrome across `.hud-top-bar`, `.kpi-strip`, `.cmd-box`, `.wiki-health-strip`, and `.health-grid`/`.health-stat` (now a balanced **2×2 hairline-divided recessed grid** eliminating the 3+1 orphan tile in `Code Health` and `Session Forensics`), removed decorative 3px left side-stripes, added `.section-icon-chip` + single-row headers across `Session Forensics` and `Design System Governance`, top-aligned the `Ultragoal` radial gauge with a 3-line clamped objective, compacted `Workspace` quick actions (`Continue`, `Cancel Mode`, `Handoff`, `Doctor`) onto a single row, softened `UNKNOWN` code-review badges to neutral `.badge`, and added a right-edge fade mask on `.wf-pipeline`.
+  - Fixed a case-sensitivity bug in the `Cmd/Ctrl+K` Command Palette so `views`, `skills`, `subagents`, `wiki`, and `artifacts` items display their real tab/category icons, and refined `.cmd-palette-head` to a clean borderless Spotlight search header with `:focus-within` accent feedback.
+  - Verified `123/123` core selftests, `H1`–`H32` HUD selftests, `skill-validate --strict` (`24` skills, `0` errors/warnings), `skill-eval --min-rank1 95` (`100%` rank-1, `0` collisions), `docs-drift`, `wiki-lint`, `floor-guard`, `dep-license-diff`, `mcp-audit`, `ci-audit`, and all module byte ceilings (`ui.mjs` `163.5 KB < 256 KB`, `client.mjs` `193.2 KB < 256 KB`, `main.mjs` `159.3 KB < 175 KB`).
+
 ## 0.15.1 — 2026-12-20
 ### Runtime Speed Upgrade: Warm POSIX UDS Hook Worker, `35x` `coverage-map`, `7x` `docs-drift`, Lazy `buildCodebaseMap`, HUD Caching & `5s` Selftest (`123/123` Selftest, HUD `H1`–`H32`)
 - **Warm POSIX UDS Hook Worker & Pure-POSIX `hooks/run.sh` (`hooks/omagy-daemon.mjs`, `hooks/run.sh`, `hooks/omagy-{hook,host,host-setup}.mjs`, `T84`, `T87`)**:
