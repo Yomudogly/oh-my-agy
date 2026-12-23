@@ -912,7 +912,7 @@ export function isOmagyOwnedCodexSkill(skillDir) {
     const skillMd = path.join(skillDir, 'SKILL.md');
     if (!fs.existsSync(skillMd)) return false;
     const content = fs.readFileSync(skillMd, 'utf8');
-    return /(?:\[oh-my-agy\]|oh-my-agy|\.omagy\/|omagy_wiki\/|omagy-hook\.mjs|hooks[\/\\]run\.sh)/i.test(content);
+    return /(?:\[oh-my-agy\]|oh-my-agy|\.omagy\/|omagy_wiki\/|omagy_board\/|omagy-hook\.mjs|hooks[\/\\]run\.sh)/i.test(content);
   } catch {
     return false; /* fail open: cannot inspect legacy skill directory */
   }
@@ -1570,7 +1570,7 @@ export function validateHostBundle(options = {}) {
 
   for (const rel of [
     'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-daemon.mjs',
-    'hooks/omagy-cli.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-audit.mjs',
+    'hooks/omagy-cli.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-board.mjs', 'hooks/omagy-update.mjs',
     'mcp/run.sh', 'mcp/server.mjs',
     'sidecars/hud/run.sh', 'sidecars/hud/main.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/catalog-meta.mjs',
   ]) {
@@ -1606,7 +1606,7 @@ export function validateHostBundle(options = {}) {
       }
       if (lst.isDirectory()) bundleSkillDirs.push(entName);
     }
-    if (bundleSkillDirs.length !== 24) errors.push(`unexpected_skill_count:${bundleSkillDirs.length}!=24`);
+    if (bundleSkillDirs.length !== 25) errors.push(`unexpected_skill_count:${bundleSkillDirs.length}!=25`);
     for (const sName of bundleSkillDirs) {
       const sDir = path.join(skillsDir, sName);
       assertNoEscapingSymlinks(sDir, sDir, errors);

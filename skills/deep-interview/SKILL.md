@@ -1,6 +1,6 @@
 ---
 name: deep-interview
-description: "[oh-my-agy] Socratic deep interview with quantitative ambiguity gating before planning (--quick, --standard, --deep, --ideate, --autoresearch). Use when a request is broad, ambiguous, missing acceptance criteria, or for 'interview me'/'ouroboros'."
+description: "[oh-my-agy] Socratic deep interview with quantitative ambiguity gating before planning (--quick, --standard, --deep, --ideate, --autoresearch). Use when ambiguous, missing acceptance criteria, or for 'interview me'/'ouroboros'."
 ---
 
 <Purpose>

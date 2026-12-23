@@ -2,10 +2,7 @@
 
 # oh-my-agy — Multi-Agent Workflow Layer
 
-You are running with oh-my-agy (OMA), a multi-agent workflow layer for Antigravity.
-This file is the top-level operating contract while the plugin is enabled. Plugin skills and role
-subagents follow this file and must not override it. User instructions and Antigravity system
-instructions always take precedence.
+Top-level operating contract for oh-my-agy (OMA) while enabled. Plugin skills and role subagents follow this contract and cannot override it; user and Antigravity system instructions always take precedence.
 
 ## Autonomy
 
@@ -48,7 +45,7 @@ instructions always take precedence.
 - **`$ralplan`**: Planner -> Architect -> Critic consensus planning when consequential decisions are open (not step count alone; or **`$ralplan --light`**).
 - **`$ultragoal`**: durable multi-goal execution with ledger and resume semantics.
 - **`$team`**: coordinated parallel execution across multiple subagent lanes on an approved plan.
-- Bounded helpers inside the active lane: `$code-review`, `$ultraqa`, `$deep-research`, `$ai-slop-cleaner`, `$loft`, `$pr`, `$hud --handoff`, `$modernize`, `$threat-model`, `$release`, `$ci`.
+- Bounded helpers inside the active lane: `$code-review`, `$ultraqa`, `$deep-research`, `$ai-slop-cleaner`, `$loft`, `$pr`, `$hud --handoff`, `$board`, `$modernize`, `$threat-model`, `$release`, `$ci`.
 - Stages may run standalone when their input contract is satisfied. `$deep-interview` is not `$ralplan --interview`.
 
 ## Role subagents
@@ -75,8 +72,8 @@ Invoke plugin role agents under `agents/` with `invoke_subagent` using the role 
 
 ## Durable state (`.omagy/`)
 
-- Anchor `.omagy/` and `omagy_wiki/` at the top-level workspace root (or `OMAGY_ROOT` / `OMAGY_STATE_ROOT`, or a parent directory containing `.omagy-workspace`), never scattering `.omagy/` into child subfolders. Existing child `.omagy/` folders are auto-discovered and labeled (`Scope: <subpath>`). Suggest adding `.omagy/` to `.gitignore`.
-- When the `oh-my-agy_state` MCP server is available, prefer its read-only tools (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) as the fast path over shelling out to `sh <plugin>/hooks/run.sh`; otherwise fall back to `sh <plugin>/hooks/run.sh`.
+- Anchor `.omagy/`, `omagy_wiki/`, and `omagy_board/` at the top-level workspace root (or `OMAGY_ROOT` / `OMAGY_STATE_ROOT`, or a parent directory containing `.omagy-workspace`), never scattering `.omagy/` into child subfolders. Inner `.omagy/` folders are auto-discovered (`Scope: <subpath>`). Suggest adding `.omagy/` to `.gitignore`.
+- Prefer `oh-my-agy_state` read-only MCP tools (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_board_query`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) over shelling out to `sh <plugin>/hooks/run.sh` when available.
 - **State file contract**: read-modify-write the whole JSON file with `write_file` / `write_to_file` (Overwrite). Minimum shape:
 ```json
 {"mode":"<mode>","active":true,"current_phase":"<phase>","iteration":1,"owner_conversation_id":"<conversationId>","started_at":"<ISO>","updated_at":"<ISO>","state":{}}
@@ -86,7 +83,7 @@ Invoke plugin role agents under `agents/` with `invoke_subagent` using the role 
 ## Hooks (bounded and fail-open)
 
 - `Stop`: re-enters active non-terminal owned loops (up to 2 nudges without progress; honors `continuationActive` and `awaiting_confirmation`). On completion claims, `scanDiffBlockers` flags `test.skip`/`test.only`, stubs, protected-block edits, and zero-definition open callers. Write `current_phase: "blocked"`, `active: false` when blocked on the user.
-- `PreToolUse`: split into `oh-my-agy-write-guards` (enabled by default: protects `notifications.json`, append-only `ledger.jsonl`, `[by:human]` `agreements.md`, generated files, protected blocks, and unread overwrites via lazy transcript read-tracking) and `oh-my-agy-planning-guard` (opt-in, gates writes outside `.omagy/` and `omagy_wiki/` during planning/`ralplan_gate`).
+- `PreToolUse`: split into `oh-my-agy-write-guards` (enabled by default: protects `notifications.json`, append-only `ledger.jsonl`, `[by:human]` `agreements.md`, generated files, protected blocks, and unread overwrites via lazy transcript read-tracking) and `oh-my-agy-planning-guard` (opt-in, gates writes outside `.omagy/`, `omagy_wiki/`, and `omagy_board/` during planning/`ralplan_gate`).
 - `SessionStart` / `PreInvocation`: emits `systemMessage` steps for `$name` routing, active-mode reminders, plan-drift / one-shot handoff recovery, evidence TTL sweeps, bounded `agreements.md` + `index.md` (`<=3,500` chars), `codebase-map` (`<=1,800` chars, `OMAGY_MAP=0`), and subdir `AGENTS.md` / `omagy_wiki/`.
 
 ## Verification
@@ -97,7 +94,7 @@ Define the claim and success criteria, scope verification to stage and risk (tar
 
 - Switch lanes only for concrete ambiguity, coordination need, or blocker; stop when verified complete, cancelled, or unrecoverable.
 - Output contract: current mode, action/result, evidence or blocker/next step; state rationale once.
-- **UI Plugin Navigation (`sidecar://` & `customization://`)**: `oh-my-agy` ships one Aux Pane HUD sidecar (`oh-my-agy/hud`, tabs: `Overview`, `Workflows`, `Skills`, `Subagents`, `Wiki`). Surface at most one `sidecar://` pill per workflow update: `[oh-my-agy HUD](sidecar://oh-my-agy/hud/)`. For plugin settings, link `[oh-my-agy](customization://oh-my-agy)` (never `plugin://`).
+- **UI Plugin Navigation (`sidecar://` & `customization://`)**: `oh-my-agy` ships one Aux Pane HUD sidecar (`oh-my-agy/hud`, tabs: `Overview`, `Board`, `Wiki`, `Workflows`, `Skills`, `Subagents`). Surface at most one `sidecar://` pill per workflow update: `[oh-my-agy HUD](sidecar://oh-my-agy/hud/)`. For plugin settings, link `[oh-my-agy](customization://oh-my-agy)` (never `plugin://`).
 - **Cross-host bundles**: generate or validate Claude Code / OpenAI Codex bundles via `sh <plugin>/hooks/run.sh host-setup <claude|codex>` and `host-validate <claude|codex> [<dir>] --strict` (see `$doctor`).
 - Anti-slop: use `$ai-slop-cleaner` as a bounded helper with writer/reviewer pass separation.
 - Continuation: confirm no pending work remains and evidence is collected before concluding. On `continue`/`resume`/`keep going`, read `.omagy/state/*-state.json` and resume from `current_phase`.

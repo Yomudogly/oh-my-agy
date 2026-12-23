@@ -8,10 +8,11 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
 import {
   buildCompactClaudeContract,
+  checkGeneratedFileGuard,
   checkHostBundleDrift,
   defaultPluginDataDir,
   DESKTOP_ANCESTOR_CACHE,
@@ -40,6 +41,7 @@ import {
 } from './omagy-host.mjs';
 import {
   EXPLICIT_ONLY_SKILLS,
+  isOmagyOwnedCodexSkill,
   setupHostBundle,
   validateHostBundle,
 } from './omagy-host-setup.mjs';
@@ -48,6 +50,7 @@ import {
   CONFIRMATION_MTIME_TOLERANCE_MS,
   CONTINUATION_MODES,
   IDLE_GAP_MS,
+  IGNORED_SCAN_DIRS,
   LIFECYCLE_HOOK_EVENTS,
   MAX_EPHEMERAL_CHARS,
   MAX_WIKI_CONTEXT_CHARS,
@@ -93,6 +96,7 @@ import {
   sameModulePath,
   sanitizeRelayedText,
   scanDiffBlockers,
+  scanRepoCodeHygiene,
   scanShortcutDebt,
   sessionStart,
   stateRoot,
@@ -767,7 +771,7 @@ export async function runG1SelftestChecks(ctx) {
     });
     const miniRatchetFail = evaluateSkillRouting(miniPlugin, { minRank1: 100 });
 
-    t37Ok = liveEval.ok === true && liveEval.exitCode === 0 && liveEval.skillCount === 24
+    t37Ok = liveEval.ok === true && liveEval.exitCode === 0 && liveEval.skillCount === 25
       && liveEval.schemaErrors.length === 0 && liveEval.collisionErrors.length === 0
       && liveEval.negativeSurvivalPct === 100 && liveEval.rank1Pct >= 95
       && miniCollisionAndZeroTie.skillCount === 3
@@ -778,7 +782,7 @@ export async function runG1SelftestChecks(ctx) {
   } catch (e) { /* fail open: capture T37 error detail */
     t37Detail = e instanceof Error ? e.message : String(e);
   }
-  check('evaluateSkillRouting passes all 24 live skills (>=95% rank-1, 0 collisions, 100% negative survival) and catches collisions, zero-score owner ties, and ratchet misses',
+  check('evaluateSkillRouting passes all 25 live skills (>=95% rank-1, 0 collisions, 100% negative survival) and catches collisions, zero-score owner ties, and ratchet misses',
     t37Ok, t37Detail);
 
   // T38: quality-gate fail-closed scanner report validator & quality-gates CLI disambiguation
@@ -1427,7 +1431,7 @@ export async function runSelftest() {
         && strictPkg.version && strictPkg.version === topChangelogVer && isPng && logoWidth === logoHeight && logoWidth >= 128),
       `ver=${strictPkg?.version || 'none'} changelog=${topChangelogVer} descLen=${strictPkg?.description?.length || 0} unknownKeys=${unknownPluginKeys.join(',')} logo=${logoWidth}x${logoHeight}`);
 
-    // T6: All 24 skills/*/SKILL.md match SKILLS bidirectionally, <20,000 bytes, valid YAML frontmatter without ->, zero empty subdirs/dev files, and valid relative .md#anchor links
+    // T6: All 25 skills/*/SKILL.md match SKILLS bidirectionally, <20,000 bytes, valid YAML frontmatter without ->, zero empty subdirs/dev files, and valid relative .md#anchor links
     const skillsDir = path.join(pluginRoot, 'skills');
     let skillsParity = false;
     const skillIssues = [];
@@ -1436,7 +1440,7 @@ export async function runSelftest() {
       const diskSkillDirs = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
       diskSkillCount = diskSkillDirs.length;
       const expectedSkills = [...SKILLS].sort();
-      skillsParity = diskSkillDirs.length === 24 && SKILLS.length === 24 && diskSkillDirs.length === expectedSkills.length && diskSkillDirs.every((d, i) => d === expectedSkills[i]);
+      skillsParity = diskSkillDirs.length === 25 && SKILLS.length === 25 && diskSkillDirs.length === expectedSkills.length && diskSkillDirs.every((d, i) => d === expectedSkills[i]);
       const checkSkillSubdirs = (baseDir, relPrefix) => {
         for (const ent of fs.readdirSync(baseDir, { withFileTypes: true })) {
           const fullEnt = path.join(baseDir, ent.name);
@@ -1474,7 +1478,7 @@ export async function runSelftest() {
     } catch (e) {
       skillIssues.push(e instanceof Error ? e.message : String(e));
     }
-    check('all 24 skills/*/SKILL.md match SKILLS, are <20KB, have valid SDO YAML frontmatter without ->, resolve relative .md#anchor links, and have no empty subdirs or dev files',
+    check('all 25 skills/*/SKILL.md match SKILLS, are <20KB, have valid SDO YAML frontmatter without ->, resolve relative .md#anchor links, and have no empty subdirs or dev files',
       skillsParity && skillIssues.length === 0,
       skillIssues.join(', ') || `count=${diskSkillCount}`);
 
@@ -1497,7 +1501,7 @@ export async function runSelftest() {
       cliSelfRaw = readFixture(cliSelfPath);
       hookByteSize = Buffer.byteLength(hookSelfRaw, 'utf8');
       cliByteSize = Buffer.byteLength(cliSelfRaw, 'utf8');
-      zeroStaticCliImport = !/^\s*import\s+(?!\()[^;\r\n]*['"]\.\/omagy-(?:skill|cli|audit|selftest)\.mjs['"]/m.test(hookSelfRaw);
+      zeroStaticCliImport = !/^\s*import\s+(?!\()[^;\r\n]*['"]\.\/omagy-(?:skill|cli|audit|selftest|board|update)\.mjs['"]/m.test(hookSelfRaw);
       const agentsDir = path.join(pluginRoot, 'agents');
       const agentFiles = fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md')).sort();
       agentCount = agentFiles.length;
@@ -1627,7 +1631,7 @@ export async function runSelftest() {
         ? (symRes.status === 0 && JSON.parse(symRes.stdout.trim()).ok === true)
         : (process.platform === 'win32' && sameModulePath(hookSelfPath.toUpperCase(), hookSelfPath.toLowerCase()));
       const evalFromUserCwd = evalCwdRes.status === 0 ? JSON.parse(evalCwdRes.stdout) : {};
-      userSkillsCwdEvalOk = evalFromUserCwd.ok === true && evalFromUserCwd.skillCount === 24;
+      userSkillsCwdEvalOk = evalFromUserCwd.ok === true && evalFromUserCwd.skillCount === 25;
     } catch { /* fail open: flags stay false and fail T8 check */ }
     const backslashSubdirOk = discoverSubdirAgents([ws], 'check packages\\core\\index.ts', []).messages.some((m) => m.includes('packages/core/AGENTS.md'));
     check('hooks/run.sh, sidecars/hud/run.sh, and mcp/run.sh use pure POSIX expansion without dirname or sort -V',
@@ -1840,10 +1844,10 @@ export async function runSelftest() {
       if (relPath === 'README.md') content = content.replace(/\n## Credits\r?\n[\s\S]*$/, '');
       if (provenanceRe.test(content)) provenanceViolations.push(relPath);
     };
-    for (const rootDoc of ['rules/AGENTS.md', 'hooks.json', 'mcp_config.json', 'mcp/run.sh', 'mcp/server.mjs', 'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-cli.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-selftest.mjs', 'hooks/skill-eval-cases.json', '.github/workflows/ci.yml', 'sidecars/hud/run.sh', 'sidecars/hud/sidecar.json', 'sidecars/hud/main.mjs', 'sidecars/hud/catalog-meta.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs', 'README.md', 'HOW_TO_USE.md', 'CHANGELOG.md', 'plugin.json']) {
+    for (const rootDoc of ['rules/AGENTS.md', 'hooks.json', 'mcp_config.json', 'mcp/run.sh', 'mcp/server.mjs', 'hooks/run.sh', 'hooks/omagy-hook.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-cli.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-board.mjs', 'hooks/omagy-update.mjs', 'hooks/omagy-selftest.mjs', 'hooks/skill-eval-cases.json', '.github/workflows/ci.yml', 'sidecars/hud/run.sh', 'sidecars/hud/sidecar.json', 'sidecars/hud/main.mjs', 'sidecars/hud/catalog-meta.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs', 'README.md', 'HOW_TO_USE.md', 'CHANGELOG.md', 'plugin.json']) {
       checkProvenanceFile(rootDoc, path.join(pluginRoot, rootDoc));
     }
-    for (const coreRel of ['rules/AGENTS.md', 'mcp/server.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'sidecars/hud/main.mjs', 'sidecars/hud/catalog-meta.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs']) {
+    for (const coreRel of ['rules/AGENTS.md', 'mcp/server.mjs', 'hooks/omagy-host.mjs', 'hooks/omagy-host-setup.mjs', 'hooks/omagy-audit.mjs', 'hooks/omagy-skill.mjs', 'hooks/omagy-board.mjs', 'hooks/omagy-update.mjs', 'sidecars/hud/main.mjs', 'sidecars/hud/catalog-meta.mjs', 'sidecars/hud/selftest.mjs', 'sidecars/hud/dispatch.mjs', 'sidecars/hud/ui.mjs', 'sidecars/hud/client.mjs']) {
       const coreTxt = rTxt(coreRel);
       if (retiredSubagentRe.test(coreTxt) || personaWordRe.test(coreTxt)) retiredViolations.push(coreRel);
     }
@@ -2117,14 +2121,14 @@ export async function runSelftest() {
     check('validateFrontmatterYaml array/boolean parser, 4 retired agent files unlinked, folded executor/planner/researcher contracts, and 21 HUD subagents',
       t41Ok, t41Detail);
 
-    // T42: 24-skill catalog, 11-negative eval migration, folded references, and mode-set compatibility
+    // T42: 25-skill catalog, 11-negative eval migration, folded references, and mode-set compatibility
     let t42Ok = false;
     let t42Detail = '';
     try {
       const retiredSkills = ['omagy-setup', 'configure-notifications', 'best-practice-research', 'autoresearch', 'handoff', 'plan', 'design'];
       const retiredDirsAbsent = retiredSkills.every((s) => !fs.existsSync(path.join(pluginRoot, 'skills', s)));
       const hookMod = await import('./omagy-hook.mjs');
-      const zeroAliases = hookMod.SKILL_ALIASES === undefined && hookMod.SUNSET_GATE_SKILLS === undefined && SKILLS.length === 24;
+      const zeroAliases = hookMod.SKILL_ALIASES === undefined && hookMod.SUNSET_GATE_SKILLS === undefined && SKILLS.length === 25;
 
       const docSetupRef = path.join(pluginRoot, 'skills', 'doctor', 'references', 'setup-and-init-deep.md');
       const docNotifRef = path.join(pluginRoot, 'skills', 'doctor', 'references', 'notifications.md');
@@ -2169,7 +2173,7 @@ export async function runSelftest() {
       const evalCasesObj = readJson(path.join(pluginRoot, 'hooks', 'skill-eval-cases.json')) || {};
       const evalSkillsMap = evalCasesObj.skills || {};
       const evalKeys = Object.keys(evalSkillsMap).sort();
-      const evalSchemaClean = evalKeys.length === 24
+      const evalSchemaClean = evalKeys.length === 25
         && evalKeys.every((sName) => {
           const negs = evalSkillsMap[sName]?.negative || [];
           return negs.length >= 2 && negs.every((n) => n && n.owner !== sName && SKILLS.includes(n.owner));
@@ -2203,7 +2207,7 @@ export async function runSelftest() {
       const hudCatT42 = hudBuildCatT42(pluginRoot);
       const cancelHud = (hudCatT42.skills || []).find((s) => s.name === 'cancel');
       const hudSkillsOk = Array.isArray(hudCatT42.skills)
-        && hudCatT42.skills.length === 24
+        && hudCatT42.skills.length === 25
         && Boolean(cancelHud && Array.isArray(cancelHud.flags) && !cancelHud.flags.includes('--all'));
 
       t42Ok = retiredDirsAbsent && zeroAliases && foldedRefsOk && modesCompatOk && reservedGatesOk && evalSchemaClean && staleSkillRefs.length === 0 && hudSkillsOk;
@@ -2211,7 +2215,7 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T42 error detail */
       t42Detail = e instanceof Error ? e.message : String(e);
     }
-    check('24-skill catalog has zero legacy alias/sunset shims, preserves plan/autoresearch mode compatibility, rejects reserved controller gates, reconciles eval negatives, and cleans HUD/docs',
+    check('25-skill catalog has zero legacy alias/sunset shims, preserves plan/autoresearch mode compatibility, rejects reserved controller gates, reconciles eval negatives, and cleans HUD/docs',
       t42Ok, t42Detail);
 
     // T43: computeWcagContrast WCAG 2.1 math, 3-level+ flattenTokens ({value, role}), and all 5 canonical starter presets
@@ -3383,7 +3387,7 @@ export async function runSelftest() {
     check('T62: G1 systemMessage + user_markdown, symmetric guardScope, lazy transcriptPath read-tracking, Stop continuationActive & PLUGIN_ROOT/PLUGIN_DATA pass', t62Ok, t62Detail);
 
     // T63: G5 Strictly read-only zero-dep stdio JSON-RPC 2.0 MCP server E2E, containment & mcp-audit discovery
-    reserveLaneCheck('T63: G5 read-only stdio MCP server (chunked/batched JSON-RPC 2.0, 6 tools, path/symlink containment, zero mutation) & mcp-audit mcp_config.json pass', 'wireHost', 't63');
+    reserveLaneCheck('T63: G5 read-only stdio MCP server (chunked/batched JSON-RPC 2.0, 7 tools, path/symlink containment, zero mutation) & mcp-audit mcp_config.json pass', 'wireHost', 't63');
 
     // T64: G6 asset hygiene — no sidecar-hud.gif, sidecar-hud.webp <= 2 MiB with RIFF....WEBP, logo.png RGBA (IHDR byte 25 === 6, square >=128, transparent corner), zero .DS_Store files
     let t64Ok = false;
@@ -4064,7 +4068,7 @@ export async function runSelftest() {
         && ralBytes <= 19_000
         && crBytes <= 19_000
         && diBytes <= 19_000
-        && SKILLS.length === 24;
+        && SKILLS.length === 25;
 
       const updatedSkills = [
         'ralplan', 'code-review', 'pr', 'release', 'ultragoal', 'team', 'cancel', 'deep-interview',
@@ -4808,7 +4812,7 @@ export async function runSelftest() {
     }
     check('T82: accessibility-auditor contract, rules/AGENTS.md <=14.5KB & 100% skill-eval rank-1 pass', t82Ok, t82Detail);
 
-    // T83: G5 v0.15.0 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 24/21 parity
+    // T83: v0.16.0 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 25/21 parity
     let t83Ok = false;
     let t83Detail = '';
     try {
@@ -4816,23 +4820,24 @@ export async function runSelftest() {
       const mcp83 = readFixture(path.join(pluginRoot, 'mcp', 'server.mjs'));
       const cl83 = readFixture(path.join(pluginRoot, 'CHANGELOG.md'));
       const ag83Path = path.join(pluginRoot, 'omagy_wiki', 'agreements.md');
-      const ag83Ok = !fs.existsSync(ag83Path)
-        || (readFixture(ag83Path).includes('21-subagent') && readFixture(ag83Path).includes('accessibility-auditor'));
+      const ag83Raw = fs.existsSync(ag83Path) ? readFixture(ag83Path) : '';
+      const ag83Ok = !ag83Raw
+        || (ag83Raw.includes('25-skill') && ag83Raw.includes('$board') && ag83Raw.includes('21-subagent') && ag83Raw.includes('accessibility-auditor'));
       const hookSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-hook.mjs')).size;
       const cliSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-cli.mjs')).size;
       const { SKILL_GUIDE_META: sgm83, SUBAGENT_GUIDE_META: agm83 } = await import('../sidecars/hud/catalog-meta.mjs');
-      const verOk = /^\d+\.\d+\.\d+$/.test(String(pkg83.version || ''))
+      const verOk = pkg83.version === '0.16.0'
         && mcp83.includes(`version: '${pkg83.version}'`)
         && new RegExp(`^##\\s+${String(pkg83.version).replace(/\./g, '\\.')}\\b`, 'm').test(cl83)
         && ag83Ok;
       const sizeOk = hookSz83 < 170_000 && cliSz83 < 87_500;
-      const hudMetaOk = Object.keys(sgm83).length === 24 && Object.keys(agm83).length === 21 && Boolean(agm83['accessibility-auditor']);
+      const hudMetaOk = Object.keys(sgm83).length === 25 && Boolean(sgm83.board) && Object.keys(agm83).length === 21 && Boolean(agm83['accessibility-auditor']);
       t83Ok = verOk && sizeOk && hudMetaOk;
-      t83Detail = `ver=${pkg83.version}(sync=${verOk}) hook=${hookSz83}B cli=${cliSz83}B hud=${Object.keys(sgm83).length}/${Object.keys(agm83).length}`;
+      t83Detail = `ver=${pkg83.version}(sync=${verOk},ag=${ag83Ok}) hook=${hookSz83}B cli=${cliSz83}B hud=${Object.keys(sgm83).length}/${Object.keys(agm83).length}`;
     } catch (e) { /* fail open: capture T83 error detail */
       t83Detail = e instanceof Error ? e.message : String(e);
     }
-    check('T83: v0.15.0 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 24/21 catalog pass', t83Ok, t83Detail);
+    check('T83: v0.16.0 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 25/21 catalog pass', t83Ok, t83Detail);
 
     // T84-T87: runtime-speed-10x regression suites (M1 UDS daemon & run.sh E2E, M2/M3/M4 differential parity, M5 merge-safe docs-drift, static ceilings)
     reserveLaneCheck('T84: M1 UDS hook daemon, dispatchLifecycleHook isolation, ensureDesktopHudDaemon fast exit, cross-host bundle parity & POSIX run.sh E2E pass', 't84', 't84');
@@ -4842,6 +4847,12 @@ export async function runSelftest() {
 
     const t87Res = await runT87Check({ pluginRoot });
     check('T87: M1-M6 byte ceilings, pure-POSIX run.sh (zero [ -O ]), zero static cold imports & module invariants pass', t87Res.ok, t87Res.detail);
+
+    const t88Res = await runT88Check({ ws, pluginRoot, conv, initTestGit });
+    check('T88: Board runtime (T88a YAML fuzz & newline guard, T88b 20 IDs/0o644/immutability/symlink/128KB, T88c CAS 409 & 5 secrets 422, T88d CJK+Hangul/lint index.md/CLI/HUD helpers, T88e 11 mirrors, COLD=13) pass', t88Res.ok, t88Res.detail);
+
+    const t89Res = await runT89Check({ ws, pluginRoot });
+    check('T89: Self-updater runtime (T89a SemVer/302/ls-remote/offline, T89b notes/128KB/429/kill-switches/0o600, T89c 6 topologies/both argv1/macOS /var/file:// block/annotated+shallow/409 non-ff/rollback, T89d boundary/drift/HUD/CLI) pass', t89Res.ok, t89Res.detail);
 
     // Finalize T52 HUD --selftest (already completed cleanly at Phase 1 barrier) and all 5 Phase 2 lanes in exact check order
     try {
@@ -4856,8 +4867,8 @@ export async function runSelftest() {
       const hudOut = JSON.parse(String(hudProc.stdout || '').trim());
       results[t52Idx].ok = t52StaticOk
         && hudOut.selftest === 'PASS'
-        && hudOut.views === 5
-        && hudOut.skills === 24
+        && hudOut.views === 6
+        && hudOut.skills === 25
         && hudOut.subagents === 21
         && hudOut.workflows === 12;
       results[t52Idx].detail = `${t52StaticDetail} hudSelftest=${hudOut.selftest}`;
@@ -5159,10 +5170,10 @@ async function runT54Check({ ws, pluginRoot }) {
       && claudeAgentsValid
       && xRes.ok === true && (process.platform === 'win32' ? ['symlink', 'copy'].includes(xRes.mode) : xRes.mode === 'symlink') && xCopyRes.ok === true && xCopyRes.mode === 'copy' && xCopyVal.ok === true && xUpgradeOk && codexCopyMdCount === 21
       && xVal.ok === true && codexCliValOut.ok === true
-      && xProjRes.ok === true && xProjVal.ok === true && fs.existsSync(path.join(codexProjectWs, '.codex', 'hooks.json')) && fs.readdirSync(path.join(codexProjectWs, '.codex', 'skills')).length === 24
+      && xProjRes.ok === true && xProjVal.ok === true && fs.existsSync(path.join(codexProjectWs, '.codex', 'hooks.json')) && fs.readdirSync(path.join(codexProjectWs, '.codex', 'skills')).length === 25
       && codexMcpOk
       && xMcpTamperVal.ok === false && xMcpTamperVal.errors.includes('invalid_codex_mcp_args:cache/.mcp.json')
-      && codexSystemSkillPreserved && codexTargetSkills.length === 24 && codexDefaultHooksOk && codexProseClean
+      && codexSystemSkillPreserved && codexTargetSkills.length === 25 && codexDefaultHooksOk && codexProseClean
       && claudeEventsOk && codexEventsOk
       && codexCfg.includes('[[profiles.dev]]') && codexCfg.includes('[mcp_servers.custom]') && codexCfg.includes('trusted = true') && codexCfg.includes('hooks = true')
       && codexCfg.includes('max_concurrent_threads_per_session = 6')
@@ -5173,7 +5184,7 @@ async function runT54Check({ ws, pluginRoot }) {
       && codexCfg.includes('[marketplaces.oh-my-agy-local]') && codexCfg.includes('[plugins."oh-my-agy@oh-my-agy-local"]')
       && codexHooksJson.includes(JSON.stringify(process.platform === 'win32' ? path.win32.join(xRes.cachePluginDir, 'hooks', 'omagy-hook.mjs') : path.join(xRes.cachePluginDir, 'hooks', 'run.sh')).slice(1, -1))
       && codexAgentsMdSize > 0 && codexAgentsMdSize <= 32768
-      && codexTomlCount === 21 && openaiYamlCount === 24
+      && codexTomlCount === 21 && openaiYamlCount === 25
       && typeof bundleMeta.codexVersion === 'string' && bundleMeta.codexVersion.length > 0
       && Boolean(driftViaArgv1 && driftViaArgv1.includes('0.0.1'))
       && Boolean(driftFromCopySelf && driftFromCopySelf.includes('0.0.1'))
@@ -5416,15 +5427,45 @@ async function runT63Check({ ws, pluginRoot }) {
   let t63Ok = false;
   let t63Detail = '';
   try {
+    const { archiveBoardNote, createBoardNote } = await import('./omagy-board.mjs');
     const t63Ws = path.join(ws, 't63-mcp-ws');
     const t63Outside = path.join(ws, 't63-outside-secret.md');
+    const t63BoardWs = path.join(ws, 't63-board-ws');
+    const t63BoardSymWs = path.join(ws, 't63-board-sym-ws');
+    const t63OutsideBoardDir = path.join(ws, 't63-outside-board');
     fs.mkdirSync(path.join(t63Ws, '.omagy', 'state'), { recursive: true });
     fs.mkdirSync(path.join(t63Ws, '.omagy', 'plans'), { recursive: true });
     fs.mkdirSync(path.join(t63Ws, '.omagy', 'evidence'), { recursive: true });
     fs.mkdirSync(path.join(t63Ws, 'omagy_wiki'), { recursive: true });
     fs.mkdirSync(path.join(t63Ws, 'src'), { recursive: true });
+    fs.mkdirSync(t63BoardWs, { recursive: true });
+    fs.mkdirSync(t63BoardSymWs, { recursive: true });
+    fs.mkdirSync(t63OutsideBoardDir, { recursive: true });
     fs.writeFileSync(t63Outside, '# Secret outside workspace\n', 'utf8');
     fs.writeFileSync(path.join(t63Ws, 'src', 'app.mjs'), 'export function mcpDemoExport() { return 42; }\n', 'utf8');
+    const bBug = createBoardNote(t63BoardWs, {
+      title: 'SSE reconnect glitch',
+      kind: 'bug-report',
+      status: 'todo',
+      tags: ['hud', 'sse'],
+      body: 'Reconnect fails after port reset.',
+    });
+    createBoardNote(t63BoardWs, {
+      title: 'Theme palette idea',
+      kind: 'idea',
+      status: 'idea',
+      tags: ['ui'],
+      body: 'Explore balanced palette contrast.',
+    });
+    const bArch = createBoardNote(t63BoardWs, {
+      title: 'Archived SSE note',
+      kind: 'bug-report',
+      status: 'todo',
+      tags: ['hud', 'sse'],
+      body: 'Legacy SSE issue already resolved.',
+    });
+    if (bArch.ok) archiveBoardNote(t63BoardWs, bArch.note.id, { expectedHash: bArch.note.fileHash });
+
     writeJson(path.join(t63Ws, '.omagy', 'state', 'autopilot-state.json'), {
       mode: 'autopilot',
       active: true,
@@ -5462,11 +5503,16 @@ async function runT63Check({ ws, pluginRoot }) {
     const planSymPath = path.join(t63Ws, '.omagy', 'plans', 'escape-spec-link.md');
     const evidSymPath = path.join(t63Ws, '.omagy', 'evidence', 'escape-evid-link.json');
     let symlinksCreated = false;
+    let boardSymCreated = false;
     try {
       fs.symlinkSync(t63Outside, planSymPath, 'file');
       fs.symlinkSync(t63Outside, evidSymPath, 'file');
       symlinksCreated = true;
     } catch { /* fail open: platforms without symlink privilege skip symlink frames */ }
+    try {
+      fs.symlinkSync(t63OutsideBoardDir, path.join(t63BoardSymWs, 'omagy_board'), 'dir');
+      boardSymCreated = true;
+    } catch { /* fail open: platforms without dir symlink privilege skip board symlink frame */ }
     const evilSymReceiptPath = path.join(t63Ws, '.omagy', 'plans', 'evil-sym-receipt.json');
     writeJson(evilSymReceiptPath, {
       slug: 'evil-sym',
@@ -5501,6 +5547,7 @@ async function runT63Check({ ws, pluginRoot }) {
       return out.join('\n');
     };
     const beforeSnap = snapshotTree(t63Ws);
+    const beforeBoardSnap = snapshotTree(t63BoardWs);
 
     const isWin = process.platform === 'win32';
     const shBin = isWin ? 'sh' : '/bin/sh';
@@ -5547,10 +5594,16 @@ async function runT63Check({ ws, pluginRoot }) {
           JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'omagy_goal_done', arguments: { workspace: t63Ws } } }),
           JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'omagy_verify_evidence', arguments: { workspace: t63Ws, file: '../t63-outside-secret.md' } } }),
           JSON.stringify({ jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'omagy_plan_hash', arguments: { workspace: t63Ws, mode: 'verify', prdFile: '.omagy/plans/prd-demo.md', receiptFile: '.omagy/plans/evil-rel-receipt.json' } } }),
+          JSON.stringify({ jsonrpc: '2.0', id: 17, method: 'tools/call', params: { name: 'omagy_board_query', arguments: { workspace: t63Ws, query: 'sse' } } }),
+          JSON.stringify({ jsonrpc: '2.0', id: 18, method: 'tools/call', params: { name: 'omagy_board_query', arguments: { workspace: t63BoardWs, query: 'sse', status: 'todo', kind: 'bug-report', tag: 'hud' } } }),
+          JSON.stringify({ jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'omagy_board_query', arguments: { workspace: t63BoardWs, query: 'sse', includeArchived: true } } }),
         ];
         if (symlinksCreated) {
           frames.push(JSON.stringify({ jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'omagy_verify_evidence', arguments: { workspace: t63Ws, file: '.omagy/evidence/escape-evid-link.json' } } }));
           frames.push(JSON.stringify({ jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'omagy_plan_hash', arguments: { workspace: t63Ws, mode: 'verify', prdFile: '.omagy/plans/prd-demo.md', receiptFile: '.omagy/plans/evil-sym-receipt.json' } } }));
+        }
+        if (boardSymCreated) {
+          frames.push(JSON.stringify({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'omagy_board_query', arguments: { workspace: t63BoardSymWs, query: 'sse' } } }));
         }
         child.stdin.write(`${frames.join('\n')}\n`);
         child.stdin.end();
@@ -5558,8 +5611,10 @@ async function runT63Check({ ws, pluginRoot }) {
     });
 
     const afterSnap = snapshotTree(t63Ws);
+    const afterBoardSnap = snapshotTree(t63BoardWs);
     const rawLines = mcpResult.stdout.split('\n').filter((l) => l.length > 0);
-    let allValidJsonRpc = mcpResult.code === 0 && rawLines.length === (symlinksCreated ? 17 : 15);
+    const expectedLineCount = 18 + (symlinksCreated ? 2 : 0) + (boardSymCreated ? 1 : 0);
+    let allValidJsonRpc = mcpResult.code === 0 && rawLines.length === expectedLineCount;
     const byId = new Map();
     let parseErrFrame = null;
     for (const line of rawLines) {
@@ -5581,9 +5636,17 @@ async function runT63Check({ ws, pluginRoot }) {
     const initRes = byId.get(1)?.result;
     const pingRes = byId.get(2)?.result;
     const toolsList = byId.get(3)?.result?.tools || [];
-    const expectedTools = ['omagy_status', 'omagy_wiki_query', 'omagy_wiki_lint', 'omagy_plan_hash', 'omagy_codebase_map', 'omagy_verify_evidence'];
+    const expectedTools = [
+      'omagy_status',
+      'omagy_wiki_query',
+      'omagy_wiki_lint',
+      'omagy_plan_hash',
+      'omagy_codebase_map',
+      'omagy_verify_evidence',
+      'omagy_board_query',
+    ];
     const toolNames = toolsList.map((t) => t.name);
-    const listOk = toolNames.length === 6
+    const listOk = toolNames.length === 7
       && expectedTools.every((n) => toolNames.includes(n))
       && !toolNames.includes('omagy_goal_done')
       && toolsList.every((t) => t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint === false);
@@ -5595,6 +5658,9 @@ async function runT63Check({ ws, pluginRoot }) {
     const hashVerifyData = toolPayload(8);
     const mapData = toolPayload(9);
     const evidData = toolPayload(10);
+    const boardEmptyData = toolPayload(17);
+    const boardFilteredData = toolPayload(18);
+    const boardArchivedData = toolPayload(19);
     const toolsOk = Boolean(
       statusData?.activeModes?.some((m) => m.mode === 'autopilot')
       && Array.isArray(statusData?.scopes) && statusData.scopes.length >= 1
@@ -5604,7 +5670,11 @@ async function runT63Check({ ws, pluginRoot }) {
       && !fs.existsSync(path.join(t63Ws, '.omagy', 'plans', 'should-not-write.json'))
       && hashVerifyData?.ok === true && hashVerifyData.matches === true
       && typeof mapData?.map === 'string' && mapData.map.includes('mcpDemoExport')
-      && evidData?.ok === true && evidData.taskId === '1' && evidData.team === 't63-team',
+      && evidData?.ok === true && evidData.taskId === '1' && evidData.team === 't63-team'
+      && boardEmptyData?.ok === true && Array.isArray(boardEmptyData.results) && boardEmptyData.results.length === 0
+      && !fs.existsSync(path.join(t63Ws, 'omagy_board'))
+      && boardFilteredData?.ok === true && boardFilteredData.results?.length === 1 && boardFilteredData.results[0].id === bBug.note?.id
+      && boardArchivedData?.ok === true && boardArchivedData.results?.length === 2,
     );
 
     const errOk = Boolean(
@@ -5613,7 +5683,8 @@ async function runT63Check({ ws, pluginRoot }) {
       && byId.get(12)?.error?.code === -32601
       && byId.get(13)?.error?.code === -32602
       && byId.get(14)?.error?.code === -32602
-      && (!symlinksCreated || (byId.get(15)?.error?.code === -32602 && byId.get(16)?.error?.code === -32602)),
+      && (!symlinksCreated || (byId.get(15)?.error?.code === -32602 && byId.get(16)?.error?.code === -32602))
+      && (!boardSymCreated || byId.get(20)?.error?.code === -32602),
     );
 
     const auditRes = runMcpAudit(pluginRoot);
@@ -5636,9 +5707,10 @@ async function runT63Check({ ws, pluginRoot }) {
       && toolsOk
       && errOk
       && beforeSnap === afterSnap
+      && beforeBoardSnap === afterBoardSnap
       && auditOk
       && hygieneOk;
-    t63Detail = `code=${mcpResult.code} lines=${rawLines.length} jsonRpc=${allValidJsonRpc} list=${listOk} tools=${toolsOk} errs=${errOk} noMut=${beforeSnap === afterSnap} audit=${auditOk} hygiene=${hygieneOk}`;
+    t63Detail = `code=${mcpResult.code} lines=${rawLines.length}/${expectedLineCount} jsonRpc=${allValidJsonRpc} list=${listOk} tools=${toolsOk} errs=${errOk} noMut=${beforeSnap === afterSnap && beforeBoardSnap === afterBoardSnap} audit=${auditOk} hygiene=${hygieneOk}`;
   } catch (e) { /* fail open: capture T63 error detail */
     t63Detail = e instanceof Error ? e.message : String(e);
   }
@@ -6811,7 +6883,7 @@ async function runT87Check({ pluginRoot }) {
     const rulesSz = fs.statSync(rulesPath).size;
 
     const hookClean = hookSz < 170_000
-      && !/^\s*import\s+(?!\()[^;\r\n]*['"]\.\/omagy-(?:daemon|skill|cli|audit|selftest)\.mjs['"]/m.test(hookRaw);
+      && !/^\s*import\s+(?!\()[^;\r\n]*['"]\.\/omagy-(?:daemon|skill|cli|audit|selftest|board|update)\.mjs['"]/m.test(hookRaw);
     const daemonClean = daemonExists
       && !/execFileSync\(\s*['"]git['"]\s*,/.test(daemonRaw)
       && !personalPathRe.test(daemonRaw);
@@ -6830,6 +6902,1585 @@ async function runT87Check({ pluginRoot }) {
     t87Detail = e instanceof Error ? e.message : String(e);
   }
   return { ok: t87Ok, detail: t87Detail };
+}
+
+async function runT88Check({ ws, pluginRoot, conv, initTestGit }) {
+  let t88Ok = false;
+  let t88Detail = '';
+  try {
+    const board = await import('./omagy-board.mjs');
+    const {
+      BOARD_FILENAME_RE,
+      BOARD_ID_RE,
+      MAX_BOARD_NOTE_BYTES,
+      archiveBoardNote,
+      buildBoardSnapshotSection,
+      createBoardNote,
+      deleteBoardNote,
+      handleBoardHttpAction,
+      lintBoardNotes,
+      listBoardNotes,
+      parseBoardFrontmatter,
+      queryBoardNotes,
+      readBoardNote,
+      serializeBoardNote,
+      updateBoardNote,
+    } = board;
+
+    // T88a: YAML round-trip fuzz + newline/NUL scalar rejection
+    const baseMeta = {
+      id: 'b-20261223-a1b2c3',
+      status: 'todo',
+      kind: 'bug-report',
+      priority: 'high',
+      author: '@alice:dev #1',
+      created: '2026-12-23T01:00:00Z',
+      updated: '2026-12-23T01:05:00Z',
+    };
+    const roundTripCases = [
+      {
+        meta: { ...baseMeta, title: '  Fix #42: "quoted" & \'single\' \\ path  ', tags: ['#hash', 'a:b', 'space tag', 'it\'s "ok"'] },
+        body: 'First paragraph\n\n---\n\n```yaml\n---\nid: "b-20261223-000000"\nstatus: "done"\n---\n```\n\n---\nTail line',
+      },
+      {
+        meta: { ...baseMeta, title: '日本語バグ修正 / 한글 보드 노트', tags: ['日本語', '한글태그'], author: '개발자' },
+        body: '한국어 본문\r\n---\r\n日本語テスト\r\n',
+        expectedBody: '한국어 본문\n---\n日本語テスト\n',
+      },
+      {
+        meta: { ...baseMeta, title: 'Empty body + 20 tags', tags: Array.from({ length: 20 }, (_, i) => `tag-${i}`), author: '' },
+        body: '',
+      },
+      {
+        meta: { ...baseMeta, title: 'Leading newline body', tags: ['edge'], priority: 'critical' },
+        body: '\nStarts with blank line\n',
+      },
+    ];
+    let t88aRoundTripOk = true;
+    for (const tc of roundTripCases) {
+      const ser = serializeBoardNote(tc.meta, tc.body);
+      if (!ser.ok) { t88aRoundTripOk = false; break; }
+      const parsed = parseBoardFrontmatter(`\uFEFF${ser.content.replace(/\n/g, '\r\n')}`);
+      const wantBody = tc.expectedBody !== undefined ? tc.expectedBody : tc.body;
+      const tagsMatch = Array.isArray(parsed.meta.tags)
+        && parsed.meta.tags.length === tc.meta.tags.length
+        && parsed.meta.tags.every((t, idx) => t === tc.meta.tags[idx]);
+      if (
+        !parsed.ok
+        || parsed.meta.id !== tc.meta.id
+        || parsed.meta.title !== tc.meta.title
+        || parsed.meta.status !== tc.meta.status
+        || parsed.meta.kind !== tc.meta.kind
+        || parsed.meta.priority !== (tc.meta.priority || 'medium')
+        || parsed.meta.author !== (tc.meta.author || '')
+        || parsed.meta.created !== tc.meta.created
+        || parsed.meta.updated !== tc.meta.updated
+        || !tagsMatch
+        || parsed.body !== wantBody
+      ) {
+        t88aRoundTripOk = false;
+        break;
+      }
+    }
+    const badTagCount = serializeBoardNote({ ...baseMeta, title: 'Too many tags', tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }, '');
+    const badStatus = serializeBoardNote({ ...baseMeta, title: 'Bad enum', status: 'invalid-status' }, '');
+    const badKind = serializeBoardNote({ ...baseMeta, title: 'Bad enum', kind: 'epic' }, '');
+    const badPriority = serializeBoardNote({ ...baseMeta, title: 'Bad enum', priority: 'urgent' }, '');
+    const nlTitle = serializeBoardNote({ ...baseMeta, title: 'ok\nstatus: done' }, '');
+    const crTitle = serializeBoardNote({ ...baseMeta, title: 'ok\rstatus: done' }, '');
+    const nulTitle = serializeBoardNote({ ...baseMeta, title: 'ok\0bad' }, '');
+    const crAuthor = serializeBoardNote({ ...baseMeta, title: 'Valid', author: 'a\rb' }, '');
+    const nlTag = serializeBoardNote({ ...baseMeta, title: 'Valid', tags: ['ok\ninject'] }, '');
+    const t88aGuardsOk = Boolean(
+      !badTagCount.ok && badTagCount.status === 400 && badTagCount.error === 'invalid_field' && badTagCount.field === 'tags'
+      && !badStatus.ok && badStatus.status === 400 && badStatus.field === 'status'
+      && !badKind.ok && badKind.status === 400 && badKind.field === 'kind'
+      && !badPriority.ok && badPriority.status === 400 && badPriority.field === 'priority'
+      && !nlTitle.ok && nlTitle.status === 400 && nlTitle.error === 'invalid_field' && nlTitle.field === 'title'
+      && !crTitle.ok && crTitle.status === 400 && crTitle.field === 'title'
+      && !nulTitle.ok && nulTitle.status === 400 && nulTitle.field === 'title'
+      && !crAuthor.ok && crAuthor.status === 400 && crAuthor.field === 'author'
+      && !nlTag.ok && nlTag.status === 400 && nlTag.field === 'tags',
+    );
+    const zeroIndentYaml = [
+      '---',
+      'id: "b-20261223-a1b2c4"',
+      'title: "Prettier zero-indent tags"',
+      'status: "todo"',
+      'kind: "note"',
+      'priority: "medium"',
+      'tags:',
+      '- hud',
+      '- board',
+      '__proto__: polluted',
+      'constructor: bad',
+      'prototype: nope',
+      'author: ""',
+      'created: "2026-12-23T01:00:00Z"',
+      'updated: "2026-12-23T01:00:00Z"',
+      '---',
+      '',
+      'Body text',
+    ].join('\n');
+    const parsedZeroProto = parseBoardFrontmatter(zeroIndentYaml);
+    const t88aZeroProtoOk = Boolean(
+      parsedZeroProto.ok
+      && Object.getPrototypeOf(parsedZeroProto.meta) === null
+      && Array.isArray(parsedZeroProto.meta.tags)
+      && parsedZeroProto.meta.tags.join(',') === 'hud,board'
+      && !Object.prototype.hasOwnProperty.call(parsedZeroProto.meta, '__proto__')
+      && !Object.prototype.hasOwnProperty.call(parsedZeroProto.meta, 'constructor')
+      && !Object.prototype.hasOwnProperty.call(parsedZeroProto.meta, 'prototype')
+      && ({}).polluted === undefined,
+    );
+    const t88aOk = t88aRoundTripOk && t88aGuardsOk && t88aZeroProtoOk;
+
+    // T88b: 20 collision-free IDs, 0o644, immutable filename, preserved kind, symlink skip & 128 KB cap
+    const t88bWs = path.join(ws, 't88b-ws');
+    fs.mkdirSync(t88bWs, { recursive: true });
+    const absentList = listBoardNotes(t88bWs);
+    const absentNoMut = absentList.ok === true && absentList.exists === false && absentList.notes.length === 0
+      && !fs.existsSync(path.join(t88bWs, 'omagy_board'));
+    const created20 = [];
+    for (let i = 0; i < 20; i += 1) {
+      created20.push(createBoardNote(t88bWs, {
+        title: 'Identical Board Note',
+        kind: 'bug-report',
+        status: 'todo',
+        tags: ['batch'],
+        body: `Note body #${i}`,
+      }));
+    }
+    const idSet = new Set(created20.filter((r) => r.ok).map((r) => r.note.id));
+    const fileSet = new Set(created20.filter((r) => r.ok).map((r) => r.note.file));
+    const modeOk = process.platform === 'win32' || created20.every((r) => {
+      if (!r.ok) return false;
+      const mode = fs.statSync(path.join(t88bWs, 'omagy_board', r.note.file)).mode & 0o777;
+      return mode === 0o644;
+    });
+    const firstNote = created20[0].note;
+    const upd1 = updateBoardNote(t88bWs, firstNote.id, { title: 'Updated Title', status: 'in-progress' }, { expectedHash: firstNote.fileHash });
+    const upd2 = upd1.ok
+      ? updateBoardNote(t88bWs, firstNote.id, { status: 'done' }, { expectedHash: upd1.note.fileHash })
+      : { ok: false };
+    const immutableOk = Boolean(
+      upd1.ok && upd2.ok
+      && upd1.note.file === firstNote.file
+      && upd2.note.file === firstNote.file
+      && upd2.note.kind === 'bug-report'
+      && upd2.note.status === 'done'
+      && upd2.note.created === firstNote.created
+      && upd2.note.updated >= firstNote.created,
+    );
+
+    const bigFile = '20261223-ffffff-oversize.md';
+    const bigSer = serializeBoardNote({ ...baseMeta, id: 'b-20261223-ffffff', title: 'Huge note' }, 'x'.repeat(MAX_BOARD_NOTE_BYTES + 12_000));
+    fs.writeFileSync(path.join(t88bWs, 'omagy_board', bigFile), bigSer.content, 'utf8');
+    const outsideSecretFile = path.join(ws, 't88b-outside.md');
+    fs.writeFileSync(outsideSecretFile, '---\nid: "b-20261223-eeeeee"\ntitle: "Leaked outside sentinel"\nstatus: "todo"\nkind: "note"\npriority: "medium"\ntags: ["leak"]\nauthor: ""\ncreated: "2026-12-23T01:00:00Z"\nupdated: "2026-12-23T01:00:00Z"\n---\n\nOUTSIDE_SYMLINK_SENTINEL\n', 'utf8');
+    const symFile = '20261223-eeeeee-link.md';
+    let t88bSymCreated = false;
+    try {
+      fs.symlinkSync(outsideSecretFile, path.join(t88bWs, 'omagy_board', symFile), 'file');
+      t88bSymCreated = true;
+    } catch { /* fail open: skip symlink assertion on restricted platforms */ }
+    const listAfterHazards = listBoardNotes(t88bWs);
+    const queryAfterHazards = queryBoardNotes(t88bWs, 'OUTSIDE_SYMLINK_SENTINEL');
+    const readBig = readBoardNote(t88bWs, bigFile);
+    const readSym = t88bSymCreated ? readBoardNote(t88bWs, symFile) : { ok: false, status: 403, error: 'symlink_blocked' };
+    const updSym = t88bSymCreated ? updateBoardNote(t88bWs, 'b-20261223-eeeeee', { status: 'done' }) : { ok: false, status: 403, error: 'symlink_blocked' };
+
+    // Coarse-tick FS cache invalidation via ino/ctimeMs on equal-length status change ("todo" -> "done")
+    const t88bCacheWs = path.join(ws, 't88b-cache-ws');
+    fs.mkdirSync(t88bCacheWs, { recursive: true });
+    const cacheNote1 = createBoardNote(t88bCacheWs, { title: 'Coarse tick check', kind: 'task', status: 'todo', body: 'same len' });
+    const noteCacheMap = new Map();
+    const snapCache1 = buildBoardSnapshotSection(t88bCacheWs, noteCacheMap);
+    const cacheFilePath = path.join(t88bCacheWs, 'omagy_board', cacheNote1.note.file);
+    const origSt = fs.statSync(cacheFilePath);
+    const cacheUpd = updateBoardNote(t88bCacheWs, cacheNote1.note.id, { status: 'done' }, { expectedHash: cacheNote1.note.fileHash });
+    fs.utimesSync(cacheFilePath, origSt.atime, origSt.mtime);
+    const snapCache2 = buildBoardSnapshotSection(t88bCacheWs, noteCacheMap);
+    const coarseTickCacheOk = Boolean(
+      cacheNote1.ok && cacheUpd.ok
+      && snapCache1.notes[0]?.status === 'todo'
+      && snapCache2.notes[0]?.status === 'done',
+    );
+
+    const t88bOk = Boolean(
+      absentNoMut
+      && idSet.size === 20
+      && fileSet.size === 20
+      && [...idSet].every((id) => BOARD_ID_RE.test(id))
+      && [...fileSet].every((f) => BOARD_FILENAME_RE.test(f))
+      && modeOk
+      && !fs.existsSync(path.join(t88bWs, 'omagy_board', 'index.md'))
+      && immutableOk
+      && listAfterHazards.ok && listAfterHazards.notes.length === 20
+      && queryAfterHazards.ok && queryAfterHazards.results.length === 0
+      && !readBig.ok && readBig.status === 413
+      && !readSym.ok && readSym.status === 403 && readSym.error === 'symlink_blocked'
+      && !updSym.ok && updSym.status === 403 && updSym.error === 'symlink_blocked'
+      && coarseTickCacheOk,
+    );
+
+    // T88c: CAS 409 + 5 secret classes 422 + safe symbolic placeholders allowed
+    const t88cWs = path.join(ws, 't88c-ws');
+    const t88cCleanWs = path.join(ws, 't88c-clean-ws');
+    fs.mkdirSync(t88cWs, { recursive: true });
+    fs.mkdirSync(t88cCleanWs, { recursive: true });
+    const c1 = createBoardNote(t88cWs, { title: 'CAS Base', kind: 'task', status: 'todo', body: 'v1' });
+    const h1 = c1.note.fileHash;
+    const c2 = updateBoardNote(t88cWs, c1.note.id, { body: 'v2' }, { expectedHash: h1 });
+    const h2 = c2.note.fileHash;
+    const diskBeforeConflict = readFixture(path.join(t88cWs, 'omagy_board', c1.note.file));
+    const staleUpd = updateBoardNote(t88cWs, c1.note.id, { status: 'done' }, { expectedHash: h1 });
+    const staleArch = archiveBoardNote(t88cWs, c1.note.id, { expectedHash: h1 });
+    const diskAfterConflict = readFixture(path.join(t88cWs, 'omagy_board', c1.note.file));
+    const casOk = Boolean(
+      c1.ok && c2.ok && h1 !== h2
+      && !staleUpd.ok && staleUpd.status === 409 && staleUpd.error === 'conflict' && staleUpd.currentHash === h2
+      && !staleArch.ok && staleArch.status === 409 && staleArch.error === 'conflict' && staleArch.currentHash === h2
+      && diskBeforeConflict === diskAfterConflict,
+    );
+
+    const secretPayloads = [
+      { field: 'title', input: { title: `Leak ${'ghp_'}${'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8'}` } },
+      { field: 'body', input: { title: 'OpenAI leak', body: `key ${'sk-'}${'abcdefghijklmnopqrstuvwxyz0123456789ABCD'}` } },
+      { field: 'tags', input: { title: 'AWS tag leak', tags: [`${'AKIA'}${'0123456789ABCDEF'}`] } },
+      { field: 'body', input: { title: 'PEM leak', body: `${'-----BEGIN '}PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n${'-----END '}PRIVATE KEY-----` } },
+      { field: 'body', input: { title: 'JWT leak', body: `${'eyJ'}hbGciOiJIUzI1NiJ9.${'eyJ'}zdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c` } },
+    ];
+    let secretsBlockedOk = true;
+    for (const sp of secretPayloads) {
+      const cr = createBoardNote(t88cCleanWs, sp.input);
+      const ur = updateBoardNote(t88cWs, c1.note.id, sp.input, { expectedHash: h2 });
+      if (
+        cr.ok || cr.status !== 422 || cr.error !== 'secret_detected' || !Array.isArray(cr.fields) || !cr.fields.includes(sp.field)
+        || ur.ok || ur.status !== 422 || ur.error !== 'secret_detected'
+      ) {
+        secretsBlockedOk = false;
+        break;
+      }
+    }
+    const zeroCreatedOnSecret = !fs.existsSync(path.join(t88cCleanWs, 'omagy_board'))
+      && readFixture(path.join(t88cWs, 'omagy_board', c1.note.file)) === diskBeforeConflict;
+    const safeCreate = createBoardNote(t88cWs, {
+      title: 'Check process.env.GITHUB_TOKEN and ${API_KEY}',
+      tags: ['security'],
+      body: 'Safe symbolic placeholders: process.env.GITHUB_TOKEN, ${API_KEY}, [REDACTED]',
+    });
+    const safeUpdate = safeCreate.ok
+      ? updateBoardNote(t88cWs, safeCreate.note.id, { body: 'Updated ${API_KEY} and [REDACTED]' }, { expectedHash: safeCreate.note.fileHash })
+      : { ok: false };
+    const t88cOk = casOk && secretsBlockedOk && zeroCreatedOnSecret && safeCreate.ok && safeCreate.status === 201 && safeUpdate.ok;
+
+    // T88d: CJK + Korean Hangul lexical ranking, real hooks/run.sh board-* CLI, HUD offload helpers, lint index.md, COLD_CLI_EVENTS=13
+    const t88dWs = path.join(ws, 't88d-ws');
+    fs.mkdirSync(path.join(t88dWs, 'omagy_wiki'), { recursive: true });
+    fs.writeFileSync(path.join(t88dWs, 'omagy_wiki', 'guide.md'), '# Guide\n', 'utf8');
+    const shBin = process.platform === 'win32' ? 'sh' : '/bin/sh';
+    const runShPath = path.join(pluginRoot, 'hooks', 'run.sh');
+    const runBoardSh = (args) => {
+      const proc = spawnSync(shBin, [runShPath, ...args], {
+        env: { ...process.env, OMAGY_NODE: process.execPath },
+        encoding: 'utf8',
+      });
+      let json = null;
+      try { json = JSON.parse(String(proc.stdout || '').trim()); } catch { json = null; }
+      return { status: proc.status, json, stdout: proc.stdout, stderr: proc.stderr };
+    };
+
+    const cliTag = runBoardSh(['board-add', 'Tag Rank Note', '--bug', '--tags', 'zephyr,hud', '--body', 'General info', '-C', t88dWs, '--json']);
+    const cliTitle = runBoardSh(['board-add', 'Zephyr Title Note', '--idea', '--tags', 'ui', '--body', 'General info', '-C', t88dWs, '--json']);
+    const cliBody = runBoardSh(['board-add', 'Body Rank Note', '--todo', '--tags', 'ops', '--body', 'Mentions zephyr inside body', '-C', t88dWs, '--json']);
+    const cliCjk = runBoardSh(['board-add', '日本語バグ修正', '--bug', '--tags', 'i18n', '--body', 'マルチバイト検索 [[guide]]', '-C', t88dWs, '--json']);
+    const cliKr = runBoardSh(['board-add', '한글 보드 검색 테스트', '--note', '--tags', 'kr', '--body', '한글 바이그램 랭킹 [[missing-wiki]]', '-C', t88dWs, '--json']);
+
+    const tagId = cliTag.json?.note?.id || '';
+    const titleId = cliTitle.json?.note?.id || '';
+    const bodyId = cliBody.json?.note?.id || '';
+    const cliUpd = runBoardSh(['board-update', tagId, '--status', 'in-progress', '--append', 'Appended context', '--expected-hash', cliTag.json?.note?.fileHash || '', '-C', t88dWs, '--json']);
+    const cliArch = runBoardSh(['board-archive', bodyId, '--expected-hash', cliBody.json?.note?.fileHash || '', '-C', t88dWs, '--json']);
+    const cliListActive = runBoardSh(['board-list', '-C', t88dWs, '--json']);
+    const cliListAll = runBoardSh(['board-list', '--include-archived', '-C', t88dWs, '--json']);
+    const cliQActive = runBoardSh(['board-query', 'zephyr', '-C', t88dWs, '--json']);
+    const cliQAll = runBoardSh(['board-query', 'zephyr', '--include-archived', '-C', t88dWs, '--json']);
+    const cliQCjk = runBoardSh(['board-query', 'バグ修正', '-C', t88dWs, '--json']);
+    const cliQKr = runBoardSh(['board-query', '보드 검색', '-C', t88dWs, '--json']);
+    const cliLintClean = runBoardSh(['board-lint', '-C', t88dWs, '--json']);
+
+    // Verify HUD offload helpers before injecting corrupt lint files
+    const absentSnapDir = path.join(ws, 't88d-absent');
+    fs.mkdirSync(absentSnapDir, { recursive: true });
+    const snapAbsent = buildBoardSnapshotSection(absentSnapDir);
+    const cacheMap = new Map();
+    const snapPop = buildBoardSnapshotSection(t88dWs, cacheMap);
+    const httpUnvetted = handleBoardHttpAction('GET', `/api/board/note?id=${tagId}`, {}, { vettedRoots: [] });
+    const httpForeign = handleBoardHttpAction('POST', '/api/board/note', { action: 'create', title: 'Foreign', workspace: ws }, { vettedRoots: [t88dWs] });
+    const httpDelNoConfirm = handleBoardHttpAction('POST', '/api/board/note', { action: 'delete', id: tagId, expectedHash: cliUpd.json?.note?.fileHash || '' }, { vettedRoots: [t88dWs] });
+    const httpNoHash = handleBoardHttpAction('POST', '/api/board/note', { action: 'archive', id: titleId }, { vettedRoots: [t88dWs] });
+    const httpArchNoPatch = handleBoardHttpAction('POST', '/api/board/note', { action: 'archive', id: titleId, expectedHash: cliTitle.json?.note?.fileHash || '' }, { vettedRoots: [t88dWs] });
+
+    // Dedicated deleteBoardNote + HTTP action:'delete' + board-delete CLI checks
+    const t88DelWs = path.join(ws, 't88d-delete-ws');
+    fs.mkdirSync(t88DelWs, { recursive: true });
+    const delKeep = createBoardNote(t88DelWs, { title: 'Keep sibling note', kind: 'note' });
+    const delApi = createBoardNote(t88DelWs, { title: 'Delete via API', kind: 'task' });
+    const delHttp = createBoardNote(t88DelWs, { title: 'Delete via HTTP', kind: 'bug-report' });
+    const delCli = createBoardNote(t88DelWs, { title: 'Delete via CLI', kind: 'idea' });
+    const delMiss = deleteBoardNote(t88DelWs, 'b-20261223-999999');
+    const delBadId = deleteBoardNote(t88DelWs, '../escape');
+    const delCas = deleteBoardNote(t88DelWs, delApi.note.id, { expectedHash: '0'.repeat(64) });
+    const delOkRes = deleteBoardNote(t88DelWs, delApi.note.id, { expectedHash: delApi.note.fileHash });
+    let delSymBlockedOk = true;
+    const delSymLink = path.join(t88DelWs, 'omagy_board', '20261223-dd0011-symdel.md');
+    const delSymTarget = path.join(ws, 't88d-del-sym-target.md');
+    fs.writeFileSync(
+      delSymTarget,
+      serializeBoardNote({ ...baseMeta, id: 'b-20261223-dd0011', title: 'Outside symlink target' }, 'keep me').content,
+      'utf8',
+    );
+    try {
+      fs.symlinkSync(delSymTarget, delSymLink, 'file');
+      const symDelRes = deleteBoardNote(t88DelWs, 'b-20261223-dd0011');
+      delSymBlockedOk = !symDelRes.ok && symDelRes.status === 403 && symDelRes.error === 'symlink_blocked' && fs.existsSync(delSymTarget);
+    } catch { /* fail open: skip symlink delete check on restricted platforms */ }
+    const httpDelOk = handleBoardHttpAction('POST', '/api/board/note', {
+      action: 'delete',
+      id: delHttp.note.id,
+      expectedHash: delHttp.note.fileHash,
+      confirm: true,
+    }, { vettedRoots: [t88DelWs] });
+    const cliDelNoConfirm = runBoardSh(['board-delete', delCli.note.id, '-C', t88DelWs, '--json']);
+    const cliDelOk = runBoardSh(['board-delete', delCli.note.id, '--confirm', '--expected-hash', delCli.note.fileHash, '-C', t88DelWs, '--json']);
+    const delChecksOk = Boolean(
+      !delMiss.ok && delMiss.status === 404
+      && !delBadId.ok && delBadId.status === 400
+      && !delCas.ok && delCas.status === 409 && delCas.currentHash === delApi.note.fileHash
+      && delOkRes.ok && delOkRes.status === 200 && delOkRes.deleted === true
+      && !fs.existsSync(path.join(t88DelWs, 'omagy_board', delApi.note.file))
+      && delSymBlockedOk
+      && httpDelOk.ok && httpDelOk.status === 200 && httpDelOk.deleted === true
+      && !fs.existsSync(path.join(t88DelWs, 'omagy_board', delHttp.note.file))
+      && cliDelNoConfirm.status === 2 && cliDelNoConfirm.json?.error === 'confirmation_required'
+      && cliDelOk.status === 0 && cliDelOk.json?.deleted === true
+      && !fs.existsSync(path.join(t88DelWs, 'omagy_board', delCli.note.file))
+      && fs.existsSync(path.join(t88DelWs, 'omagy_board', delKeep.note.file)),
+    );
+
+    const hudHelpersOk = Boolean(
+      snapAbsent.exists === false && snapAbsent.notes.length === 0
+      && Array.isArray(snapAbsent.archivedNotes) && snapAbsent.archivedNotes.length === 0
+      && !fs.existsSync(path.join(absentSnapDir, 'omagy_board'))
+      && snapPop.exists === true && snapPop.notes.length === 4 && snapPop.archivedCount === 1
+      && Array.isArray(snapPop.archivedNotes) && snapPop.archivedNotes.length === 1 && snapPop.archivedNotes[0].id === bodyId
+      && !Object.prototype.hasOwnProperty.call(snapPop.archivedNotes[0], 'body')
+      && snapPop.notes.every((n) => !Object.prototype.hasOwnProperty.call(n, 'body'))
+      && cacheMap.size >= 4
+      && !httpUnvetted.ok && httpUnvetted.status === 403 && httpUnvetted.error === 'forbidden_workspace'
+      && !httpForeign.ok && httpForeign.status === 403 && httpForeign.error === 'forbidden_workspace'
+      && !httpDelNoConfirm.ok && httpDelNoConfirm.status === 400 && httpDelNoConfirm.error === 'confirmation_required'
+      && !httpNoHash.ok && httpNoHash.status === 400 && httpNoHash.field === 'expectedHash'
+      && httpArchNoPatch.ok && httpArchNoPatch.status === 200 && httpArchNoPatch.note?.status === 'archived'
+      && delChecksOk,
+    );
+
+    // Inject lint errors: committed omagy_board/index.md, broken frontmatter, duplicate ID, >128KB, symlink
+    const boardDirD = path.join(t88dWs, 'omagy_board');
+    fs.writeFileSync(path.join(boardDirD, 'index.md'), '# Forbidden board index\n', 'utf8');
+    fs.writeFileSync(path.join(boardDirD, '20261223-bad001-broken.md'), 'No frontmatter here\n', 'utf8');
+    fs.writeFileSync(
+      path.join(boardDirD, '20261223-dup001-copy.md'),
+      serializeBoardNote({ ...baseMeta, id: tagId, title: 'Duplicate ID Note' }, 'dup').content,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(boardDirD, '20261223-big001-huge.md'),
+      serializeBoardNote({ ...baseMeta, id: 'b-20261223-bb0011', title: 'Oversize lint note' }, 'z'.repeat(MAX_BOARD_NOTE_BYTES + 2048)).content,
+      'utf8',
+    );
+    let t88dSymCreated = false;
+    try {
+      fs.symlinkSync(outsideSecretFile, path.join(boardDirD, '20261223-555555-link.md'), 'file');
+      t88dSymCreated = true;
+    } catch { /* fail open: skip symlink lint check on restricted platforms */ }
+    const cliLintDirty = runBoardSh(['board-lint', '-C', t88dWs, '--json']);
+    const lintErrCodes = new Set((cliLintDirty.json?.errors || []).map((e) => e.code));
+    const lintWarnCodes = new Set((cliLintDirty.json?.warnings || []).map((w) => w.code));
+
+    const cliOk = Boolean(
+      cliTag.status === 0 && cliTag.json?.note?.kind === 'bug-report'
+      && cliTitle.status === 0 && cliTitle.json?.note?.status === 'idea'
+      && cliBody.status === 0 && cliCjk.status === 0 && cliKr.status === 0
+      && cliUpd.status === 0 && cliUpd.json?.note?.kind === 'bug-report' && cliUpd.json?.note?.file === cliTag.json?.note?.file
+      && cliUpd.json?.note?.body?.includes('Appended context')
+      && cliArch.status === 0 && cliArch.json?.note?.status === 'archived'
+      && cliListActive.status === 0 && cliListActive.json?.notes?.length === 4 && cliListActive.json?.counts?.archived === 1
+      && cliListAll.status === 0 && cliListAll.json?.notes?.length === 5
+      && cliQActive.status === 0 && cliQActive.json?.results?.map((r) => r.id).join(',') === `${tagId},${titleId}`
+      && cliQAll.status === 0 && cliQAll.json?.results?.map((r) => r.id).join(',') === `${tagId},${titleId},${bodyId}`
+      && cliQAll.json.results[0].score > cliQAll.json.results[1].score
+      && cliQAll.json.results[1].score > cliQAll.json.results[2].score
+      && cliQCjk.status === 0 && cliQCjk.json?.results?.some((r) => r.id === cliCjk.json?.note?.id)
+      && cliQKr.status === 0 && cliQKr.json?.results?.some((r) => r.id === cliKr.json?.note?.id)
+      && cliLintClean.status === 0 && cliLintClean.json?.ok === true
+      && (cliLintClean.json?.warnings || []).some((w) => w.code === 'dangling_wiki_ref' && w.target === 'missing-wiki')
+      && cliLintDirty.status === 1 && cliLintDirty.json?.ok === false
+      && lintErrCodes.has('forbidden_index_md')
+      && lintErrCodes.has('missing_frontmatter')
+      && lintErrCodes.has('duplicate_id')
+      && lintErrCodes.has('file_too_large')
+      && (!t88dSymCreated || lintErrCodes.has('symlink_blocked'))
+      && lintWarnCodes.has('dangling_wiki_ref'),
+    );
+    const t88dFenceWs = path.join(ws, 't88d-fence-ws');
+    fs.mkdirSync(path.join(t88dFenceWs, 'omagy_wiki'), { recursive: true });
+    fs.writeFileSync(path.join(t88dFenceWs, 'omagy_wiki', 'index.md'), '# Wiki\n', 'utf8');
+    createBoardNote(t88dFenceWs, {
+      title: 'Four-backtick fence test',
+      body: '````md\n```\n[[not-dangling-inside-4ticks]]\n```\n````\n',
+    });
+    const lintFourTicks = lintBoardNotes(t88dFenceWs);
+    const fourTickFenceOk = lintFourTicks.ok === true
+      && !(lintFourTicks.warnings || []).some((w) => w.target === 'not-dangling-inside-4ticks');
+    const coldOk = COLD_CLI_EVENTS.size === 13;
+    const t88dOk = cliOk && hudHelpersOk && coldOk && fourTickFenceOk;
+
+    // T88e: All 11 non-SSE omagy_board/ guard & exclusion mirrors
+    // Mirror #1: IGNORED_SCAN_DIRS
+    const m1IgnoredScan = IGNORED_SCAN_DIRS.has('omagy_board');
+    // Mirror #2: hasProjectOrStateMarker (stateRoot walks up to parent containing only omagy_board/)
+    const t88eMarkerRoot = path.join(ws, 't88e-marker-root');
+    const t88eMarkerSub = path.join(t88eMarkerRoot, 'sub', 'pkg');
+    fs.mkdirSync(path.join(t88eMarkerRoot, 'omagy_board'), { recursive: true });
+    fs.mkdirSync(t88eMarkerSub, { recursive: true });
+    const m2StateMarker = stateRoot(t88eMarkerSub) === canonicalizePath(t88eMarkerRoot);
+    // Mirror #3: MAP_SKIP_DIR_RE (buildCodebaseMap ignores code under omagy_board/)
+    const t88eMapRepo = path.join(ws, 't88e-map-repo');
+    fs.mkdirSync(path.join(t88eMapRepo, 'omagy_board'), { recursive: true });
+    fs.mkdirSync(path.join(t88eMapRepo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(t88eMapRepo, 'omagy_board', 'boardOnly.js'), 'export function BoardMapSkipSym() { return 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(t88eMapRepo, 'src', 'real.js'), 'export function RealAppSym() { return 2; }\n', 'utf8');
+    const mapText88e = buildCodebaseMap(t88eMapRepo, 2000);
+    const m3MapSkip = mapText88e.includes('RealAppSym') && !mapText88e.includes('BoardMapSkipSym') && !mapText88e.includes('omagy_board');
+    // Mirror #4: scanRepoCodeHygiene ignores untracked files inside omagy_board/
+    const t88eHygRepo = path.join(ws, 't88e-hyg-repo');
+    initTestGit(t88eHygRepo);
+    fs.mkdirSync(path.join(t88eHygRepo, 'omagy_board'), { recursive: true });
+    fs.mkdirSync(path.join(t88eHygRepo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(t88eHygRepo, 'omagy_board', 'noise.js'), '// @ts-ignore\ntry { a(); } catch {}\n', 'utf8');
+    fs.writeFileSync(path.join(t88eHygRepo, 'src', 'real-noise.js'), '// @ts-ignore\nexport const x = 1;\n', 'utf8');
+    const hygFindings88e = scanRepoCodeHygiene(t88eHygRepo, []);
+    const m4HygieneSkip = hygFindings88e.some((f) => f.file === 'src/real-noise.js')
+      && !hygFindings88e.some((f) => String(f.file || '').startsWith('omagy_board/'));
+    // Mirror #5: isPathInsideAllowedOmagy + planning-guard allow on omagy_board/ while denying src/app.js
+    const t88ePlanWs = path.join(ws, 't88e-plan-ws');
+    fs.mkdirSync(path.join(t88ePlanWs, 'omagy_board'), { recursive: true });
+    fs.mkdirSync(path.join(t88ePlanWs, 'src'), { recursive: true });
+    writeJson(path.join(t88ePlanWs, '.omagy', 'state', 'ralplan-state.json'), {
+      mode: 'ralplan',
+      active: true,
+      current_phase: 'planning',
+      iteration: 1,
+      updated_at: new Date().toISOString(),
+    });
+    const planBoardAllow = preToolUse({
+      host: 'antigravity',
+      conversationId: `${conv}-t88e-plan`,
+      workspacePaths: [t88ePlanWs],
+      toolCall: { name: 'write_file', args: { Path: path.join(t88ePlanWs, 'omagy_board', '20261223-abc123-fix.md') } },
+    }, { host: 'antigravity', guardScope: 'planning' });
+    const planSrcAsk = preToolUse({
+      host: 'antigravity',
+      conversationId: `${conv}-t88e-plan`,
+      workspacePaths: [t88ePlanWs],
+      toolCall: { name: 'write_file', args: { Path: path.join(t88ePlanWs, 'src', 'app.js') } },
+    }, { host: 'antigravity', guardScope: 'planning' });
+    const m5PlanningAllow = isPathInsideAllowedOmagy([t88ePlanWs], 'omagy_board/20261223-abc123-fix.md') === true
+      && isPathInsideAllowedOmagy([t88ePlanWs], 'packages/a/omagy_board/note.md') === true
+      && isPathInsideAllowedOmagy([t88ePlanWs], 'src/app.js') === false
+      && planBoardAllow.decision === 'allow'
+      && planSrcAsk.decision === 'force_ask';
+    // Mirror #6: preToolUse isWithinSafeRoot allows srBoard under parent stateRoot
+    const safeBoardRes = preToolUse({
+      host: 'antigravity',
+      conversationId: `${conv}-t88e-safe`,
+      workspacePaths: [t88eMarkerSub],
+      toolCall: { name: 'write_file', args: { Path: path.join(t88eMarkerRoot, 'omagy_board', 'shared.md') } },
+    }, { host: 'antigravity', guardScope: 'write' });
+    const unsafeOutsideRes = preToolUse({
+      host: 'antigravity',
+      conversationId: `${conv}-t88e-safe`,
+      workspacePaths: [t88eMarkerSub],
+      toolCall: { name: 'write_file', args: { Path: path.join(t88eMarkerRoot, 'outside.txt') } },
+    }, { host: 'antigravity', guardScope: 'write' });
+    const m6SafeRoot = safeBoardRes.decision === 'allow' && unsafeOutsideRes.decision === 'ask';
+    // Mirror #7: FRESHNESS_IMMUNE_RE keeps verificationFreshness === 'pass' after editing omagy_board/*.md
+    const t88eTx = path.join(ws, 't88e-freshness.jsonl');
+    fs.writeFileSync(t88eTx, [
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', arguments: { CommandLine: 'npm test' } }] }),
+      JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }),
+      JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'write_file', args: { Path: 'omagy_board/20261223-abc123-fix.md' } }] }),
+    ].join('\n') + '\n', 'utf8');
+    const m7Freshness = checkVerificationFreshness(t88eTx).status === 'pass';
+    // Mirror #8: hooks/omagy-cli.mjs SKIP_SCAN_DIRS (scanLookoutHazards skips omagy_board/)
+    const t88eScanWs = path.join(ws, 't88e-scan-ws');
+    fs.mkdirSync(path.join(t88eScanWs, 'omagy_board'), { recursive: true });
+    fs.mkdirSync(path.join(t88eScanWs, 'src'), { recursive: true });
+    const boardHazardFile = path.join(t88eScanWs, 'omagy_board', 'hazard.txt');
+    fs.writeFileSync(boardHazardFile, 'DROP TABLE users;\n', 'utf8');
+    fs.writeFileSync(path.join(t88eScanWs, 'src', 'clean.txt'), 'safe content\n', 'utf8');
+    const m8CliSkip = scanLookoutHazards([t88eScanWs], t88eScanWs).ok === true
+      && scanLookoutHazards([boardHazardFile], t88eScanWs).ok === false;
+    // Mirror #9: hooks/omagy-audit.mjs SKIP_SCAN_DIRS (scanInitDeepCandidates skips omagy_board/)
+    const t88eAuditWs = path.join(ws, 't88e-audit-ws');
+    fs.mkdirSync(path.join(t88eAuditWs, 'omagy_board', 'migrations'), { recursive: true });
+    fs.mkdirSync(path.join(t88eAuditWs, 'src', 'migrations'), { recursive: true });
+    fs.writeFileSync(path.join(t88eAuditWs, 'omagy_board', 'migrations', '001.sql'), 'CREATE TABLE x (id INT);\n', 'utf8');
+    fs.writeFileSync(path.join(t88eAuditWs, 'src', 'migrations', '001.sql'), 'CREATE TABLE y (id INT);\n', 'utf8');
+    const auditDeep88e = scanInitDeepCandidates(t88eAuditWs);
+    const m9AuditSkip = auditDeep88e.ok === true
+      && auditDeep88e.candidates.some((c) => c.dir === 'src/migrations')
+      && !auditDeep88e.candidates.some((c) => c.dir.startsWith('omagy_board'));
+    // Mirror #10: hooks/omagy-host.mjs GENERATED_EXEMPT_PATH_RE
+    const m10GenExempt = checkGeneratedFileGuard(path.join(t88eScanWs, 'omagy_board', 'schema.gen.go')).generated === false
+      && checkGeneratedFileGuard(path.join(t88eScanWs, 'src', 'schema.gen.go')).generated === true;
+    // Mirror #11: hooks/omagy-host-setup.mjs isOmagyOwnedCodexSkill recognizes omagy_board/
+    const t88eCodexSkill = path.join(ws, 't88e-codex-skill');
+    fs.mkdirSync(t88eCodexSkill, { recursive: true });
+    fs.writeFileSync(path.join(t88eCodexSkill, 'SKILL.md'), '---\nname: sample\ndescription: "Manage omagy_board/ items."\n---\nNotes live under omagy_board/.\n', 'utf8');
+    const m11CodexOwned = isOmagyOwnedCodexSkill(t88eCodexSkill) === true;
+
+    const t88eOk = m1IgnoredScan && m2StateMarker && m3MapSkip && m4HygieneSkip && m5PlanningAllow
+      && m6SafeRoot && m7Freshness && m8CliSkip && m9AuditSkip && m10GenExempt && m11CodexOwned;
+
+    t88Ok = t88aOk && t88bOk && t88cOk && t88dOk && t88eOk;
+    t88Detail = `a=${t88aOk}(rt=${t88aRoundTripOk},g=${t88aGuardsOk}) b=${t88bOk} c=${t88cOk}(cas=${casOk},sec=${secretsBlockedOk},zero=${zeroCreatedOnSecret}) d=${t88dOk}(cli=${cliOk},hud=${hudHelpersOk},cold=${COLD_CLI_EVENTS.size}) e=${t88eOk}(m=${[m1IgnoredScan, m2StateMarker, m3MapSkip, m4HygieneSkip, m5PlanningAllow, m6SafeRoot, m7Freshness, m8CliSkip, m9AuditSkip, m10GenExempt, m11CodexOwned].map((v) => (v ? 1 : 0)).join('')})`;
+  } catch (e) { /* fail open: capture T88 error detail */
+    t88Detail = e instanceof Error ? e.message : String(e);
+  }
+  return { ok: t88Ok, detail: t88Detail };
+}
+
+async function runT89Check({ ws, pluginRoot }) {
+  let t89Ok = false;
+  let t89Detail = '';
+  let stubServer = null;
+  let tmpVarDir = '';
+  const gitBase = (cwd, args) => execFileSync('git', [
+    '-c', 'user.name=Selftest',
+    '-c', 'user.email=selftest@example.com',
+    '-c', 'commit.gpgsign=false',
+    '-c', 'tag.gpgsign=false',
+    '-c', 'core.hooksPath=/dev/null',
+    ...args,
+  ], { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+
+  const startHttpStub = () => new Promise((resolve, reject) => {
+    const stats = { headHits: 0, apiHits: 0, lastApiHeaders: null };
+    const slowTimers = new Set();
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      if (u.pathname === '/releases/latest') {
+        stats.headHits += 1;
+        res.writeHead(302, { Location: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0' });
+        res.end();
+        return;
+      }
+      if (u.pathname === '/releases/latest-no-tag') {
+        stats.headHits += 1;
+        res.writeHead(302, { Location: 'https://github.com/Yomudogly/oh-my-agy/releases' });
+        res.end();
+        return;
+      }
+      if (u.pathname === '/releases/slow') {
+        stats.headHits += 1;
+        const t = setTimeout(() => {
+          slowTimers.delete(t);
+          if (!res.writableEnded) { res.writeHead(200); res.end(); }
+        }, 1500);
+        slowTimers.add(t);
+        res.on('close', () => { clearTimeout(t); slowTimers.delete(t); });
+        return;
+      }
+      if (u.pathname === '/api/releases/tags/v0.16.0') {
+        stats.apiHits += 1;
+        stats.lastApiHeaders = { ...req.headers };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          tag_name: 'v0.16.0',
+          name: 'oh-my-agy v0.16.0',
+          published_at: '2026-12-23T02:00:00Z',
+          html_url: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0',
+          body: '## Highlights\n- Shared Project Board\n- Self-Updater',
+        }));
+        return;
+      }
+      if (u.pathname === '/api/releases/tags/v0.16.9') {
+        stats.apiHits += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          tag_name: 'v0.16.9',
+          name: 'Oversize Release',
+          published_at: '2026-12-23T02:00:00Z',
+          html_url: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.9',
+          body: 'B'.repeat(200 * 1024),
+        }));
+        return;
+      }
+      if (u.pathname === '/api/releases/tags/v0.16.4' || u.pathname === '/api/releases/tags/v0.16.5' || u.pathname === '/api/releases/tags/v0.16.6') {
+        stats.apiHits += 1;
+        const lenMap = { '/api/releases/tags/v0.16.4': 131071, '/api/releases/tags/v0.16.5': 131072, '/api/releases/tags/v0.16.6': 131073 };
+        const verTag = u.pathname.split('/').pop();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          tag_name: verTag,
+          name: `Boundary ${verTag}`,
+          published_at: '2026-12-23T02:00:00Z',
+          html_url: `https://github.com/Yomudogly/oh-my-agy/releases/tag/${verTag}`,
+          body: 'X'.repeat(lenMap[u.pathname]),
+        }));
+        return;
+      }
+      if (u.pathname === '/api/releases/tags/v0.16.3') {
+        stats.apiHits += 1;
+        const futureEpoch = Math.floor(Date.now() / 1000) + 180;
+        res.writeHead(403, {
+          'Content-Type': 'application/json',
+          'X-RateLimit-Remaining': '59',
+          'X-RateLimit-Reset': String(futureEpoch),
+        });
+        res.end(JSON.stringify({ message: 'Forbidden resource' }));
+        return;
+      }
+      if (u.pathname === '/api/releases/tags/v0.16.8') {
+        stats.apiHits += 1;
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' });
+        res.end(JSON.stringify({ message: 'rate limit exceeded' }));
+        return;
+      }
+      if (u.pathname === '/api/releases/tags/v0.16.7') {
+        stats.apiHits += 1;
+        const futureEpoch = Math.floor(Date.now() / 1000) + 120;
+        res.writeHead(403, {
+          'Content-Type': 'application/json',
+          'X-RateLimit-Remaining': '0',
+          'X-RateLimit-Reset': String(futureEpoch),
+        });
+        res.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'not found' }));
+    });
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      resolve({
+        server: srv,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        stats,
+        close: () => new Promise((done) => {
+          for (const t of slowTimers) clearTimeout(t);
+          slowTimers.clear();
+          srv.close(() => done());
+        }),
+      });
+    });
+  });
+
+  const getClosedLocalUrl = () => new Promise((resolve, reject) => {
+    const s = http.createServer((_req, res) => { res.end(); });
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(`http://127.0.0.1:${port}/releases/latest`));
+    });
+  });
+
+  try {
+    const upd = await import('./omagy-update.mjs');
+    const {
+      MAX_RELEASE_NOTES_BYTES,
+      buildUpdateSnapshotSection,
+      checkLatestRelease,
+      classifyReloadBoundary,
+      collectSiblingHostBundleDrift,
+      compareSemver,
+      detectInstallTopology,
+      detectInstallTopologySyncFallback,
+      execGitSafeAsync,
+      executePluginUpdate,
+      fetchReleaseNotes,
+      handleUpdateHttpAction,
+      readUpdateCache,
+      readUpdateHistory,
+      readUpdateSettings,
+      resolveLogicalLaunchRoot,
+      writeUpdateCache,
+      writeUpdateHistory,
+      writeUpdateSettings,
+    } = upd;
+
+    const t89Root = path.join(ws, 't89-update');
+    fs.mkdirSync(t89Root, { recursive: true });
+    const cleanEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      if (/^(?:OMAGY_DISABLE_UPDATE_CHECK|OMAGY_SELFTEST|CI|DO_NOT_TRACK|OMAGY_BUNDLE_DIR|OMAGY_PLUGIN_ROOT|PLUGIN_ROOT|PLUGIN_DATA)$/i.test(k)) continue;
+      cleanEnv[k] = v;
+    }
+    stubServer = await startHttpStub();
+    const closedUrl = await getClosedLocalUrl();
+    const fileOriginRe = /^file:\/\//i;
+
+    // Seed a dedicated bare repo for T89a ls-remote fallback (v0.15.2, v0.16.0, prerelease v0.17.0-rc.1)
+    const t89aBare = path.join(t89Root, 't89a-bare.git');
+    const t89aSeed = path.join(t89Root, 't89a-seed');
+    fs.mkdirSync(t89aBare, { recursive: true });
+    fs.mkdirSync(t89aSeed, { recursive: true });
+    gitBase(t89aBare, ['init', '--bare']);
+    gitBase(t89aBare, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    gitBase(t89aSeed, ['init']);
+    gitBase(t89aSeed, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    writeJson(path.join(t89aSeed, 'plugin.json'), { name: 'oh-my-agy', version: '0.15.2' });
+    gitBase(t89aSeed, ['add', '.']);
+    gitBase(t89aSeed, ['commit', '-qm', 'v0.15.2']);
+    gitBase(t89aSeed, ['tag', 'v0.15.2']);
+    writeJson(path.join(t89aSeed, 'plugin.json'), { name: 'oh-my-agy', version: '0.16.0' });
+    gitBase(t89aSeed, ['add', '.']);
+    gitBase(t89aSeed, ['commit', '-qm', 'v0.16.0']);
+    gitBase(t89aSeed, ['tag', '-a', 'v0.16.0', '-m', 'Release 0.16.0']);
+    gitBase(t89aSeed, ['tag', 'v0.17.0-rc.1']);
+    const t89aBareUrl = pathToFileURL(t89aBare).href;
+    gitBase(t89aSeed, ['remote', 'add', 'origin', t89aBareUrl]);
+    gitBase(t89aSeed, ['push', '-q', 'origin', 'main', '--tags']);
+
+    const fakeInstalled = path.join(t89Root, 'installed-0152');
+    writeJson(path.join(fakeInstalled, 'plugin.json'), { name: 'oh-my-agy', version: '0.15.2' });
+
+    // T89a: SemVer edge cases + HEAD 302 + TTL cache + ls-remote fallback skipping prerelease + offline/timeout
+    const semverOk = compareSemver('0.16.0', '0.15.2') === 1
+      && compareSemver('1.0.0', '0.99.9') === 1
+      && compareSemver('0.15.2', '0.16.0') === -1
+      && compareSemver('0.16.0', '0.16.0') === 0
+      && compareSemver('v0.16.0', '0.16.0') === 0
+      && compareSemver('0.16.0-rc.1', '0.16.0') === null
+      && compareSemver('invalid', '0.16.0') === null
+      && compareSemver('', '0.16.0') === null
+      && compareSemver(null, '0.16.0') === null;
+
+    const t89aData = path.join(t89Root, 't89a-data');
+    const chk302 = await checkLatestRelease({
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89aData,
+      env: cleanEnv,
+      releaseLatestUrl: `${stubServer.baseUrl}/releases/latest`,
+    });
+    const headAfter302 = stubServer.stats.headHits;
+    const apiAfter302 = stubServer.stats.apiHits;
+    const chkCache = await checkLatestRelease({
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89aData,
+      env: cleanEnv,
+      releaseLatestUrl: `${stubServer.baseUrl}/releases/latest`,
+    });
+    const headAfterCache = stubServer.stats.headHits;
+    const chkFallback = await checkLatestRelease({
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89aData,
+      env: cleanEnv,
+      force: true,
+      releaseLatestUrl: `${stubServer.baseUrl}/releases/latest-no-tag`,
+      gitOrigin: t89aBareUrl,
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+    });
+    const chkRefused = await checkLatestRelease({
+      pluginRoot: fakeInstalled,
+      pluginDataDir: path.join(t89Root, 't89a-offline-data'),
+      env: cleanEnv,
+      force: true,
+      releaseLatestUrl: closedUrl,
+      timeoutMs: 1000,
+    });
+    const chkTimeout = await checkLatestRelease({
+      pluginRoot: fakeInstalled,
+      pluginDataDir: path.join(t89Root, 't89a-timeout-data'),
+      env: cleanEnv,
+      force: true,
+      releaseLatestUrl: `${stubServer.baseUrl}/releases/slow`,
+      timeoutMs: 120,
+    });
+    const t89aOk = Boolean(
+      semverOk
+      && chk302.ok && chk302.latestVersion === '0.16.0' && chk302.updateAvailable === true && chk302.source === 'github-302'
+      && headAfter302 === 1 && apiAfter302 === 0
+      && chkCache.ok && chkCache.source === 'cache' && headAfterCache === 1
+      && chkFallback.ok && chkFallback.latestVersion === '0.16.0' && chkFallback.source === 'git-ls-remote'
+      && chkRefused.ok && chkRefused.offline === true && Boolean(chkRefused.lastError)
+      && chkTimeout.ok && chkTimeout.offline === true && Boolean(chkTimeout.lastError),
+    );
+
+    // T89b: On-demand release notes, >128KB cap, 429/403 rate-limit persistence, 4 kill-switches, 0o600 PLUGIN_DATA
+    const t89bData = path.join(t89Root, 't89b-data');
+    const t89bAbsent = path.join(t89Root, 't89b-absent');
+    const notesApiBase = `${stubServer.baseUrl}/api/releases/tags/`;
+    const notesOkRes = await fetchReleaseNotes('0.16.0', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const hdrs = stubServer.stats.lastApiHeaders || {};
+    const notesHdrsOk = String(hdrs['user-agent'] || '').startsWith('oh-my-agy/0.15.2')
+      && hdrs.accept === 'application/vnd.github+json'
+      && hdrs['x-github-api-version'] === '2026-03-10';
+    const apiHitsBeforeInvalid = stubServer.stats.apiHits;
+    const notesBad1 = await fetchReleaseNotes('v0.16.0', { pluginRoot: fakeInstalled, pluginDataDir: t89bData, releaseNotesApiBase: notesApiBase });
+    const notesBad2 = await fetchReleaseNotes('0.16.0-rc.1', { pluginRoot: fakeInstalled, pluginDataDir: t89bData, releaseNotesApiBase: notesApiBase });
+    const apiHitsAfterInvalid = stubServer.stats.apiHits;
+    const notesBig = await fetchReleaseNotes('0.16.9', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const notesLimMinus1 = await fetchReleaseNotes('0.16.4', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const notesLimExact = await fetchReleaseNotes('0.16.5', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const notesLimPlus1 = await fetchReleaseNotes('0.16.6', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const notes429 = await fetchReleaseNotes('0.16.8', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const cacheAfter429 = readUpdateCache(t89bData, cleanEnv);
+    const notes403 = await fetchReleaseNotes('0.16.7', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const cacheAfter403 = readUpdateCache(t89bData, cleanEnv);
+    const t89bNonRlData = path.join(t89Root, 't89b-nonrl-data');
+    writeUpdateCache(t89bNonRlData, { latestVersion: '0.16.0', source: 'github-302', rateLimitResetAt: null }, cleanEnv);
+    const notes403NonRl = await fetchReleaseNotes('0.16.3', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bNonRlData,
+      env: cleanEnv,
+      releaseNotesApiBase: notesApiBase,
+    });
+    const cacheAfter403NonRl = readUpdateCache(t89bNonRlData, cleanEnv);
+
+    const headBeforeKill = stubServer.stats.headHits;
+    const killSwitchVars = [
+      ['OMAGY_DISABLE_UPDATE_CHECK', '1'],
+      ['CI', 'true'],
+      ['OMAGY_SELFTEST', '1'],
+      ['DO_NOT_TRACK', '1'],
+    ];
+    let killSwitchesOk = true;
+    for (const [k, v] of killSwitchVars) {
+      const r = await checkLatestRelease({
+        pluginRoot: fakeInstalled,
+        pluginDataDir: t89bAbsent,
+        env: { ...cleanEnv, [k]: v },
+        releaseLatestUrl: `${stubServer.baseUrl}/releases/latest`,
+      });
+      if (!r.ok || !r.skipped || r.source !== 'skipped' || r.disabledReason !== k) {
+        killSwitchesOk = false;
+        break;
+      }
+    }
+    const zeroKillHits = stubServer.stats.headHits === headBeforeKill;
+
+    const absentZeroMut = readUpdateCache(t89bAbsent, cleanEnv) === null
+      && readUpdateHistory(t89bAbsent, cleanEnv) === null
+      && readUpdateSettings(t89bAbsent, cleanEnv).autoCheckOnRestart === true
+      && !fs.existsSync(t89bAbsent);
+    writeUpdateCache(t89bData, { latestVersion: '0.16.0', source: 'github-302' }, cleanEnv);
+    writeUpdateSettings(t89bData, { autoCheckOnRestart: false }, cleanEnv);
+    writeUpdateHistory(t89bData, { lastUpdate: { fromVersion: '0.15.2', toVersion: '0.16.0', rolledBack: false } }, cleanEnv);
+    const mode600Ok = process.platform === 'win32' || ['update-cache.json', 'update-settings.json', 'update-history.json'].every((f) => {
+      const m = fs.statSync(path.join(t89bData, f)).mode & 0o777;
+      return m === 0o600;
+    });
+    // fetchReleaseNotes security: RELEASE_TAG_URL_RE host rejection & redirect: 'manual'
+    let capturedRedirectOpt = '';
+    const notesEvilHost = await fetchReleaseNotes('0.16.0', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      fetchImpl: async (_u, init) => {
+        capturedRedirectOpt = String(init?.redirect || '');
+        return new Response(JSON.stringify({
+          tag_name: 'v0.16.0',
+          name: 'Release v0.16.0',
+          html_url: 'https://evil.example/phish/v0.16.0',
+          body: 'Safe body',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const notesEvilRedirect = await fetchReleaseNotes('0.16.0', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/api/leak' } }),
+    });
+    let safeRedirectHops = 0;
+    const notesSafeRedirect = await fetchReleaseNotes('0.16.0', {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: t89bData,
+      env: cleanEnv,
+      fetchImpl: async (u) => {
+        safeRedirectHops += 1;
+        if (safeRedirectHops === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://api.github.com/repos/Yomudogly/oh-my-agy/releases/tags/v0.16.0?canonical=1' },
+          });
+        }
+        return new Response(JSON.stringify({
+          tag_name: 'v0.16.0',
+          name: 'Release v0.16.0',
+          html_url: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0',
+          body: `Followed ${String(u)}`,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const notesSecOk = Boolean(
+      capturedRedirectOpt === 'manual'
+      && notesEvilHost.ok
+      && notesEvilHost.releaseUrl === 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0'
+      && !notesEvilRedirect.ok && notesEvilRedirect.status === 302 && notesEvilRedirect.error === 'unexpected_redirect_302'
+      && notesSafeRedirect.ok && safeRedirectHops === 2,
+    );
+
+    const t89bOk = Boolean(
+      notesOkRes.ok && notesOkRes.version === '0.16.0' && notesOkRes.truncated === false && notesOkRes.body.includes('Self-Updater')
+      && notesHdrsOk
+      && notesSecOk
+      && !notesBad1.ok && notesBad1.status === 400 && notesBad1.error === 'invalid_version'
+      && !notesBad2.ok && notesBad2.status === 400 && apiHitsAfterInvalid === apiHitsBeforeInvalid
+      && notesBig.ok && notesBig.truncated === true && Buffer.byteLength(notesBig.body, 'utf8') <= MAX_RELEASE_NOTES_BYTES
+      && notesLimMinus1.ok && notesLimMinus1.truncated === false && Buffer.byteLength(notesLimMinus1.body, 'utf8') === 131071
+      && notesLimExact.ok && notesLimExact.truncated === false && Buffer.byteLength(notesLimExact.body, 'utf8') === 131072
+      && notesLimPlus1.ok && notesLimPlus1.truncated === true && Buffer.byteLength(notesLimPlus1.body, 'utf8') === 131072
+      && !notes429.ok && notes429.status === 429 && notes429.rateLimited === true && notes429.retryAfterSec === 60 && Boolean(cacheAfter429?.rateLimitResetAt)
+      && !notes403.ok && notes403.status === 429 && notes403.rateLimited === true && notes403.retryAfterSec > 0 && Boolean(cacheAfter403?.rateLimitResetAt)
+      && !notes403NonRl.ok && notes403NonRl.status === 403 && notes403NonRl.rateLimited === false && cacheAfter403NonRl?.rateLimitResetAt === null
+      && killSwitchesOk && zeroKillHits
+      && absentZeroMut && mode600Ok && readUpdateSettings(t89bData, cleanEnv).autoCheckOnRestart === false,
+    );
+
+    // T89c: Bare remote with v0.15.2, annotated v0.16.0, corrupt v0.16.1 + all 6 topologies + rollbacks
+    const t89cBare = path.join(t89Root, 't89c-bare.git');
+    const t89cSeed = path.join(t89Root, 't89c-seed');
+    fs.mkdirSync(t89cBare, { recursive: true });
+    fs.mkdirSync(t89cSeed, { recursive: true });
+    gitBase(t89cBare, ['init', '--bare']);
+    gitBase(t89cBare, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    gitBase(t89cSeed, ['init']);
+    gitBase(t89cSeed, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    fs.mkdirSync(path.join(t89cSeed, 'sidecars', 'hud'), { recursive: true });
+    fs.mkdirSync(path.join(t89cSeed, 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(t89cSeed, 'skills', 'board'), { recursive: true });
+    writeJson(path.join(t89cSeed, 'plugin.json'), { name: 'oh-my-agy', version: '0.15.2' });
+    fs.writeFileSync(path.join(t89cSeed, 'sidecars', 'hud', 'main.mjs'), 'export const V = "0.15.2";\n', 'utf8');
+    fs.writeFileSync(path.join(t89cSeed, 'hooks', 'omagy-hook.mjs'), 'export const H = "0.15.2";\n', 'utf8');
+    fs.writeFileSync(path.join(t89cSeed, 'skills', 'board', 'SKILL.md'), '# Board v0.15.2\n', 'utf8');
+    gitBase(t89cSeed, ['add', '.']);
+    gitBase(t89cSeed, ['commit', '-qm', 'v0.15.2']);
+    gitBase(t89cSeed, ['tag', 'v0.15.2']);
+    const t89cBareUrl = pathToFileURL(t89cBare).href;
+    gitBase(t89cSeed, ['remote', 'add', 'origin', t89cBareUrl]);
+    gitBase(t89cSeed, ['push', '-q', 'origin', 'main', '--tags']);
+
+    const cloneAt0152 = (dest, extraArgs = []) => {
+      gitBase(t89Root, ['clone', '-q', ...extraArgs, t89cBareUrl, dest]);
+      return dest;
+    };
+    const cloneMain = cloneAt0152(path.join(t89Root, 'clone-main'));
+    const cloneShallow = cloneAt0152(path.join(t89Root, 'clone-shallow'), ['--depth=1', '--branch', 'main']);
+    const cloneDetached = cloneAt0152(path.join(t89Root, 'clone-detached'));
+    gitBase(cloneDetached, ['checkout', '-q', '--detach', 'v0.15.2']);
+    const cloneDiverged = cloneAt0152(path.join(t89Root, 'clone-diverged'));
+    fs.writeFileSync(path.join(cloneDiverged, 'local-only.txt'), 'diverged commit\n', 'utf8');
+    gitBase(cloneDiverged, ['add', 'local-only.txt']);
+    gitBase(cloneDiverged, ['commit', '-qm', 'local diverged commit']);
+    const cloneDirty = cloneAt0152(path.join(t89Root, 'clone-dirty'));
+    fs.writeFileSync(path.join(cloneDirty, 'untracked.tmp'), 'dirty\n', 'utf8');
+    const cloneNonMain = cloneAt0152(path.join(t89Root, 'clone-non-main'));
+    gitBase(cloneNonMain, ['checkout', '-q', '-b', 'feature-x']);
+    const cloneBlocks = cloneAt0152(path.join(t89Root, 'clone-blocks'));
+    const cloneLock = cloneAt0152(path.join(t89Root, 'clone-lock'));
+    const cloneRogueOrigin = cloneAt0152(path.join(t89Root, 'clone-rogue'));
+    gitBase(cloneRogueOrigin, ['remote', 'set-url', 'origin', 'https://github.com/evil-fork/oh-my-agy.git']);
+
+    // Un-canonicalized os.tmpdir() clone for macOS /var -> /private/var non-false-positive verification
+    tmpVarDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-t89-var-'));
+    const tmpVarClone = path.join(tmpVarDir, 'clean-clone');
+    gitBase(tmpVarDir, ['clone', '-q', t89cBareUrl, tmpVarClone]);
+
+    // Now publish annotated v0.16.0 and corrupt v0.16.1 to bare remote
+    writeJson(path.join(t89cSeed, 'plugin.json'), { name: 'oh-my-agy', version: '0.16.0' });
+    fs.writeFileSync(path.join(t89cSeed, 'sidecars', 'hud', 'main.mjs'), 'export const V = "0.16.0";\n', 'utf8');
+    gitBase(t89cSeed, ['add', '.']);
+    gitBase(t89cSeed, ['commit', '-qm', 'v0.16.0']);
+    gitBase(t89cSeed, ['tag', '-a', 'v0.16.0', '-m', 'Annotated release v0.16.0']);
+    fs.writeFileSync(path.join(t89cSeed, 'plugin.json'), '{ "name": "oh-my-agy", BROKEN JSON', 'utf8');
+    gitBase(t89cSeed, ['add', '.']);
+    gitBase(t89cSeed, ['commit', '-qm', 'corrupt v0.16.1']);
+    gitBase(t89cSeed, ['tag', 'v0.16.1']);
+    gitBase(t89cSeed, ['push', '-q', 'origin', 'main', '--tags']);
+
+    const blocksHeadBefore = gitBase(cloneBlocks, ['rev-parse', 'HEAD']).trim();
+
+    // 1. Production file:// rejection (default allowFileProtocol: false + default OFFICIAL_ORIGIN_RE)
+    const prodGitBlock = await execGitSafeAsync(['ls-remote', '--tags', t89cBareUrl], { cwd: cloneBlocks, env: cleanEnv });
+    const prodUpdOriginBlock = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      pluginDataDir: path.join(t89Root, 'd-prod1'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      env: cleanEnv,
+    });
+    const prodUpdProtoBlock = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      pluginDataDir: path.join(t89Root, 'd-prod2'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      env: cleanEnv,
+    });
+    const prodFileBlockedOk = Boolean(
+      !prodGitBlock.ok
+      && prodGitBlock.gitArgs.includes('protocol.file.allow=never')
+      && /transport\s+'file'\s+not\s+allowed|protocol\.file\.allow/i.test(prodGitBlock.stderr)
+      && !prodUpdOriginBlock.ok && prodUpdOriginBlock.status === 403 && prodUpdOriginBlock.error === 'forbidden_origin_url'
+      && !prodUpdProtoBlock.ok && prodUpdProtoBlock.status === 403 && prodUpdProtoBlock.error === 'forbidden_origin_url'
+      && gitBase(cloneBlocks, ['rev-parse', 'HEAD']).trim() === blocksHeadBefore,
+    );
+
+    // 2. Clean main, shallow --depth=1, and detached v0.15.2 all update to annotated v0.16.0
+    let beforeSpy = 0;
+    let afterSpy = 0;
+    const updMain = await executePluginUpdate({
+      pluginRoot: cloneMain,
+      pluginDataDir: path.join(t89Root, 'd-main'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+      beforeMutate: async () => {
+        beforeSpy += 1;
+        return async () => { afterSpy += 1; };
+      },
+    });
+    const updShallow = await executePluginUpdate({
+      pluginRoot: cloneShallow,
+      pluginDataDir: path.join(t89Root, 'd-shallow'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const topoDetBefore = await detectInstallTopology(cloneDetached, {
+      argv1: path.join(cloneDetached, 'sidecars', 'hud', 'main.mjs'),
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const updDetached = await executePluginUpdate({
+      pluginRoot: cloneDetached,
+      pluginDataDir: path.join(t89Root, 'd-detached'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const cleanUpdatesOk = Boolean(
+      updMain.ok && updMain.previousVersion === '0.15.2' && updMain.newVersion === '0.16.0'
+      && beforeSpy === 1 && afterSpy === 1
+      && updMain.changedFiles.includes('sidecars/hud/main.mjs')
+      && updMain.reloadBoundary === 'hud-or-mcp' && updMain.reloadRequired === true
+      && readJson(path.join(cloneMain, 'plugin.json'))?.version === '0.16.0'
+      && gitBase(cloneMain, ['symbolic-ref', '--short', 'HEAD']).trim() === 'main'
+      && updShallow.ok && updShallow.newVersion === '0.16.0'
+      && readJson(path.join(cloneShallow, 'plugin.json'))?.version === '0.16.0'
+      && topoDetBefore.topology === 'git-clone-clean' && topoDetBefore.canSelfUpdate === true && topoDetBefore.git.detached === true && topoDetBefore.git.headTag === 'v0.15.2'
+      && updDetached.ok && updDetached.newVersion === '0.16.0'
+      && readJson(path.join(cloneDetached, 'plugin.json'))?.version === '0.16.0'
+      && !(await execGitSafeAsync(['symbolic-ref', '--short', '-q', 'HEAD'], { cwd: cloneDetached, readOnly: true, env: cleanEnv })).ok,
+    );
+
+    // 3. Diverged named branch -> 409 non_fast_forward (stays on main, never detaches)
+    const divHeadBefore = gitBase(cloneDiverged, ['rev-parse', 'HEAD']).trim();
+    const updDiv = await executePluginUpdate({
+      pluginRoot: cloneDiverged,
+      pluginDataDir: path.join(t89Root, 'd-div'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const divergedOk = Boolean(
+      !updDiv.ok && updDiv.status === 409 && updDiv.error === 'non_fast_forward'
+      && gitBase(cloneDiverged, ['rev-parse', 'HEAD']).trim() === divHeadBefore
+      && gitBase(cloneDiverged, ['symbolic-ref', '--short', 'HEAD']).trim() === 'main'
+      && fs.existsSync(path.join(cloneDiverged, 'local-only.txt')),
+    );
+
+    // 4. All blocked topologies mutate 0 bytes + macOS /var non-false-positive
+    const updDirty = await executePluginUpdate({
+      pluginRoot: cloneDirty,
+      pluginDataDir: path.join(t89Root, 'd-dirty'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const updNonMain = await executePluginUpdate({
+      pluginRoot: cloneNonMain,
+      pluginDataDir: path.join(t89Root, 'd-nonmain'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const updActiveWs = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      pluginDataDir: path.join(t89Root, 'd-activews'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      activeWorkspaces: [cloneBlocks],
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const updActiveSubdirWs = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      pluginDataDir: path.join(t89Root, 'd-activews-sub'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      activeWorkspaces: [path.join(cloneBlocks, 'sidecars', 'hud')],
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const nonGitDir = path.join(t89Root, 'non-git-install');
+    writeJson(path.join(nonGitDir, 'plugin.json'), { name: 'oh-my-agy', version: '0.15.2' });
+    const updNonGit = await executePluginUpdate({
+      pluginRoot: nonGitDir,
+      pluginDataDir: path.join(t89Root, 'd-nongit'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      env: cleanEnv,
+    });
+    const updRogue = await executePluginUpdate({
+      pluginRoot: cloneRogueOrigin,
+      pluginDataDir: path.join(t89Root, 'd-rogue'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      env: cleanEnv,
+    });
+    const updDowngrade1 = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      pluginDataDir: path.join(t89Root, 'd-dg1'),
+      confirm: true,
+      targetVersion: '0.15.1',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const updDowngrade2 = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      pluginDataDir: path.join(t89Root, 'd-dg2'),
+      confirm: true,
+      targetVersion: '0.15.2',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const updNoConfirm = await executePluginUpdate({
+      pluginRoot: cloneBlocks,
+      confirm: false,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+
+    // dev-symlink (both argv1 shapes + PLUGIN_ROOT) & copied-host-bundle (copy + --symlink, both argv1 shapes)
+    const devSymLink = path.join(t89Root, 'dev-symlink-root');
+    const copyBundleDir = path.join(t89Root, 'copy-host-bundle');
+    const symBundleDir = path.join(t89Root, 'symlink-host-bundle');
+    fs.mkdirSync(path.join(copyBundleDir, 'sidecars', 'hud'), { recursive: true });
+    fs.mkdirSync(path.join(copyBundleDir, 'hooks'), { recursive: true });
+    writeJson(path.join(copyBundleDir, 'plugin.json'), { name: 'oh-my-agy', version: '0.15.2' });
+    writeJson(path.join(copyBundleDir, 'host-bundle.json'), { host: 'claude', mode: 'copy', sourceVersion: '0.15.2' });
+    fs.writeFileSync(path.join(copyBundleDir, 'sidecars', 'hud', 'main.mjs'), '// copy\n', 'utf8');
+    fs.writeFileSync(path.join(copyBundleDir, 'hooks', 'omagy-hook.mjs'), '// copy\n', 'utf8');
+
+    const topoCopyHud = await detectInstallTopology(copyBundleDir, {
+      argv1: path.join(copyBundleDir, 'sidecars', 'hud', 'main.mjs'),
+      env: cleanEnv,
+    });
+    const topoCopyHook = await detectInstallTopology(copyBundleDir, {
+      argv1: path.join(copyBundleDir, 'hooks', 'omagy-hook.mjs'),
+      env: cleanEnv,
+    });
+    const updCopyBundle = await executePluginUpdate({
+      pluginRoot: copyBundleDir,
+      argv1: path.join(copyBundleDir, 'hooks', 'omagy-hook.mjs'),
+      confirm: true,
+      targetVersion: '0.16.0',
+      env: cleanEnv,
+    });
+
+    let symlinksTestedOk = true;
+    try {
+      fs.symlinkSync(cloneBlocks, devSymLink, 'dir');
+      fs.mkdirSync(path.join(symBundleDir, 'hooks'), { recursive: true });
+      writeJson(path.join(symBundleDir, 'host-bundle.json'), { host: 'codex', mode: 'symlink', sourceVersion: '0.15.2', pluginRoot: cloneBlocks });
+      fs.symlinkSync(path.join(cloneBlocks, 'sidecars'), path.join(symBundleDir, 'sidecars'), 'dir');
+      fs.symlinkSync(path.join(cloneBlocks, 'hooks', 'omagy-hook.mjs'), path.join(symBundleDir, 'hooks', 'omagy-hook.mjs'), 'file');
+
+      const lrHud = resolveLogicalLaunchRoot(path.join(devSymLink, 'sidecars', 'hud', 'main.mjs'), cleanEnv);
+      const lrHook = resolveLogicalLaunchRoot(path.join(devSymLink, 'hooks', 'omagy-hook.mjs'), cleanEnv);
+      const topoDevHud = await detectInstallTopology(cloneBlocks, {
+        argv1: path.join(devSymLink, 'sidecars', 'hud', 'main.mjs'),
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+        env: cleanEnv,
+      });
+      const topoDevHook = await detectInstallTopology(cloneBlocks, {
+        argv1: path.join(devSymLink, 'hooks', 'omagy-hook.mjs'),
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+        env: cleanEnv,
+      });
+      const topoDevEnv = await detectInstallTopology(cloneBlocks, {
+        env: { ...cleanEnv, PLUGIN_ROOT: devSymLink },
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+      });
+      const updDevSym = await executePluginUpdate({
+        pluginRoot: cloneBlocks,
+        argv1: path.join(devSymLink, 'hooks', 'omagy-hook.mjs'),
+        confirm: true,
+        targetVersion: '0.16.0',
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+        env: cleanEnv,
+      });
+      const topoSymBundleHud = await detectInstallTopology(cloneBlocks, {
+        argv1: path.join(symBundleDir, 'sidecars', 'hud', 'main.mjs'),
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+        env: cleanEnv,
+      });
+      const topoSymBundleHook = await detectInstallTopology(cloneBlocks, {
+        argv1: path.join(symBundleDir, 'hooks', 'omagy-hook.mjs'),
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+        env: cleanEnv,
+      });
+      const updSymBundle = await executePluginUpdate({
+        pluginRoot: cloneBlocks,
+        argv1: path.join(symBundleDir, 'sidecars', 'hud', 'main.mjs'),
+        confirm: true,
+        targetVersion: '0.16.0',
+        originAllowlistRe: fileOriginRe,
+        allowFileProtocol: true,
+        env: cleanEnv,
+      });
+      symlinksTestedOk = Boolean(
+        lrHud === path.resolve(devSymLink) && lrHook === path.resolve(devSymLink)
+        && topoDevHud.topology === 'dev-symlink' && !topoDevHud.canSelfUpdate
+        && topoDevHook.topology === 'dev-symlink' && !topoDevHook.canSelfUpdate
+        && topoDevEnv.topology === 'dev-symlink' && !topoDevEnv.canSelfUpdate
+        && !updDevSym.ok && updDevSym.status === 409 && updDevSym.error === 'topology_blocked'
+        && topoSymBundleHud.topology === 'copied-host-bundle' && !topoSymBundleHud.canSelfUpdate
+        && topoSymBundleHook.topology === 'copied-host-bundle' && !topoSymBundleHook.canSelfUpdate
+        && !updSymBundle.ok && updSymBundle.status === 409 && updSymBundle.error === 'topology_blocked',
+      );
+    } catch { /* fail open: skip symlink fixture assertions only when OS blocks symlinks */
+      symlinksTestedOk = process.platform === 'win32';
+    }
+
+    // macOS /var -> /private/var non-false-positive (un-canonicalized os.tmpdir() path, both argv1 shapes)
+    const topoVarHud = await detectInstallTopology(tmpVarClone, {
+      argv1: path.join(tmpVarClone, 'sidecars', 'hud', 'main.mjs'),
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const topoVarHook = await detectInstallTopology(tmpVarClone, {
+      argv1: path.join(tmpVarClone, 'hooks', 'omagy-hook.mjs'),
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const varNonFalsePositiveOk = topoVarHud.topology === 'git-clone-clean' && topoVarHud.canSelfUpdate === true
+      && topoVarHook.topology === 'git-clone-clean' && topoVarHook.canSelfUpdate === true;
+
+    // Concurrent lock -> 409 update_in_progress + pre-mutation update-history.json checkpoint visible inside beforeMutate
+    const lockDataDir = path.join(t89Root, 'd-lock');
+    const lockShaBefore = gitBase(cloneLock, ['rev-parse', 'HEAD']).trim();
+    let historyInsideBeforeMutate = null;
+    let releaseLock = null;
+    let enteredBeforeMutate = null;
+    const enteredPromise = new Promise((r) => { enteredBeforeMutate = r; });
+    const lockBarrier = new Promise((r) => { releaseLock = r; });
+    const lockFirstPromise = executePluginUpdate({
+      pluginRoot: cloneLock,
+      pluginDataDir: lockDataDir,
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+      beforeMutate: async () => {
+        historyInsideBeforeMutate = readUpdateHistory(lockDataDir, cleanEnv);
+        enteredBeforeMutate();
+        await lockBarrier;
+      },
+    });
+    await enteredPromise;
+    const lockSecond = await executePluginUpdate({
+      pluginRoot: cloneLock,
+      pluginDataDir: lockDataDir,
+      confirm: true,
+      targetVersion: '0.16.0',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    releaseLock();
+    const lockFirst = await lockFirstPromise;
+    const historyAfterLockUpd = readUpdateHistory(lockDataDir, cleanEnv);
+    const concurrentLockOk = Boolean(
+      !lockSecond.ok && lockSecond.status === 409 && lockSecond.error === 'update_in_progress'
+      && lockFirst.ok && lockFirst.newVersion === '0.16.0'
+      && historyInsideBeforeMutate?.lastUpdate?.inProgress === true
+      && historyInsideBeforeMutate?.lastUpdate?.previousSha === lockShaBefore
+      && historyInsideBeforeMutate?.lastUpdate?.newSha === null
+      && typeof historyInsideBeforeMutate?.lastUpdate?.startedAt === 'string'
+      && historyAfterLockUpd?.lastUpdate?.inProgress === false
+      && historyAfterLockUpd?.lastUpdate?.newSha === lockFirst.newSha,
+    );
+
+    const blocksOk = Boolean(
+      !updDirty.ok && updDirty.status === 409 && updDirty.topology === 'git-clone-dirty'
+      && !updNonMain.ok && updNonMain.status === 409 && updNonMain.blockedReason === 'non_main_branch'
+      && !updActiveWs.ok && updActiveWs.status === 409 && updActiveWs.topology === 'active-workspace-is-plugin'
+      && !updActiveSubdirWs.ok && updActiveSubdirWs.status === 409 && updActiveSubdirWs.topology === 'active-workspace-is-plugin'
+      && !updNonGit.ok && updNonGit.status === 409 && updNonGit.topology === 'non-git-managed'
+      && !updRogue.ok && updRogue.status === 403 && updRogue.error === 'forbidden_origin_url'
+      && !updDowngrade1.ok && updDowngrade1.status === 409 && updDowngrade1.error === 'downgrade_blocked'
+      && !updDowngrade2.ok && updDowngrade2.status === 409 && updDowngrade2.error === 'downgrade_blocked'
+      && !updNoConfirm.ok && updNoConfirm.status === 400 && updNoConfirm.error === 'confirmation_required'
+      && topoCopyHud.topology === 'copied-host-bundle' && topoCopyHook.topology === 'copied-host-bundle'
+      && !updCopyBundle.ok && updCopyBundle.status === 409 && updCopyBundle.error === 'topology_blocked'
+      && symlinksTestedOk && varNonFalsePositiveOk && concurrentLockOk
+      && gitBase(cloneBlocks, ['rev-parse', 'HEAD']).trim() === blocksHeadBefore,
+    );
+
+    // 5. Corrupt v0.16.1 automatic rollback on BOTH named branch (main) AND detached HEAD
+    const rbMainShaBefore = gitBase(cloneMain, ['rev-parse', 'HEAD']).trim();
+    const rbMainData = path.join(t89Root, 'd-rb-main');
+    const rbMainRes = await executePluginUpdate({
+      pluginRoot: cloneMain,
+      pluginDataDir: rbMainData,
+      confirm: true,
+      targetVersion: '0.16.1',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const rbDetShaBefore = gitBase(cloneDetached, ['rev-parse', 'HEAD']).trim();
+    const rbDetData = path.join(t89Root, 'd-rb-det');
+    const rbDetRes = await executePluginUpdate({
+      pluginRoot: cloneDetached,
+      pluginDataDir: rbDetData,
+      confirm: true,
+      targetVersion: '0.16.1',
+      originAllowlistRe: fileOriginRe,
+      allowFileProtocol: true,
+      env: cleanEnv,
+    });
+    const rollbackOk = Boolean(
+      !rbMainRes.ok && rbMainRes.status === 500 && rbMainRes.error === 'post_update_validation_failed'
+      && rbMainRes.rolledBack === true && rbMainRes.previousSha === rbMainShaBefore
+      && gitBase(cloneMain, ['rev-parse', 'HEAD']).trim() === rbMainShaBefore
+      && gitBase(cloneMain, ['symbolic-ref', '--short', 'HEAD']).trim() === 'main'
+      && readJson(path.join(cloneMain, 'plugin.json'))?.version === '0.16.0'
+      && readUpdateHistory(rbMainData, cleanEnv)?.lastUpdate?.rolledBack === true
+      && !rbDetRes.ok && rbDetRes.status === 500 && rbDetRes.error === 'post_update_validation_failed'
+      && rbDetRes.rolledBack === true && rbDetRes.previousSha === rbDetShaBefore
+      && gitBase(cloneDetached, ['rev-parse', 'HEAD']).trim() === rbDetShaBefore
+      && !(await execGitSafeAsync(['symbolic-ref', '--short', '-q', 'HEAD'], { cwd: cloneDetached, readOnly: true, env: cleanEnv })).ok
+      && readJson(path.join(cloneDetached, 'plugin.json'))?.version === '0.16.0'
+      && readUpdateHistory(rbDetData, cleanEnv)?.lastUpdate?.rolledBack === true,
+    );
+    const t89cOk = prodFileBlockedOk && cleanUpdatesOk && divergedOk && blocksOk && rollbackOk;
+
+    // T89d: classifyReloadBoundary + injectable collectSiblingHostBundleDrift + HUD offload + offline CLI
+    const rbNone = classifyReloadBoundary([]);
+    const rbSkills = classifyReloadBoundary(['skills/board/SKILL.md', 'sidecars/hud/ui.mjs']);
+    const rbHooks = classifyReloadBoundary(['hooks/omagy-board.mjs', 'skills/board/SKILL.md']);
+    const rbHud = classifyReloadBoundary(['sidecars/hud/main.mjs']);
+    const rbMcp = classifyReloadBoundary(['mcp/server.mjs']);
+    const rbPkg = classifyReloadBoundary(['plugin.json']);
+    const boundaryOk = Boolean(
+      rbNone.reloadBoundary === 'none' && !rbNone.reloadRequired
+      && rbSkills.reloadBoundary === 'skills' && !rbSkills.reloadRequired
+      && rbHooks.reloadBoundary === 'hooks' && !rbHooks.reloadRequired
+      && rbHud.reloadBoundary === 'hud-or-mcp' && rbHud.reloadRequired
+      && rbHud.reloadInstructions.includes('customization://oh-my-agy')
+      && !rbHud.reloadInstructions.includes('Plugin Settings')
+      && rbMcp.reloadBoundary === 'hud-or-mcp' && rbMcp.reloadRequired
+      && rbPkg.reloadBoundary === 'hud-or-mcp' && rbPkg.reloadRequired,
+    );
+
+    const driftCanon = path.join(t89Root, 'drift-canon');
+    const driftClaude = path.join(t89Root, 'drift-claude');
+    const driftCodex = path.join(t89Root, 'drift-codex');
+    const driftCodexCache = path.join(t89Root, 'drift-codex-cache');
+    writeJson(path.join(driftCanon, 'plugin.json'), { name: 'oh-my-agy', version: '0.16.0' });
+    writeJson(path.join(driftClaude, 'plugins', 'oh-my-agy', 'host-bundle.json'), { host: 'claude', sourceVersion: '0.15.2', pluginRoot: driftCanon });
+    writeJson(path.join(driftCodex, 'plugins', 'oh-my-agy', 'host-bundle.json'), { host: 'codex', sourceVersion: '0.15.2', pluginRoot: driftCanon });
+    writeJson(path.join(driftCodexCache, 'oh-my-agy-local', 'oh-my-agy', 'host-bundle.json'), { host: 'codex', sourceVersion: '0.16.0', pluginRoot: driftCanon });
+    const drifted = collectSiblingHostBundleDrift(driftCanon, {
+      claudeConfigDir: driftClaude,
+      codexHome: driftCodex,
+      codexCacheDir: driftCodexCache,
+      workspaceDirs: [],
+    });
+    const driftCodexVerCache = path.join(t89Root, 'drift-codex-ver-cache');
+    writeJson(path.join(driftCodexVerCache, 'oh-my-agy-local', 'oh-my-agy', '0.15.2', 'host-bundle.json'), {
+      host: 'codex',
+      sourceVersion: '0.15.2',
+      pluginRoot: driftCanon,
+    });
+    const driftedVerCache = collectSiblingHostBundleDrift(driftCanon, {
+      codexCacheDir: driftCodexVerCache,
+      workspaceDirs: [],
+    });
+    // Both primary ~/.codex/plugins/oh-my-agy AND versioned cache dir drifted -> deduplicates to 1 codex entry preferring primary
+    const driftCodexDupHome = path.join(t89Root, 'drift-codex-dup');
+    const driftCodexPrimary = path.join(driftCodexDupHome, 'plugins', 'oh-my-agy');
+    const driftCodexCacheDup = path.join(driftCodexDupHome, 'plugins', 'cache', 'oh-my-agy-local', 'oh-my-agy', '0.15.2');
+    writeJson(path.join(driftCodexPrimary, 'host-bundle.json'), { host: 'codex', sourceVersion: '0.15.2', pluginRoot: driftCanon });
+    writeJson(path.join(driftCodexCacheDup, 'host-bundle.json'), { host: 'codex', sourceVersion: '0.15.2', pluginRoot: driftCanon });
+    const driftedCodexDedup = collectSiblingHostBundleDrift(driftCanon, {
+      codexHome: driftCodexDupHome,
+      workspaceDirs: [],
+    });
+    const fakeHome = path.join(t89Root, 'drift-fake-home');
+    writeJson(path.join(fakeHome, '.claude', 'plugins', 'oh-my-agy', 'host-bundle.json'), {
+      host: 'claude',
+      sourceVersion: '0.15.2',
+      pluginRoot: driftCanon,
+    });
+    const selftestEnvWithFakeHome = { ...cleanEnv, HOME: fakeHome, OMAGY_SELFTEST: '1' };
+    const driftedDirectSelftest = collectSiblingHostBundleDrift(driftCanon, { env: selftestEnvWithFakeHome });
+    const snapEmptyDriftOpts = buildUpdateSnapshotSection({
+      pluginRoot: driftCanon,
+      bootVersion: '0.16.0',
+      pluginDataDir: path.join(t89Root, 'snap-empty-drift-data'),
+      env: selftestEnvWithFakeHome,
+      hostDriftOpts: {},
+    });
+    const driftOk = drifted.length === 2
+      && drifted.some((d) => d.host === 'claude' && d.refreshCommand === 'sh hooks/run.sh host-setup claude')
+      && drifted.some((d) => d.host === 'codex' && d.refreshCommand === 'sh hooks/run.sh host-setup codex')
+      && driftedVerCache.length === 1 && driftedVerCache[0].host === 'codex' && driftedVerCache[0].bundleVersion === '0.15.2'
+      && driftedCodexDedup.length === 1
+      && driftedCodexDedup[0].host === 'codex'
+      && driftedCodexDedup[0].bundleDir === driftCodexPrimary
+      && Array.isArray(driftedCodexDedup[0].bundleDirs) && driftedCodexDedup[0].bundleDirs.length === 2
+      && driftedDirectSelftest.length === 0
+      && Array.isArray(snapEmptyDriftOpts.hostBundleDrift) && snapEmptyDriftOpts.hostBundleDrift.length === 0;
+
+    const syncFallback = detectInstallTopologySyncFallback(cloneMain, { env: cleanEnv });
+    const snapAbsentData = path.join(t89Root, 'snap-absent-data');
+    const snapSec = buildUpdateSnapshotSection({
+      pluginRoot: driftCanon,
+      bootVersion: '0.15.2',
+      pluginDataDir: snapAbsentData,
+      env: cleanEnv,
+      hostDriftOpts: { claudeConfigDir: driftClaude, codexHome: driftCodex, codexCacheDir: driftCodexCache, workspaceDirs: [] },
+    });
+    const httpSetBad = await handleUpdateHttpAction('/api/plugin-update-settings', '', { autoCheckOnRestart: 'yes' }, { pluginRoot: driftCanon, pluginDataDir: t89bData, env: cleanEnv });
+    const httpSetOk = await handleUpdateHttpAction('/api/plugin-update-settings', '', { autoCheckOnRestart: true }, { pluginRoot: driftCanon, pluginDataDir: t89bData, env: cleanEnv });
+    const httpChk = await handleUpdateHttpAction('/api/plugin-update-check', '', { force: true }, {
+      pluginRoot: fakeInstalled,
+      bootVersion: '0.15.2',
+      pluginDataDir: path.join(t89Root, 'd-http-chk'),
+      env: cleanEnv,
+      updateOps: { releaseLatestUrl: `${stubServer.baseUrl}/releases/latest`, hostDriftOpts: { workspaceDirs: [] } },
+    });
+    const httpNotes = await handleUpdateHttpAction('/api/plugin-release-notes', '/api/plugin-release-notes?version=0.16.0', {}, {
+      pluginRoot: fakeInstalled,
+      pluginDataDir: path.join(t89Root, 'd-http-chk'),
+      env: cleanEnv,
+      updateOps: { releaseNotesApiBase: notesApiBase },
+    });
+
+    const shBin = process.platform === 'win32' ? 'sh' : '/bin/sh';
+    const cliOff = spawnSync(shBin, [path.join(pluginRoot, 'hooks', 'run.sh'), 'update-check', '--json'], {
+      env: { ...process.env, OMAGY_NODE: process.execPath, OMAGY_DISABLE_UPDATE_CHECK: '1' },
+      encoding: 'utf8',
+    });
+    let cliOffJson = null;
+    try { cliOffJson = JSON.parse(String(cliOff.stdout || '').trim()); } catch { cliOffJson = null; }
+    const offloadAndCliOk = Boolean(
+      syncFallback.topology === 'git-clone-clean' && syncFallback.canSelfUpdate === false && syncFallback.pending === true
+      && !fs.existsSync(snapAbsentData)
+      && snapSec.installedVersion === '0.16.0' && snapSec.bootVersion === '0.15.2' && snapSec.reloadRequired === true
+      && snapSec.hostBundleDrift.length === 2
+      && !httpSetBad.ok && httpSetBad.status === 400
+      && httpSetOk.ok && httpSetOk.autoCheckOnRestart === true
+      && httpChk.ok && httpChk.latestVersion === '0.16.0' && httpChk.source === 'github-302'
+      && httpNotes.ok && httpNotes.version === '0.16.0'
+      && cliOff.status === 0 && cliOffJson?.ok === true && cliOffJson?.skipped === true && cliOffJson?.source === 'skipped',
+    );
+    const t89dOk = boundaryOk && driftOk && offloadAndCliOk;
+
+    t89Ok = t89aOk && t89bOk && t89cOk && t89dOk;
+    t89Detail = `a=${t89aOk} b=${t89bOk} c=${t89cOk}(prod=${prodFileBlockedOk},clean=${cleanUpdatesOk},div=${divergedOk},blk=${blocksOk},sym=${symlinksTestedOk},var=${varNonFalsePositiveOk},lock=${concurrentLockOk},rb=${rollbackOk}) d=${t89dOk}(bnd=${boundaryOk},drift=${driftOk},off=${offloadAndCliOk})`;
+  } catch (e) { /* fail open: capture T89 error detail */
+    t89Detail = e instanceof Error ? e.message : String(e);
+  } finally {
+    if (stubServer) { try { await stubServer.close(); } catch { /* fail open: stub server already closed */ } }
+    if (tmpVarDir) { try { fs.rmSync(tmpVarDir, { recursive: true, force: true }); } catch { /* fail open: temp cleanup best-effort */ } }
+  }
+  return { ok: t89Ok, detail: t89Detail };
 }
 
 async function runT48Check({ ws, templateGitDir }) {
@@ -7072,7 +8723,7 @@ async function runT51Check({ ws, pluginRoot, hookSelfPath }) {
     const cliBytesT51 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-cli.mjs')).size;
     const skillBytesT51 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-skill.mjs')).size;
     const hookTxtT51 = rTxt('hooks/omagy-hook.mjs');
-    const zeroStaticCliImport = !/^\s*import\s+(?!\()[^;\r\n]*['"]\.\/omagy-(?:skill|cli|audit|selftest)\.mjs['"]/m.test(hookTxtT51);
+    const zeroStaticCliImport = !/^\s*import\s+(?!\()[^;\r\n]*['"]\.\/omagy-(?:skill|cli|audit|selftest|board|update)\.mjs['"]/m.test(hookTxtT51);
     const retiredShortcutOk = !hookTxtT51.includes('legacy CLI helpers remain in omagy-hook.mjs');
     const shBinT51 = process.platform === 'win32' ? 'sh' : '/bin/sh';
     const runShPathT51 = path.join(pluginRoot, 'hooks', 'run.sh');
@@ -7333,7 +8984,7 @@ async function runT51Check({ ws, pluginRoot, hookSelfPath }) {
 
     const shippedOk = dsColRes.ok === true && dsColRes.skillCount === 1
       && shippedColRes.ok === true && shippedColRes.exitCode === 0
-      && shippedColRes.skillCount === 24
+      && shippedColRes.skillCount === 25
       && shippedColRes.errors.length === 0 && shippedColRes.warnings.length === 0
       && shippedPrRes.ok === true && shippedPrRes.errors.length === 0
       && shippedVrRes.ok === true && shippedVrRes.errors.length === 0

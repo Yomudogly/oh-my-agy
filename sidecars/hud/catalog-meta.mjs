@@ -101,7 +101,7 @@ export const SKILL_GUIDE_META = {
   release: {
     category: 'Review, QA & Cleanup',
     flags: ['--blue-green'],
-    quickStart: '/release prepare v0.15.2 changelog, manifest sync, and dry-run packaging',
+    quickStart: '/release prepare v0.16.0 changelog, manifest sync, and dry-run packaging',
     howToUse: 'End-to-end release engineering covering pre-release quality/license/docs-drift gates, SemVer classification, CHANGELOG sync, dry-run packaging, operator-gated two-color rollouts (--blue-green), and human-confirmed tag/publish steps.',
   },
   'visual-ralph': {
@@ -115,6 +115,12 @@ export const SKILL_GUIDE_META = {
     flags: ['--arena'],
     quickStart: '/loft prototype 3 layout variants for the timeline switcher',
     howToUse: 'Builds a throwaway prototype under .omagy/artifacts/loft/<slug>/index.html to settle a UI or pure-logic fork (or runs an isolated candidate bake-off via --arena) before production coding.',
+  },
+  board: {
+    category: 'Knowledge, Control & Setup',
+    flags: ['add', 'list', 'query', 'view', 'move', 'archive', 'lint', 'promote'],
+    quickStart: '/board add --bug "Fix narrow-pane tab overflow"',
+    howToUse: 'Manages git-tracked contributor notes under omagy_board/ (bug-reports, ideas, tasks, and kanban triage) with 2-axis status/kind metadata, CAS updates, pre-write secret redaction, and board-lint.',
   },
   wiki: {
     category: 'Knowledge, Control & Setup',

@@ -1,6 +1,6 @@
 ---
 name: visual-ralph
-description: "[oh-my-agy] Measured frontend UI matching an approved visual target (mockup, screenshot, live URL) with vision verdicts and pixel-diff evidence, or DESIGN.md design-system authoring (--design). Use when cloning a URL, matching a visual reference, or creating DESIGN.md."
+description: "[oh-my-agy] Measured frontend UI matching a visual target (mockup, screenshot, live URL) with vision verdicts and pixel-diff evidence, or DESIGN.md design-system authoring (--design). Use when cloning a URL or creating DESIGN.md."
 ---
 
 # Visual Ralph & Design System Skill

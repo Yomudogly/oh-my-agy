@@ -26,7 +26,7 @@ export function githubSlugger(rawHeading, seenCounts = null) {
 }
 
 const SKIP_SCAN_DIRS = new Set([
-  '.git', '.hg', '.svn', '.omagy', 'omagy_wiki', 'node_modules', 'dist', 'build', 'out',
+  '.git', '.hg', '.svn', '.omagy', 'omagy_wiki', 'omagy_board', 'node_modules', 'dist', 'build', 'out',
   'coverage', 'vendor', 'target', '__pycache__', '.next', '.nuxt', '.venv', 'venv',
 ]);
 const META_WIKI_PAGES = new Set(['index.md', 'agreements.md', 'log.md']);

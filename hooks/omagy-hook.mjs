@@ -57,7 +57,7 @@ export function hardenWindowsExeSearch() {
 hardenWindowsExeSearch();
 
 export const SKILLS = [
-  'ai-slop-cleaner', 'analyze', 'ask', 'autopilot', 'cancel', 'ci', 'code-review',
+  'ai-slop-cleaner', 'analyze', 'ask', 'autopilot', 'board', 'cancel', 'ci', 'code-review',
   'deep-interview', 'deep-research', 'doctor', 'hud', 'loft', 'modernize',
   'performance-goal', 'pr', 'ralplan', 'release', 'skill', 'team',
   'threat-model', 'ultragoal', 'ultraqa', 'visual-ralph', 'wiki',
@@ -259,14 +259,14 @@ function isSubagentPayload(payload, userText = '') {
 
 // ---------- mode state & multi-repo root ----------
 export const IGNORED_SCAN_DIRS = new Set([
-  '.git', '.hg', '.svn', '.omagy', 'omagy_wiki', 'node_modules',
+  '.git', '.hg', '.svn', '.omagy', 'omagy_wiki', 'omagy_board', 'node_modules',
   'dist', 'build', 'out', '.next', '.nuxt', '.svelte-kit', 'target', 'vendor',
   'coverage', '.venv', 'venv', '__pycache__', '.tox', '.cache', '.turbo', 'sidecars',
 ]);
 
 function hasProjectOrStateMarker(dir) {
   try {
-    for (const marker of ['.omagy', 'omagy_wiki', '.git']) {
+    for (const marker of ['.omagy', 'omagy_wiki', 'omagy_board', '.git']) {
       const p = path.join(dir, marker);
       if (fs.existsSync(p) && !fs.lstatSync(p).isSymbolicLink()) return true;
     }
@@ -906,7 +906,7 @@ export function readJsonlRecords(filePath, opts = {}) {
 // shortcut: regex symbol scan skips dynamic/barrel re-exports, upgrade to tree-sitter if dynamic export misses matter
 const MAP_MAX_FILES = 4000;
 const MAP_SRC_RE = /\.(py|js|jsx|mjs|cjs|ts|tsx|mts|cts|go|rs|rb|java|kt|kts|php|swift|cs)$/i;
-const MAP_SKIP_DIR_RE = /(^|\/)(node_modules|\.git|\.omagy|omagy_wiki|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|versions|fixtures|tests?|__tests__|spec)(\/|$)/i;
+const MAP_SKIP_DIR_RE = /(^|\/)(node_modules|\.git|\.omagy|omagy_wiki|omagy_board|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|versions|fixtures|tests?|__tests__|spec)(\/|$)/i;
 const MAP_SKIP_FILE_RE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/i;
 const MAP_EXPORT_NAME_RE = /^(?:type\s+)?([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/;
 const MAP_SAFE_PATH_RE = /^[\w.@+$()[\]\/-]+$/;
@@ -2086,7 +2086,7 @@ export function scanRepoCodeHygiene(cwd, parsedEntries = [], options = {}) {
     });
   } catch { /* fail open: skip untracked scan outside git worktrees */ }
   const untrackedFiles = untrackedRaw
-    ? untrackedRaw.split('\0').map((f) => f.replace(/\\/g, '/').trim()).filter((f) => f && !f.startsWith('.omagy/') && !f.startsWith('omagy_wiki/') && CODE_EXTENSIONS.has(path.extname(f).toLowerCase())).slice(0, maxUntracked)
+    ? untrackedRaw.split('\0').map((f) => f.replace(/\\/g, '/').trim()).filter((f) => f && !f.startsWith('.omagy/') && !f.startsWith('omagy_wiki/') && !f.startsWith('omagy_board/') && CODE_EXTENSIONS.has(path.extname(f).toLowerCase())).slice(0, maxUntracked)
     : [];
   for (const relFile of untrackedFiles) {
     const full = path.join(repoDir, relFile);
@@ -2608,13 +2608,15 @@ export function isPathInsideAllowedOmagy(roots, rawTarget, opts = {}) {
       || resolved.startsWith(path.join(wr, '.omagy') + path.sep)
       || resolved.startsWith(path.join(sr, 'omagy_wiki') + path.sep)
       || resolved.startsWith(path.join(wr, 'omagy_wiki') + path.sep)
+      || resolved.startsWith(path.join(sr, 'omagy_board') + path.sep)
+      || resolved.startsWith(path.join(wr, 'omagy_board') + path.sep)
     ) {
       allowed = true;
       continue;
     }
     if (resolved.startsWith(wr + path.sep)) {
       const rel = path.relative(wr, resolved).split(path.sep);
-      const omagyIdx = Math.max(rel.indexOf('.omagy'), rel.indexOf('omagy_wiki'));
+      const omagyIdx = Math.max(rel.indexOf('.omagy'), rel.indexOf('omagy_wiki'), rel.indexOf('omagy_board'));
       if (omagyIdx >= 0 && omagyIdx < rel.length - 1 && !rel.includes('..')) {
         allowed = true;
       }
@@ -2676,9 +2678,11 @@ export function preToolUse(payload, opts = {}) {
       const sr = canonicalizePath(stateRoot(r, opts));
       const srOmagy = path.join(sr, '.omagy');
       const srWiki = path.join(sr, 'omagy_wiki');
+      const srBoard = path.join(sr, 'omagy_board');
       return res === wr || res.startsWith(wr + path.sep)
         || res === srOmagy || res.startsWith(srOmagy + path.sep)
-        || res === srWiki || res.startsWith(srWiki + path.sep);
+        || res === srWiki || res.startsWith(srWiki + path.sep)
+        || res === srBoard || res.startsWith(srBoard + path.sep);
     });
   };
   const passThrough = () => {
@@ -2896,7 +2900,7 @@ const NON_VERIFY_BINS = new Set([
   'sed', 'awk', 'sort', 'uniq', 'tr', 'cut', 'git', 'curl', 'wget',
 ]);
 const VERIFY_RUNNER_RE = /(?:^|[\s"'/\\])(?:--)?(?:selftest|skill-eval|floor-guard|check-test-junk|wiki-lint|validate-design-md|quality-gates?|verify-evidence)(?=[\s"']|$)|\b(?:pytest|py\.test|vitest|jest|mocha|ava|tap|uvu|cypress|playwright\s+test|phpunit|rspec|ctest|eslint|biome|tsc|vue-tsc|svelte-check|ruff\s+check|flake8|mypy|pyright|golangci-lint)\b|\b(?:npm|pnpm|yarn|bun|deno|npx|pnpx|bunx)\s+(?:run\s+|exec\s+)?(?:test|tests|unit|e2e|build|lint|typecheck|type-check|check|verify|ci)(?:[:\s]|$)|\b(?:cargo|go|dotnet|swift|zig\s+build|mix|mvn|gradle|gradlew|make|cmake|rake|bazel|blaze)\s+(?:test|check|build|clippy|vet)\b|\bnode\s+(?:--test\b|\S*(?:selftest|\.test\.|\.spec\.)\S*)|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:sh|bash|zsh)\s+\S*\btest(?:\.sh|s\.sh)?\b/i;
-const FRESHNESS_IMMUNE_RE = /(?:^|\/)(?:\.omagy|omagy_wiki)(?:\/|$)|\/brain\/[0-9a-f-]{8,}(?:\/|$)|\/\.gemini\/antigravity\/brain(?:\/|$)/i;
+const FRESHNESS_IMMUNE_RE = /(?:^|\/)(?:\.omagy|omagy_wiki|omagy_board)(?:\/|$)|\/brain\/[0-9a-f-]{8,}(?:\/|$)|\/\.gemini\/antigravity\/brain(?:\/|$)/i;
 const CONTEXT_OVERFLOW_RE = /context[_\s-]*(?:length|window)[_\s-]*exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|token[_\s-]*limit[_\s-]*exceeded|input\s+exceeds\s+maximum\s+token/i;
 
 function unwrapStr(v) {

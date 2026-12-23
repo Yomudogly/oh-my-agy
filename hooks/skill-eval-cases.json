@@ -78,6 +78,29 @@
         }
       ]
     },
+    "board": {
+      "positive": [
+        "Add a shared bug-report and contributor todo to our git-tracked omagy_board kanban board",
+        "List and query open bug-reports, ideas, and todos under omagy_board for contributor triage",
+        "Move and archive contributor kanban items on the git-tracked omagy_board contributor board",
+        "Lint omagy_board notes to check frontmatter schemas, secrets, and kanban triage items before promoting an idea",
+        "Promote this triaged contributor bug-report from the git-tracked omagy_board kanban board"
+      ],
+      "negative": [
+        {
+          "prompt": "Add, query, read, and lint persistent markdown project knowledge pages with cross-links under omagy_wiki",
+          "owner": "wiki"
+        },
+        {
+          "prompt": "Show an on-demand status board of active workflows, autopilot phase, ultragoal progress, and QA cycle",
+          "owner": "hud"
+        },
+        {
+          "prompt": "Dispatch N coordinated subagent workers on a shared leader-owned team task board for parallel lanes",
+          "owner": "team"
+        }
+      ]
+    },
     "cancel": {
       "positive": [
         "Stop the workflow and cancel active autopilot and ultragoal state with exact-scope cleanup of subagents",
@@ -223,6 +246,10 @@
         {
           "prompt": "Diagnose broken hook wiring, missing Node binary, and plugin installation issues",
           "owner": "doctor"
+        },
+        {
+          "prompt": "Add a shared bug-report and triage contributor ideas and todos on the git-tracked omagy_board kanban board",
+          "owner": "board"
         }
       ]
     },
@@ -481,6 +508,10 @@
         {
           "prompt": "Manage, scan, and validate Antigravity SKILL.md files in user or project scope",
           "owner": "skill"
+        },
+        {
+          "prompt": "Add, query, move, and archive contributor bug-reports, ideas, and todos on the git-tracked omagy_board kanban board",
+          "owner": "board"
         }
       ]
     }

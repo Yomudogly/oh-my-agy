@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Strictly read-only, zero-dependency stdio JSON-RPC 2.0 MCP server for oh-my-agy state & deterministic tools.
-// Exposes ONLY 6 read-only, zero-shell, zero-mutation tools wrapping existing hook/CLI exports.
+// Exposes ONLY 7 read-only, zero-shell, zero-mutation tools wrapping existing hook/CLI exports.
 // Zero external npm dependencies (Node.js >= 18 built-in modules only).
 
 import fs from 'node:fs';
@@ -24,6 +24,11 @@ import {
   queryWikiPages,
   verifyPlanHash,
 } from '../hooks/omagy-cli.mjs';
+import {
+  BOARD_KINDS,
+  BOARD_STATUSES,
+  queryBoardNotes,
+} from '../hooks/omagy-board.mjs';
 
 // Redirect stdout-writing console methods to stderr so zero stray non-JSON bytes ever pollute stdio framing.
 console.log = (...args) => console.error(...args);
@@ -31,7 +36,7 @@ console.info = (...args) => console.error(...args);
 
 const SERVER_INFO = Object.freeze({
   name: 'oh-my-agy-state',
-  version: '0.15.2',
+  version: '0.16.0',
 });
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -183,6 +188,81 @@ function handleWikiLint(args) {
   const ws = resolveWorkspaceDir(args.workspace);
   const wikiDir = resolveContainedPath(ws, 'omagy_wiki', 'omagy_wiki');
   return lintWikiPages(wikiDir, ws);
+}
+
+function handleBoardQuery(args) {
+  const ws = resolveWorkspaceDir(args.workspace);
+  let query = '';
+  if (args.query !== undefined) {
+    if (typeof args.query !== 'string' || args.query.includes('\0')) {
+      throw new RpcError(-32602, 'query must be a valid string');
+    }
+    query = args.query.trim();
+  }
+  let status;
+  if (args.status !== undefined) {
+    if (typeof args.status !== 'string' || !BOARD_STATUSES.includes(args.status)) {
+      throw new RpcError(-32602, `status must be one of: ${BOARD_STATUSES.join(', ')}`);
+    }
+    status = args.status;
+  }
+  let kind;
+  if (args.kind !== undefined) {
+    if (typeof args.kind !== 'string' || !BOARD_KINDS.includes(args.kind)) {
+      throw new RpcError(-32602, `kind must be one of: ${BOARD_KINDS.join(', ')}`);
+    }
+    kind = args.kind;
+  }
+  let tag;
+  if (args.tag !== undefined) {
+    if (typeof args.tag !== 'string' || args.tag.includes('\0')) {
+      throw new RpcError(-32602, 'tag must be a valid string');
+    }
+    tag = args.tag.trim();
+  }
+  let includeArchived = false;
+  if (args.includeArchived !== undefined) {
+    if (typeof args.includeArchived !== 'boolean') {
+      throw new RpcError(-32602, 'includeArchived must be a boolean');
+    }
+    includeArchived = args.includeArchived;
+  }
+  let limit = 50;
+  if (args.limit !== undefined) {
+    if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100) {
+      throw new RpcError(-32602, 'limit must be an integer between 1 and 100');
+    }
+    limit = args.limit;
+  }
+  resolveContainedPath(ws, 'omagy_board', 'omagy_board');
+  const rawBoardDir = path.join(ws, 'omagy_board');
+  try {
+    if (fs.lstatSync(rawBoardDir).isSymbolicLink()) {
+      throw new RpcError(-32602, 'omagy_board must not be a symlink');
+    }
+  } catch (err) {
+    if (err instanceof RpcError) throw err;
+    if (err && err.code !== 'ENOENT') {
+      throw new RpcError(-32602, `omagy_board inaccessible: ${err.code}`);
+    }
+  }
+  const res = queryBoardNotes(ws, query, {
+    status,
+    kind,
+    tag,
+    includeArchived,
+    limit,
+  });
+  if (!res.ok) {
+    throw new RpcError(-32602, res.error || 'board_query_failed');
+  }
+  return {
+    ok: true,
+    boardDir: res.boardDir,
+    totalScanned: res.totalScanned,
+    totalMatches: res.totalMatches,
+    results: res.results,
+  };
 }
 
 function validateReceiptRelativeField(wsReal, absPlan, rawVal, fieldName) {
@@ -419,6 +499,24 @@ export const TOOL_DEFINITIONS = Object.freeze([
     },
     annotations: READ_ONLY_ANNOTATIONS,
   },
+  {
+    name: 'omagy_board_query',
+    description: 'Search and filter git-tracked omagy_board/ notes by keyword, status, kind, or tag (read-only).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', description: 'Workspace root directory (defaults to current working directory).' },
+        query: { type: 'string', description: 'Optional lexical search query terms.' },
+        status: { type: 'string', enum: ['idea', 'todo', 'in-progress', 'blocked', 'done', 'archived'] },
+        kind: { type: 'string', enum: ['note', 'idea', 'bug-report', 'task'] },
+        tag: { type: 'string', description: 'Optional tag filter.' },
+        includeArchived: { type: 'boolean', description: 'Include archived notes (default false).' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+  },
 ]);
 
 const TOOL_HANDLERS = Object.freeze({
@@ -428,6 +526,7 @@ const TOOL_HANDLERS = Object.freeze({
   omagy_plan_hash: handlePlanHash,
   omagy_codebase_map: handleCodebaseMap,
   omagy_verify_evidence: handleVerifyEvidence,
+  omagy_board_query: handleBoardQuery,
 });
 
 export function dispatchRpcMessage(rawLine) {

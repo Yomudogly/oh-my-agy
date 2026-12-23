@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // oh-my-agy HUD Sidecar (UI Extension for Antigravity Auxiliary Pane).
 // Read-only status polling (`GET /api/status`, zero-mutation invariant) + authenticated `agentapi`
-// launcher (`POST /api/dispatch`) serving `sidecar://oh-my-agy/hud/` (`?view=overview|workflows|skills|subagents|wiki`).
+// launcher (`POST /api/dispatch`) serving `sidecar://oh-my-agy/hud/` (`?view=overview|board|wiki|workflows|skills|subagents`).
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   analyzeDiffCodeHealth,
   canonicalizePath,
@@ -81,6 +81,15 @@ import {
   resolvePluginRoot,
   resumeWorkspaceExecution,
 } from '../../hooks/omagy-host.mjs';
+import {
+  buildBoardSnapshotSection,
+  handleBoardHttpAction,
+} from '../../hooks/omagy-board.mjs';
+import {
+  buildUpdateSnapshotSection,
+  createHudUpdateController,
+  createPluginLiveHtmlLoader,
+} from '../../hooks/omagy-update.mjs';
 
 const ALLOWED_HUD_HOSTS = new Set(['antigravity', 'claude', 'codex']);
 const LOOPBACK_HOST_HEADER_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
@@ -131,7 +140,7 @@ const TERMINAL = new Set(['complete', 'completed', 'done', 'cancelled', 'cancele
 const WIKI_CATEGORIES = new Set(['architecture', 'decision', 'pattern', 'debugging', 'environment', 'session-log', 'reference', 'convention']);
 const ALLOWED_DISPATCH_MODES = new Set(['active-chat', 'new-chat', 'subagent-active', 'subagent-standalone']);
 const ALLOWED_CLI_MODELS = new Set(['flash_lite', 'flash', 'pro']);
-export const ALLOWED_VIEWS = ['overview', 'workflows', 'skills', 'subagents', 'wiki'];
+export const ALLOWED_VIEWS = ['overview', 'board', 'wiki', 'workflows', 'skills', 'subagents'];
 const SELF_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export function resolveCanonicalPluginRoot(selfRoot, env = process.env) {
   const resolvedSelf = path.resolve(String(selfRoot || process.cwd()));
@@ -153,31 +162,20 @@ export const PLUGIN_ROOT = resolveCanonicalPluginRoot(SELF_PLUGIN_ROOT);
 const SIDECAR_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const UI_MODULE_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'ui.mjs');
 const CLIENT_MODULE_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'client.mjs');
-let liveUiMtimeMs = 0;
-let liveClientMtimeMs = 0;
-let liveHudHtml = HUD_HTML;
-try {
-  liveUiMtimeMs = fs.statSync(UI_MODULE_PATH).mtimeMs;
-  liveClientMtimeMs = fs.statSync(CLIENT_MODULE_PATH).mtimeMs;
-} catch { /* fail open: fallback to static HUD_HTML */ }
-
-async function getLiveHudHtml() {
-  try {
-    const uiSt = fs.statSync(UI_MODULE_PATH);
-    const clientSt = fs.statSync(CLIENT_MODULE_PATH);
-    if (uiSt.mtimeMs !== liveUiMtimeMs || clientSt.mtimeMs !== liveClientMtimeMs) {
-      const freshClient = await import(`${pathToFileURL(CLIENT_MODULE_PATH).href}?t=${clientSt.mtimeMs}`);
-      const freshUi = await import(`${pathToFileURL(UI_MODULE_PATH).href}?t=${uiSt.mtimeMs}`);
-      const clientRenderer = typeof freshClient.renderHudClientScript === 'function' ? freshClient.renderHudClientScript : undefined;
-      const freshHtml = typeof freshUi.renderHudHtml === 'function' ? freshUi.renderHudHtml(clientRenderer) : freshUi.HUD_HTML;
-      if (typeof freshHtml === 'string' && freshHtml.length > 0) {
-        liveHudHtml = freshHtml;
-        liveUiMtimeMs = uiSt.mtimeMs;
-        liveClientMtimeMs = clientSt.mtimeMs;
-      }
-    }
-  } catch { /* fail open: serve last valid HUD_HTML if ui.mjs or client.mjs is mid-write */ }
-  return liveHudHtml;
+export function createLiveHudHtmlLoader({
+  pluginRoot = SELF_PLUGIN_ROOT,
+  bootVersion = '',
+  uiModulePath = UI_MODULE_PATH,
+  clientModulePath = CLIENT_MODULE_PATH,
+  initialHtml = HUD_HTML,
+} = {}) {
+  return createPluginLiveHtmlLoader({
+    pluginRoot,
+    bootVersion,
+    uiModulePath,
+    clientModulePath,
+    initialHtml,
+  });
 }
 
 const MIME_BY_EXT = {
@@ -368,6 +366,7 @@ const designSystemCache = new Map();
 const forensicsCache = new Map();
 const pluginCatalogCache = new Map();
 const wikiPageCache = new Map();
+const boardNoteCache = new Map();
 let skillEvalCache = { key: '', value: null };
 
 function setBoundedCache(map, key, entry, maxEntries = MAX_CODE_HEALTH_CACHE_ENTRIES) {
@@ -2578,6 +2577,8 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
     }
   } catch { /* fail open: omagy_wiki/log.md unavailable */ }
 
+  const board = buildBoardSnapshotSection(primaryRoot, boardNoteCache);
+
   // 9. Quality gates & Doctor / Hook Diagnostics
   const qg = validateQualityGates(primaryRoot);
   const runtimeDir = defaultRuntimeDir();
@@ -2618,6 +2619,18 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
 
   // 10. Auto-discovered Plugin Catalog (Skills, Subagents, Workflows)
   const catalog = buildPluginCatalog(PLUGIN_ROOT, modes);
+  const pluginUpdate = buildUpdateSnapshotSection({
+    pluginRoot: extraOpts?.pluginRoot || SELF_PLUGIN_ROOT,
+    bootVersion: extraOpts?.bootPluginVersion || '',
+    pluginDataDir: extraOpts?.pluginDataDir,
+    cachedTopology: extraOpts?.cachedTopology || null,
+    activeWorkspaces: roots,
+    hostDriftOpts: extraOpts?.hostDriftOpts,
+    hostBundleDrift: extraOpts?.hostBundleDrift,
+    lastUpdateSummary: extraOpts?.lastUpdateSummary,
+    argv1: extraOpts?.argv1,
+    env: extraOpts?.env,
+  });
 
   // 10.5 Durable workspace pause state across primary and inner scopes
   const pauseStatesByScope = {};
@@ -2689,6 +2702,8 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
     worktrees,
     wiki,
     wikiLog,
+    board,
+    pluginUpdate,
     qualityGates: qg.gates,
     doctor,
     catalog,
@@ -2782,11 +2797,16 @@ function verifySameUidLoopbackPeer(req, options = {}) {
   return !procReadable;
 }
 
+function isSameOrInsideCanon(candidateCanon, baseCanon) {
+  if (!candidateCanon || !baseCanon) return false;
+  const a = process.platform === 'win32' ? candidateCanon.toLowerCase() : candidateCanon;
+  const b = process.platform === 'win32' ? baseCanon.toLowerCase() : baseCanon;
+  return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+}
+
 function isPathInsideBase(candidate, baseRoot) {
   if (!candidate || !baseRoot) return false;
-  const realCand = canonicalizePath(candidate);
-  const realBase = canonicalizePath(baseRoot);
-  return realCand === realBase || realCand.startsWith(realBase + path.sep);
+  return isSameOrInsideCanon(canonicalizePath(candidate), canonicalizePath(baseRoot));
 }
 
 function clampDesktopWorkspaces(workspaces, pinnedRoot, activeRoot = '') {
@@ -2829,7 +2849,39 @@ export function createHudServer(token, options = {}) {
   const sseHeartbeatMs = Math.max(25, Number(options.sseHeartbeatMs ?? 25000));
   const maxSseClients = Math.max(1, Number(options.maxSseClients ?? 2));
   const forceFlatWatch = Boolean(options.forceFlatWatch);
-  const activeSseCleanups = new Set();
+  const autoCheckUpdates = Boolean(options.autoCheckUpdates);
+  const htmlPluginRoot = options.pluginRoot ? path.resolve(options.pluginRoot) : SELF_PLUGIN_ROOT;
+  const serverEnv = options.env !== undefined ? options.env : process.env;
+  const serverArgv1 = options.argv1 !== undefined ? options.argv1 : process.argv[1];
+  const updateOps = options.updateOps && typeof options.updateOps === 'object' ? options.updateOps : null;
+  const hostDriftOpts = options.hostDriftOpts || updateOps?.hostDriftOpts;
+  const htmlLoader = createLiveHudHtmlLoader({
+    pluginRoot: htmlPluginRoot,
+    bootVersion: options.bootPluginVersion,
+    uiModulePath: options.uiModulePath,
+    clientModulePath: options.clientModulePath,
+    initialHtml: options.initialHtml,
+  });
+  const updateController = createHudUpdateController({
+    pluginRoot: htmlPluginRoot,
+    pluginDataDir: options.pluginDataDir,
+    env: serverEnv,
+    argv1: serverArgv1,
+    host: hudHost,
+    getBootVersion: () => htmlLoader.bootVersion,
+    pinnedWorkspaceRoot,
+    optionWorkspaceRoot: options.workspaceRoot ? path.resolve(uriToFsPath(options.workspaceRoot) || options.workspaceRoot) : '',
+    updateOps,
+    hostDriftOpts,
+    topologyTtlMs: options.topologyTtlMs,
+    driftTtlMs: options.driftTtlMs,
+    autoCheckUpdates,
+    onBroadcast: (force) => server.broadcastSnapshot(force),
+  });
+  const activeSseClients = new Set();
+  const pausedWatchTargets = new Map();
+  const matchesWatchTarget = (wCanon, rec, tCanon) => isSameOrInsideCanon(wCanon, tCanon) || (rec && isSameOrInsideCanon(tCanon, wCanon));
+  const isWatchTargetPaused = (wCanon, rec) => [...pausedWatchTargets.values()].some((t) => matchesWatchTarget(wCanon, rec, t));
   const seenWorkspaceRoots = new Set();
   const recordSeenWorkspaces = (list) => {
     if (pinnedWorkspaceRoot || options.workspaceRoot) return;
@@ -2893,17 +2945,15 @@ export function createHudServer(token, options = {}) {
       try { options.onActivity(); } catch { /* fail open: ignore activity callback error */ }
     }
     const hdrHost = String(req.headers.host || '').trim();
-    if (desktopServe) {
-      if (!hdrHost || !LOOPBACK_HOST_HEADER_RE.test(hdrHost)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
-        res.end(JSON.stringify({ ok: false, error: 'forbidden_host' }));
-        return;
-      }
-      if (!verifySameUidLoopbackPeer(req, options)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
-        res.end(JSON.stringify({ ok: false, error: 'forbidden_peer_uid' }));
-        return;
-      }
+    if (!hdrHost || !LOOPBACK_HOST_HEADER_RE.test(hdrHost)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end(JSON.stringify({ ok: false, error: 'forbidden_host' }));
+      return;
+    }
+    if (desktopServe && !verifySameUidLoopbackPeer(req, options)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end(JSON.stringify({ ok: false, error: 'forbidden_peer_uid' }));
+      return;
     }
     const rawSidecarHdr = req.headers['x-sidecar-token'];
     const rawOmagyHdr = req.headers['x-omagy-token'];
@@ -2940,6 +2990,7 @@ export function createHudServer(token, options = {}) {
         denyForbidden('forbidden_fetch_metadata');
         return;
       }
+      updateController.triggerAutoUpdateCheckIfEnabled();
       const allowMint = desktopServe && expectedToken && isBrowserNavigationRequest(req);
       const serveRootHtml = (baseHtml) => {
         const htmlOut = hudHost && hudHost !== 'antigravity'
@@ -2952,10 +3003,10 @@ export function createHudServer(token, options = {}) {
         }
         res.end(htmlOut);
       };
-      getLiveHudHtml()
+      htmlLoader.getLiveHtml()
         .then(serveRootHtml)
         .catch(() => { /* fail open: fall back to last valid cached HUD HTML */
-          serveRootHtml(liveHudHtml);
+          serveRootHtml(htmlLoader.getCachedHtml());
         });
       return;
     }
@@ -2971,8 +3022,11 @@ export function createHudServer(token, options = {}) {
         return;
       }
       const { workspaces, activeRoot } = resolveScopedWorkspaces();
-      const snap = buildHudSnapshot(workspaces, Date.now(), activeRoot, { host: hudHost });
+      const resolvedWs = resolveWorkspaceRoots(workspaces, options.workspaceRoot || '', activeRoot).roots;
+      updateController.recordActiveWorkspaces(resolvedWs);
+      const snap = buildHudSnapshot(workspaces, Date.now(), activeRoot, updateController.buildSnapshotExtraOpts(resolvedWs));
       recordSeenWorkspaces([...workspaces, ...(snap.workspaces || []), snap.workspace]);
+      updateController.warmTopologyCache(resolvedWs);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(snap));
       return;
@@ -2982,15 +3036,17 @@ export function createHudServer(token, options = {}) {
         denyUnauthorized();
         return;
       }
-      while (activeSseCleanups.size >= maxSseClients) {
-        const oldestCleanup = activeSseCleanups.values().next().value;
-        if (!oldestCleanup) break;
-        const prevSize = activeSseCleanups.size;
-        try { oldestCleanup(); } catch { /* fail open: ignore evicted SSE client cleanup error */ activeSseCleanups.delete(oldestCleanup); }
-        if (activeSseCleanups.size >= prevSize) activeSseCleanups.delete(oldestCleanup);
+      updateController.triggerAutoUpdateCheckIfEnabled();
+      while (activeSseClients.size >= maxSseClients) {
+        const oldestClient = activeSseClients.values().next().value;
+        if (!oldestClient) break;
+        const prevSize = activeSseClients.size;
+        try { oldestClient.cleanup(); } catch { /* fail open: ignore evicted SSE client cleanup error */ activeSseClients.delete(oldestClient); }
+        if (activeSseClients.size >= prevSize) activeSseClients.delete(oldestClient);
       }
       const { workspaces, activeRoot } = resolveScopedWorkspaces();
       const resolvedForSeen = resolveWorkspaceRoots(workspaces, options.workspaceRoot || '', activeRoot);
+      updateController.recordActiveWorkspaces(resolvedForSeen.roots);
       recordSeenWorkspaces([...workspaces, ...(resolvedForSeen.roots || []), resolvedForSeen.primaryRoot]);
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -3009,10 +3065,13 @@ export function createHudServer(token, options = {}) {
         if (closed) return;
         try {
           if (typeof options.onActivity === 'function') options.onActivity();
-          const snap = buildHudSnapshot(workspaces, Date.now(), activeRoot, {
-            host: hudHost,
-            ...(prediscoveredScopes instanceof Map ? { prediscoveredScopes } : {}),
-          });
+          const resolvedWs = resolveWorkspaceRoots(workspaces, options.workspaceRoot || '', activeRoot).roots;
+          const snap = buildHudSnapshot(
+            workspaces,
+            Date.now(),
+            activeRoot,
+            updateController.buildSnapshotExtraOpts(resolvedWs, prediscoveredScopes instanceof Map ? { prediscoveredScopes } : null),
+          );
           if (!force && snap.digest === lastSentDigest) return;
           lastSentDigest = snap.digest;
           res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
@@ -3020,31 +3079,37 @@ export function createHudServer(token, options = {}) {
       };
 
       const addFlatWatch = (dirPath, onTrigger) => {
-        const key = `flat:${dirPath}`;
+        const absDir = path.resolve(dirPath);
+        const key = `flat:${absDir}`;
         if (closed || watcherMap.has(key)) return;
+        const watchedCanon = canonicalizePath(absDir);
+        if (isWatchTargetPaused(watchedCanon, false)) return;
         try {
-          const st = fs.lstatSync(dirPath);
+          const st = fs.lstatSync(absDir);
           if (st.isSymbolicLink() || !st.isDirectory()) return;
-          const w = fs.watch(dirPath, { persistent: false }, onTrigger);
+          const w = fs.watch(absDir, { persistent: false }, onTrigger);
           w.on('error', () => { /* fail open: ignore transient flat watcher error */ });
-          watcherMap.set(key, w);
+          watcherMap.set(key, { watcher: w, watchedPath: watchedCanon, recursive: false });
         } catch { /* fail open: directory removed or unwatchable */ }
       };
 
       const addSubtreeWatch = (dirPath, maxFlatDepth, onTrigger) => {
+        const absDir = path.resolve(dirPath);
         try {
-          const st = fs.lstatSync(dirPath);
+          const st = fs.lstatSync(absDir);
           if (st.isSymbolicLink() || !st.isDirectory()) return false;
         } catch { /* fail open: target directory does not exist yet */
           return false;
         }
+        const watchedCanon = canonicalizePath(absDir);
         if (!forceFlatWatch) {
-          const recKey = `rec:${dirPath}`;
+          const recKey = `rec:${absDir}`;
           if (watcherMap.has(recKey)) return true;
+          if (isWatchTargetPaused(watchedCanon, true)) return true;
           try {
-            const w = fs.watch(dirPath, { recursive: true, persistent: false }, onTrigger);
+            const w = fs.watch(absDir, { recursive: true, persistent: false }, onTrigger);
             w.on('error', () => { /* fail open: ignore transient recursive watcher error */ });
-            watcherMap.set(recKey, w);
+            watcherMap.set(recKey, { watcher: w, watchedPath: watchedCanon, recursive: true });
             return true;
           } catch { /* fail open: recursive fs.watch unsupported on platform; fall back to flat directory watches */ }
         }
@@ -3062,7 +3127,7 @@ export function createHudServer(token, options = {}) {
             walkFlat(childPath, depth + 1);
           }
         };
-        walkFlat(dirPath, 0);
+        walkFlat(absDir, 0);
         return true;
       };
 
@@ -3072,6 +3137,7 @@ export function createHudServer(token, options = {}) {
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
           if (closed) return;
+          boardNoteCache.clear();
           const scopesByRoot = syncWatchers();
           sendSnapshotFrame(false, scopesByRoot);
         }, debounceMs);
@@ -3100,6 +3166,8 @@ export function createHudServer(token, options = {}) {
         }
         const hasWiki = addSubtreeWatch(path.join(primaryRoot, 'omagy_wiki'), 2, schedulePush);
         if (!hasWiki) addFlatWatch(primaryRoot, schedulePush);
+        const hasBoard = addSubtreeWatch(path.join(primaryRoot, 'omagy_board'), 1, schedulePush);
+        if (!hasBoard) addFlatWatch(primaryRoot, schedulePush);
         addFlatWatch(defaultRuntimeDir(), schedulePush);
         return scopesByRoot;
       }
@@ -3115,49 +3183,78 @@ export function createHudServer(token, options = {}) {
       }, sseHeartbeatMs);
       if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
 
-      const cleanupClient = () => {
-        if (closed) return;
-        closed = true;
-        activeSseCleanups.delete(cleanupClient);
-        if (debounceTimer) {
-          clearTimeout(debounceTimer);
-          debounceTimer = null;
+      const closeWatchersUnder = (targetDir) => {
+        if (closed || !targetDir) return 0;
+        const targetCanon = canonicalizePath(targetDir);
+        let closedCount = 0;
+        for (const [key, entry] of [...watcherMap.entries()]) {
+          if (matchesWatchTarget(entry.watchedPath, entry.recursive, targetCanon)) {
+            try { entry.watcher.close(); } catch { /* fail open: watcher already closed */ }
+            watcherMap.delete(key);
+            closedCount += 1;
+          }
         }
-        clearInterval(heartbeatTimer);
-        for (const w of watcherMap.values()) {
-          try { w.close(); } catch { /* fail open: watcher already closed */ }
-        }
-        watcherMap.clear();
-        try {
-          if (!res.writableEnded) res.end();
-        } catch { /* fail open: response already ended */ }
+        if (closedCount > 0 && debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+        return closedCount;
       };
 
-      activeSseCleanups.add(cleanupClient);
-      req.on('close', cleanupClient);
-      req.on('error', cleanupClient);
-      res.on('close', cleanupClient);
-      res.on('error', cleanupClient);
+      const sseClient = {
+        cleanup: () => {
+          if (closed) return;
+          closed = true;
+          activeSseClients.delete(sseClient);
+          if (debounceTimer) {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
+          }
+          clearInterval(heartbeatTimer);
+          for (const entry of watcherMap.values()) {
+            try { entry.watcher.close(); } catch { /* fail open: watcher already closed */ }
+          }
+          watcherMap.clear();
+          try {
+            if (!res.writableEnded) res.end();
+          } catch { /* fail open: response already ended */ }
+        },
+        closeWatchersUnder,
+        resyncWatchers: () => {
+          if (!closed) syncWatchers();
+        },
+        pushSnapshot: (force = true) => {
+          if (!closed) sendSnapshotFrame(force);
+        },
+      };
+
+      activeSseClients.add(sseClient);
+      updateController.warmTopologyCache(resolvedForSeen.roots);
+      req.on('close', sseClient.cleanup);
+      req.on('error', sseClient.cleanup);
+      res.on('close', sseClient.cleanup);
+      res.on('error', sseClient.cleanup);
       return;
     }
-    const handleAuthenticatedJsonPost = (onPayload) => {
+    const handleAuthenticatedJsonPost = (onPayload, routeOpts = {}) => {
+      const allowQueryToken = !desktopServe && routeOpts.allowQueryToken !== false;
+      const maxBodyBytes = Number.isFinite(routeOpts.maxBodyBytes) && routeOpts.maxBodyBytes > 0
+        ? routeOpts.maxBodyBytes
+        : MAX_DISPATCH_BODY_BYTES;
+      const originHdr = String(req.headers.origin || '').trim().toLowerCase();
+      const secSiteHdr = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+      if (originHdr && originHdr !== `http://${hdrHost.toLowerCase()}`) {
+        denyForbidden('forbidden_origin');
+        return;
+      }
+      if (secSiteHdr && secSiteHdr !== 'same-origin' && secSiteHdr !== 'none') {
+        denyForbidden('forbidden_fetch_site');
+        return;
+      }
       if (desktopServe) {
-        const originHdr = String(req.headers.origin || '').trim().toLowerCase();
-        const secSiteHdr = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
-        if (originHdr && originHdr !== `http://${hdrHost.toLowerCase()}`) {
-          denyForbidden('forbidden_origin');
-          return;
-        }
-        if (secSiteHdr && secSiteHdr !== 'same-origin' && secSiteHdr !== 'none') {
-          denyForbidden('forbidden_fetch_site');
-          return;
-        }
         const sameOriginProof = originHdr === `http://${hdrHost.toLowerCase()}` || secSiteHdr === 'same-origin';
         if (!expectedToken || !(headerTokenValid || (cookieValid && sameOriginProof))) {
           denyUnauthorized();
           return;
         }
-      } else if (!expectedToken || !(headerTokenValid || verifyHudToken(expectedToken, queryToken))) {
+      } else if (!expectedToken || !(headerTokenValid || (allowQueryToken && verifyHudToken(expectedToken, queryToken)))) {
         denyUnauthorized();
         return;
       }
@@ -3190,7 +3287,7 @@ export function createHudServer(token, options = {}) {
       req.on('error', releaseDispatch);
       req.on('data', (chunk) => {
         totalBytes += chunk.length;
-        if (totalBytes > MAX_DISPATCH_BODY_BYTES) {
+        if (totalBytes > maxBodyBytes) {
           aborted = true;
           releaseDispatch();
           res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -3218,7 +3315,11 @@ export function createHudServer(token, options = {}) {
             result = { ok: false, status: 500, error: redactSecrets(String(err?.message || err || 'Request failed')) };
           }
           if (!res.headersSent) {
-            res.writeHead(result.status || (result.ok ? 200 : 400), { 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(result.status || (result.ok ? 200 : 400), {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+            });
             res.end(JSON.stringify(result));
           }
         } finally {
@@ -3252,6 +3353,85 @@ export function createHudServer(token, options = {}) {
         allowPayloadWsUrl: desktopServe ? false : Boolean(options.allowPayloadWsUrl),
         skillSlugs: getSkillSlugs(),
       }));
+      return;
+    }
+    const resolveStrictBoardVettedRoots = () => {
+      if (pinnedWorkspaceRoot) return [pinnedWorkspaceRoot];
+      if (options.workspaceRoot) return [path.resolve(uriToFsPath(options.workspaceRoot) || options.workspaceRoot)];
+      const envWs = process.env.OMAGY_WORKSPACE ? [path.resolve(uriToFsPath(process.env.OMAGY_WORKSPACE) || process.env.OMAGY_WORKSPACE)] : [];
+      return seenWorkspaceRoots.size > 0 ? [...seenWorkspaceRoots, ...envWs] : envWs;
+    };
+    if (req.method === 'GET' && reqUrl.pathname === '/api/board/note') {
+      if (!expectedToken || !(tokenValid || cookieValid)) {
+        denyUnauthorized();
+        return;
+      }
+      const result = handleBoardHttpAction('GET', reqUrl, null, {
+        vettedRoots: resolveStrictBoardVettedRoots(),
+        defaultWorkspace: pinnedWorkspaceRoot || options.workspaceRoot || rawActiveRootParam,
+      });
+      res.writeHead(result.status || (result.ok ? 200 : 400), {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(JSON.stringify(result));
+      return;
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/board/note') {
+      handleAuthenticatedJsonPost((payload) => {
+        const result = handleBoardHttpAction('POST', reqUrl, payload, {
+          vettedRoots: resolveStrictBoardVettedRoots(),
+          defaultWorkspace: pinnedWorkspaceRoot || options.workspaceRoot || rawActiveRootParam,
+        });
+        if (result?.ok) {
+          boardNoteCache.clear();
+          server.broadcastSnapshot(true);
+        }
+        return result;
+      }, { allowQueryToken: false, maxBodyBytes: 64 * 1024 });
+      return;
+    }
+    if (
+      req.method === 'POST'
+      && (
+        reqUrl.pathname === '/api/plugin-update-check'
+        || reqUrl.pathname === '/api/plugin-update'
+        || reqUrl.pathname === '/api/plugin-update-settings'
+      )
+    ) {
+      const route = reqUrl.pathname;
+      handleAuthenticatedJsonPost((payload) => {
+        const extra = route === '/api/plugin-update'
+          ? {
+              beforeMutate: (targetDir) => {
+                htmlLoader.freeze();
+                const closed = server.closeWatchersForPath(targetDir);
+                return () => closed.resync();
+              },
+            }
+          : null;
+        return updateController.handleHttpAction(route, reqUrl, payload, extra);
+      }, { allowQueryToken: false });
+      return;
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/plugin-release-notes') {
+      if (!expectedToken || !(tokenValid || cookieValid)) {
+        denyUnauthorized();
+        return;
+      }
+      const sendNotes = (code, obj) => {
+        if (res.headersSent) return;
+        res.writeHead(code, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(JSON.stringify(obj));
+      };
+      updateController.handleHttpAction('/api/plugin-release-notes', reqUrl, null)
+        .then((r) => sendNotes(r?.status || (r?.ok ? 200 : 400), r))
+        .catch((e) => sendNotes(500, { ok: false, error: redactSecrets(String(e?.message || e || 'release_notes_failed')) }));
       return;
     }
     if (req.method === 'GET' && reqUrl.pathname === '/api/wiki-search') {
@@ -3377,12 +3557,42 @@ export function createHudServer(token, options = {}) {
   });
 
   server.closeAllSseClients = () => {
-    for (const cleanup of [...activeSseCleanups]) {
-      cleanup();
+    pausedWatchTargets.clear();
+    for (const client of [...activeSseClients]) {
+      client.cleanup();
     }
   };
+  server.closeWatchersForPath = (targetDir) => {
+    if (!targetDir) return { closedCount: 0, resync: () => {} };
+    const targetCanon = canonicalizePath(targetDir);
+    const pauseId = Symbol('watch-pause');
+    pausedWatchTargets.set(pauseId, targetCanon);
+    let closedCount = 0;
+    for (const client of [...activeSseClients]) {
+      closedCount += client.closeWatchersUnder(targetCanon);
+    }
+    let resynced = false;
+    const resync = () => {
+      if (resynced) return;
+      resynced = true;
+      pausedWatchTargets.delete(pauseId);
+      for (const client of [...activeSseClients]) {
+        client.resyncWatchers();
+      }
+    };
+    return { closedCount, resync };
+  };
+  server.broadcastSnapshot = (force = true) => {
+    for (const client of [...activeSseClients]) {
+      client.pushSnapshot(force);
+    }
+  };
+  server.getHtmlLoader = () => htmlLoader;
+  server.isHudReloadRequired = () => htmlLoader.isReloadRequired();
+  server.autoCheckUpdates = autoCheckUpdates;
+  server.triggerAutoUpdateCheckIfEnabled = updateController.triggerAutoUpdateCheckIfEnabled;
   server.on('close', server.closeAllSseClients);
-  server.getActiveSseClientCount = () => activeSseCleanups.size;
+  server.getActiveSseClientCount = () => activeSseClients.size;
   return server;
 }
 
@@ -3470,6 +3680,7 @@ export async function startDesktopHudServer(opts = {}) {
   const rawIdle = Number(opts.idleTimeoutMs ?? process.env.OMAGY_HUD_IDLE_TIMEOUT_MS ?? 2 * 60 * 60 * 1000);
   const idleTimeoutMs = Number.isFinite(rawIdle) && rawIdle >= 0 ? rawIdle : 2 * 60 * 60 * 1000;
 
+  const autoCheckUpdates = Boolean(opts.autoCheckUpdates);
   let lastActivityAt = Date.now();
   const server = createHudServer(token, {
     ...opts,
@@ -3477,6 +3688,7 @@ export async function startDesktopHudServer(opts = {}) {
     host: hudHost,
     desktopServe: true,
     statusRequiresToken: true,
+    autoCheckUpdates,
     onActivity: () => { lastActivityAt = Date.now(); },
   });
 
@@ -3603,6 +3815,7 @@ if (isMainModule) {
       token: cliOpts.token || undefined,
       idleTimeoutMs: Number.isFinite(cliOpts.idleTimeoutMs) ? cliOpts.idleTimeoutMs : undefined,
       allowEphemeralFallback: Boolean(cliOpts.registry),
+      autoCheckUpdates: true,
     }).then((srv) => {
       let shuttingDown = false;
       const shutdown = () => {
@@ -3627,6 +3840,7 @@ if (isMainModule) {
     const envToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
     const server = createHudServer(envToken || crypto.randomBytes(24).toString('hex'), {
       statusRequiresToken: Boolean(envToken),
+      autoCheckUpdates: true,
     });
     let shuttingDown = false;
     let parentWatch = null;

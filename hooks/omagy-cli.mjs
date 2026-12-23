@@ -712,7 +712,7 @@ const LOOKOUT_RULES = [
   ['sql-delete-unscoped', /\bDELETE\s+FROM\s+[A-Za-z0-9_."'`]+\s*;/gi], ['terraform-destroy-auto', /\bterraform\s+destroy\b[^\r\n;|&]*-auto-approve\b/g],
 ];
 const FAKE_TIMELINE_RES = [/\bWeek\s+\d+\b/gi, /\b\d+\s*[-–]\s*\d+\s*(?:days?|weeks?|months?)\b/gi, /\bQ[1-4]\s+20\d{2}\b/g, /\bSprint\s+\d+\b/gi];
-const SKIP_SCAN_DIRS = new Set(['.git', '.hg', '.svn', '.omagy', 'omagy_wiki', 'node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target', '__pycache__', '.next', '.nuxt', '.venv', 'venv']);
+const SKIP_SCAN_DIRS = new Set(['.git', '.hg', '.svn', '.omagy', 'omagy_wiki', 'omagy_board', 'node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target', '__pycache__', '.next', '.nuxt', '.venv', 'venv']);
 const strArg = (x) => (typeof x === 'string' ? x.trim() : '');
 const slugify = (s, fb) => String(s || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || fb;
 const toPosix = (p) => p.replace(/\\/g, '/');

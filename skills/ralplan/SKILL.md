@@ -1,6 +1,6 @@
 ---
 name: ralplan
-description: "[oh-my-agy] Multi-agent consensus planning with architectural and critic review (--hyperplan 5-persona hostile cross-critique, --deliberate) or lightweight single-lane scoping (--light, --interview, --review). Use for $ralplan, 'plan this', or reviewing plans."
+description: "[oh-my-agy] Multi-agent consensus planning with architectural and critic review (--hyperplan 5-persona cross-critique, --deliberate) or lightweight single-lane scoping (--light, --interview, --review). Use for $ralplan or reviewing plans."
 ---
 
 # Ralplan (Consensus & Lightweight Planning)

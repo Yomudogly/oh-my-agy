@@ -1085,7 +1085,8 @@ export function cleanGitEnv(baseEnv = process.env, extra = null) {
   if (baseEnv && typeof baseEnv === 'object') {
     for (const [k, v] of Object.entries(baseEnv)) {
       if (v === undefined) continue;
-      if (HOSTILE_GIT_ENV_KEYS.has(k) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(k)) continue;
+      const upper = process.platform === 'win32' ? k.toUpperCase() : k;
+      if (HOSTILE_GIT_ENV_KEYS.has(upper) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(upper)) continue;
       out[k] = v;
     }
   }
@@ -1522,7 +1523,7 @@ function stripBomLocal(raw) {
   return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
 }
 
-function verifyDirChainSafe(rootDir, segments, { createMissing = false } = {}) {
+export function verifyDirChainSafe(rootDir, segments, { createMissing = false } = {}) {
   const absRoot = path.resolve(String(rootDir || ''));
   let cur = absRoot;
   for (const seg of segments) {
@@ -2174,7 +2175,7 @@ export function sweepExpiredEvidence(rootDir, { retentionDays = 30, dryRun = fal
 
 const GENERATED_FILENAME_RE = /(?:\.pb\.go|_pb2(?:_grpc)?\.py|\.g\.dart|\.freezed\.dart|\.generated\.[^/\\]+|\.gen\.go)$/i;
 const GENERATED_HEADER_RE = /^\s*(?:\/\/|\/\*|\*|#|;|--)\s*.*(?:DO\s+NOT\s+EDIT|@generated\b|auto[- ]?generated\b|Code\s+generated\s+by\b)/i;
-const GENERATED_EXEMPT_PATH_RE = /(?:^|[/\\])(?:\.omagy|omagy_wiki)(?:[/\\]|$)|\.(?:md|markdown|txt)$/i;
+const GENERATED_EXEMPT_PATH_RE = /(?:^|[/\\])(?:\.omagy|omagy_wiki|omagy_board)(?:[/\\]|$)|\.(?:md|markdown|txt)$/i;
 
 export function checkGeneratedFileGuard(targetPath, { incomingContent = '' } = {}) {
   const p = String(targetPath || '').trim();

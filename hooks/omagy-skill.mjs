@@ -2134,7 +2134,8 @@ function skillUsageText(event) {
       '  validate-team-tasks | verify-evidence | docs-drift | tmpdir-audit | floor-guard',
       '  ci-audit | ci-triage | co-change | session-turns | guidance-inspect | evidence-sweep',
       '  quality-audit | pr-program | goal-done | plan-hash | session-compare | session-scan',
-      '  host-setup | host-validate',
+      '  host-setup | host-validate | board-add | board-list | board-query | board-update',
+      '  board-archive | board-delete | board-lint | update-check | plugin-update',
       '',
       'Pass --help or -h to any subcommand for details.',
     ].join('\n'),
@@ -2157,6 +2158,15 @@ function skillUsageText(event) {
     'failure-sig': 'Usage: sh hooks/run.sh failure-sig [--json] [fileOrText]',
     'session-compare': 'Usage: sh hooks/run.sh session-compare [--json] [--fail-on-regression] [--max-duration-increase <pct>] <baseline> <candidate> [outPath]',
     'wiki-repair': 'Usage: sh hooks/run.sh wiki-repair [--json] [wikiDir] [changesJsonOrFile]',
+    'board-add': 'Usage: sh hooks/run.sh board-add "<title>" [--bug|--idea|--todo|--note] [--status <s>] [--kind <k>] [--priority <p>] [--tags a,b] [--author <a>] [--body <text>] [-C <dir>] [--json]',
+    'board-list': 'Usage: sh hooks/run.sh board-list [--status <s>] [--kind <k>] [--tag <t>] [--priority <p>] [--author <a>] [--include-archived] [-C <dir>] [--json]',
+    'board-query': 'Usage: sh hooks/run.sh board-query "<query>" [--status <s>] [--kind <k>] [--tag <t>] [--priority <p>] [--author <a>] [--include-archived] [--limit <n>] [-C <dir>] [--json]',
+    'board-update': 'Usage: sh hooks/run.sh board-update <id> [--title <t>] [--status <s>] [--kind <k>] [--priority <p>] [--tags a,b] [--author <a>] [--body <text>|--append <text>] [--expected-hash <sha256>] [-C <dir>] [--json]',
+    'board-archive': 'Usage: sh hooks/run.sh board-archive <id> [--expected-hash <sha256>] [-C <dir>] [--json]',
+    'board-delete': 'Usage: sh hooks/run.sh board-delete <id> --confirm [--expected-hash <sha256>] [-C <dir>] [--json]',
+    'board-lint': 'Usage: sh hooks/run.sh board-lint [-C <dir>] [--json]',
+    'update-check': 'Usage: sh hooks/run.sh update-check [--force] [--json]',
+    'plugin-update': 'Usage: sh hooks/run.sh plugin-update --version <X.Y.Z> --confirm [--dry-run] [--json]',
   };
   return usageMap[event] || usageMap.help;
 }
@@ -2603,6 +2613,18 @@ export async function runNonLifecycleCli(event, rawArgs = []) {
     process.stdout.write(`${JSON.stringify(res, null, jsonMode ? 2 : 0)}\n`);
     process.exitCode = res.exitCode;
     return res.exitCode;
+  }
+  if (event === 'board-add' || event === 'board-list' || event === 'board-query' || event === 'board-update' || event === 'board-archive' || event === 'board-delete' || event === 'board-lint') {
+    const { runBoardCli } = await import('./omagy-board.mjs');
+    const code = runBoardCli(event, rawArgs);
+    process.exitCode = code;
+    return code;
+  }
+  if (event === 'update-check' || event === 'plugin-update') {
+    const { runUpdateCli } = await import('./omagy-update.mjs');
+    const code = await runUpdateCli(event, rawArgs);
+    process.exitCode = code;
+    return code;
   }
   if (event === 'host-setup' || event === 'host-validate') {
     const { runHostSetupCli } = await import('./omagy-host-setup.mjs');

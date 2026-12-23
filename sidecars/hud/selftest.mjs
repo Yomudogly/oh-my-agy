@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { canonicalizePath, readJson } from '../../hooks/omagy-hook.mjs';
+import { canonicalizePath, detectSkills, readJson } from '../../hooks/omagy-hook.mjs';
 import {
   computeDesktopHudPort,
   desktopHudRegistryFile,
@@ -47,6 +47,7 @@ import {
   selectCurrentMode,
 } from './ui.mjs';
 import {
+  ALLOWED_VIEWS,
   BIND_HOST,
   PLUGIN_ROOT,
   buildHudSnapshot,
@@ -54,6 +55,7 @@ import {
   collectGitWorktrees,
   computeSnapshotDigest,
   createHudServer,
+  createLiveHudHtmlLoader,
   dispatchHudAction,
   dispatchHudActionAsync,
   getCachedWorktrees,
@@ -115,15 +117,19 @@ function snapshotTreeDigest(rootDir) {
 }
 
 export async function runSelftest() {
+  const prevOmagySelftest = process.env.OMAGY_SELFTEST;
+  process.env.OMAGY_SELFTEST = '1';
   const rmDirSafe = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-selftest-'));
-  const rtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-rt-'));
   const origRuntimeDir = process.env.OMAGY_RUNTIME_DIR;
   const origPluginData = process.env.PLUGIN_DATA;
-  process.env.OMAGY_RUNTIME_DIR = rtDir;
-  process.env.PLUGIN_DATA = path.join(rtDir, 'plugin-data');
+  let ws = '';
+  let rtDir = '';
   let sandboxLoopbackSkipped = false;
   try {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-selftest-'));
+    rtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-rt-'));
+    process.env.OMAGY_RUNTIME_DIR = rtDir;
+    process.env.PLUGIN_DATA = path.join(rtDir, 'plugin-data');
     fs.mkdirSync(path.join(ws, '.omagy', 'state'), { recursive: true });
     fs.mkdirSync(path.join(ws, '.omagy', 'ultragoal'), { recursive: true });
     fs.mkdirSync(path.join(ws, '.omagy', 'plans'), { recursive: true });
@@ -314,12 +320,24 @@ export async function runSelftest() {
     if (prevUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
     else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevUiToken;
 
+    const normalizeTestHeaders = (headers) => {
+      const normHeaders = {};
+      let hasHostHeader = false;
+      for (const [hk, hv] of Object.entries(headers || {})) {
+        const lk = hk.toLowerCase();
+        if (lk === 'host') hasHostHeader = true;
+        normHeaders[lk] = hv;
+      }
+      if (!hasHostHeader) normHeaders.host = '127.0.0.1:43123';
+      return normHeaders;
+    };
+
     const invokeHttp = (method, url, headers, bodyObj, targetSrv = srv) => new Promise((resolve) => {
       const reqListeners = {};
       const req = {
         method,
         url,
-        headers,
+        headers: normalizeTestHeaders(headers),
         on(ev, fn) { reqListeners[ev] = fn; return this; },
         destroy() {},
       };
@@ -340,6 +358,121 @@ export async function runSelftest() {
       }
       if (reqListeners.end) reqListeners.end();
     });
+
+    const openSseClient = (urlPath, headers = {}, targetSrv = srv) => {
+      const frames = [];
+      let keepalives = 0;
+      let buffer = '';
+      let status = 0;
+      let resHeaders = {};
+      const frameWaiters = [];
+      let keepaliveWaiter = null;
+      const notifyWaiters = () => {
+        for (let i = frameWaiters.length - 1; i >= 0; i -= 1) {
+          if (frames.length >= frameWaiters[i].count) {
+            const w = frameWaiters.splice(i, 1)[0];
+            clearTimeout(w.timer);
+            w.resolve(frames[w.count - 1]);
+          }
+        }
+        if (keepaliveWaiter && keepalives > 0) {
+          const kw = keepaliveWaiter;
+          keepaliveWaiter = null;
+          clearTimeout(kw.timer);
+          kw.resolve(keepalives);
+        }
+      };
+      const parseChunk = (payload) => {
+        if (payload === undefined || payload === null) return;
+        buffer += Buffer.isBuffer(payload) ? payload.toString('utf8') : String(payload);
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx !== -1) {
+          const rawBlock = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (rawBlock.startsWith(': keepalive')) {
+            keepalives += 1;
+          } else if (rawBlock.includes('event: snapshot')) {
+            const dataLine = rawBlock.split('\n').find((l) => l.startsWith('data: '));
+            if (dataLine) {
+              try {
+                frames.push(JSON.parse(dataLine.slice(6)));
+              } catch { /* fail open: ignore malformed frame in test parser */ }
+            }
+          }
+          sepIdx = buffer.indexOf('\n\n');
+        }
+        notifyWaiters();
+      };
+      const req = Object.assign(new EventEmitter(), {
+        method: 'GET',
+        url: urlPath,
+        headers: normalizeTestHeaders(headers),
+        destroy() {
+          this.emit('close');
+        },
+      });
+      const res = Object.assign(new EventEmitter(), {
+        writableEnded: false,
+        writeHead(code, hdrs) {
+          status = code;
+          resHeaders = {};
+          for (const [hk, hv] of Object.entries(hdrs || {})) {
+            resHeaders[hk.toLowerCase()] = hv;
+          }
+        },
+        flushHeaders() {},
+        write(chunk) {
+          parseChunk(chunk);
+          return true;
+        },
+        end(chunk) {
+          if (chunk !== undefined) parseChunk(chunk);
+          this.writableEnded = true;
+          this.emit('close');
+        },
+      });
+      targetSrv.emit('request', req, res);
+      return {
+        status,
+        headers: resHeaders,
+        frames,
+        waitForFrame(count) {
+          if (frames.length >= count) return Promise.resolve(frames[count - 1]);
+          return new Promise((resFrame, rejFrame) => {
+            const timer = setTimeout(() => rejFrame(new Error(`Timed out waiting for SSE frame ${count}`)), 5000);
+            frameWaiters.push({ count, timer, resolve: resFrame });
+          });
+        },
+        waitForKeepalive() {
+          if (keepalives > 0) return Promise.resolve(keepalives);
+          return new Promise((resKa, rejKa) => {
+            const timer = setTimeout(() => rejKa(new Error('Timed out waiting for SSE keepalive')), 5000);
+            keepaliveWaiter = { timer, resolve: resKa };
+          });
+        },
+        close() {
+          req.destroy();
+        },
+        closeAndWait() {
+          req.destroy();
+          return new Promise((resClose, rejClose) => {
+            const deadline = Date.now() + 3000;
+            const check = () => {
+              if (targetSrv.getActiveSseClientCount() === 0) {
+                resClose(true);
+                return;
+              }
+              if (Date.now() > deadline) {
+                rejClose(new Error('SSE client count did not reach 0'));
+                return;
+              }
+              setTimeout(check, 10);
+            };
+            check();
+          });
+        },
+      };
+    };
 
     const unauthRes = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' });
     const emptyTokDispatchRes = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, emptyTokenSrv);
@@ -384,11 +517,35 @@ export async function runSelftest() {
       { 'x-sidecar-token': 'test-secret-token' },
     );
     const beforeStatusDigest = snapshotTreeDigest(ws);
-    const statusHttpRes = await invokeHttp(
-      'GET',
-      `/api/status?workspaces=${encodeURIComponent(JSON.stringify([wsFileUrl]))}`,
-      { 'x-sidecar-token': 'test-secret-token' },
-    );
+    const h8PluginDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-h8-pdata-'));
+    let h8NetHits = 0;
+    let h8ZeroMutOk = false;
+    let statusHttpRes;
+    const h8Tok = 'test-secret-token';
+    try {
+      const h8Srv = createHudServer(h8Tok, {
+        workspaceRoot: ws,
+        runner: mockRunner,
+        pluginDataDir: h8PluginDataDir,
+        updateOps: {
+          fetchImpl: async () => { h8NetHits += 1; throw new Error('unexpected_network_on_status'); },
+        },
+      });
+      const beforePdataDigest = snapshotTreeDigest(h8PluginDataDir);
+      statusHttpRes = await invokeHttp(
+        'GET',
+        `/api/status?workspaces=${encodeURIComponent(JSON.stringify([wsFileUrl]))}`,
+        { 'x-sidecar-token': h8Tok },
+        undefined,
+        h8Srv,
+      );
+      const afterPdataDigest = snapshotTreeDigest(h8PluginDataDir);
+      h8ZeroMutOk = beforePdataDigest === afterPdataDigest
+        && fs.readdirSync(h8PluginDataDir).length === 0
+        && h8NetHits === 0;
+    } finally {
+      rmDirSafe(h8PluginDataDir);
+    }
     const afterStatusDigest = snapshotTreeDigest(ws);
 
     // H9: Inner-folder .omagy tracking when parent project ("Travels") has no root .omagy and child ("Travels/Summer trip/.omagy") does
@@ -451,122 +608,6 @@ export async function runSelftest() {
       if (savedUiTok === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
       else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = savedUiTok;
       const sseFlatPreSrv = createHudServer('sse-tok', { workspaceRoot: preOmagyWs, debounceMs: 35, sseHeartbeatMs: 200, forceFlatWatch: true });
-
-      const openSseClient = (urlPath, headers = {}, targetSrv = sseSrv) => {
-        const frames = [];
-        let keepalives = 0;
-        let buffer = '';
-        let status = 0;
-        let resHeaders = {};
-        const frameWaiters = [];
-        let keepaliveWaiter = null;
-        const notifyWaiters = () => {
-          for (let i = frameWaiters.length - 1; i >= 0; i -= 1) {
-            if (frames.length >= frameWaiters[i].count) {
-              const w = frameWaiters.splice(i, 1)[0];
-              clearTimeout(w.timer);
-              w.resolve(frames[w.count - 1]);
-            }
-          }
-          if (keepaliveWaiter && keepalives > 0) {
-            const kw = keepaliveWaiter;
-            keepaliveWaiter = null;
-            clearTimeout(kw.timer);
-            kw.resolve(keepalives);
-          }
-        };
-        const parseChunk = (payload) => {
-          if (payload === undefined || payload === null) return;
-          buffer += Buffer.isBuffer(payload) ? payload.toString('utf8') : String(payload);
-          let sepIdx = buffer.indexOf('\n\n');
-          while (sepIdx !== -1) {
-            const rawBlock = buffer.slice(0, sepIdx);
-            buffer = buffer.slice(sepIdx + 2);
-            if (rawBlock.startsWith(': keepalive')) {
-              keepalives += 1;
-            } else if (rawBlock.includes('event: snapshot')) {
-              const dataLine = rawBlock.split('\n').find((l) => l.startsWith('data: '));
-              if (dataLine) {
-                try {
-                  frames.push(JSON.parse(dataLine.slice(6)));
-                } catch { /* fail open: ignore malformed frame in test parser */ }
-              }
-            }
-            sepIdx = buffer.indexOf('\n\n');
-          }
-          notifyWaiters();
-        };
-        const normHeaders = {};
-        for (const [hk, hv] of Object.entries(headers || {})) {
-          normHeaders[hk.toLowerCase()] = hv;
-        }
-        const req = Object.assign(new EventEmitter(), {
-          method: 'GET',
-          url: urlPath,
-          headers: normHeaders,
-          destroy() {
-            this.emit('close');
-          },
-        });
-        const res = Object.assign(new EventEmitter(), {
-          writableEnded: false,
-          writeHead(code, hdrs) {
-            status = code;
-            resHeaders = {};
-            for (const [hk, hv] of Object.entries(hdrs || {})) {
-              resHeaders[hk.toLowerCase()] = hv;
-            }
-          },
-          flushHeaders() {},
-          write(chunk) {
-            parseChunk(chunk);
-            return true;
-          },
-          end(chunk) {
-            if (chunk !== undefined) parseChunk(chunk);
-            this.writableEnded = true;
-            this.emit('close');
-          },
-        });
-        targetSrv.emit('request', req, res);
-        return {
-          status,
-          headers: resHeaders,
-          frames,
-          waitForFrame(count) {
-            if (frames.length >= count) return Promise.resolve(frames[count - 1]);
-            return new Promise((resFrame, rejFrame) => {
-              const timer = setTimeout(() => rejFrame(new Error(`Timed out waiting for SSE frame ${count}`)), 5000);
-              frameWaiters.push({ count, timer, resolve: resFrame });
-            });
-          },
-          waitForKeepalive() {
-            if (keepalives > 0) return Promise.resolve(keepalives);
-            return new Promise((resKa, rejKa) => {
-              const timer = setTimeout(() => rejKa(new Error('Timed out waiting for SSE keepalive')), 5000);
-              keepaliveWaiter = { timer, resolve: resKa };
-            });
-          },
-          closeAndWait() {
-            req.destroy();
-            return new Promise((resClose, rejClose) => {
-              const deadline = Date.now() + 3000;
-              const check = () => {
-                if (targetSrv.getActiveSseClientCount() === 0) {
-                  resClose(true);
-                  return;
-                }
-                if (Date.now() > deadline) {
-                  rejClose(new Error('SSE client count did not reach 0'));
-                  return;
-                }
-                setTimeout(check, 10);
-              };
-              check();
-            });
-          },
-        };
-      };
 
       try {
         const unauthSse = await invokeHttp('GET', '/api/events', {}, undefined, sseSrv);
@@ -902,7 +943,7 @@ export async function runSelftest() {
       && HUD_HTML.includes('Recent Ledger Events')
       && HUD_HTML.includes('data-hud-key="iv-rounds"')
       && HUD_HTML.includes('Open Spec')
-      && HUD_HTML.includes('Open Distillation')
+      && HUD_HTML.includes('Hyperplan Distillation')
       && HUD_HTML.includes('data-hud-key="ov-artifacts"')
       && HUD_HTML.includes('Checkpoints (')
       && HUD_HTML.includes('/hud --handoff')
@@ -1119,8 +1160,8 @@ export async function runSelftest() {
       && HUD_HTML.includes('function syncSlidingTabPill(')
       && HUD_HTML.includes('data-sliding-tabs="main"')
       && HUD_HTML.includes('data-sliding-tabs="ov-rev"')
-      && HUD_HTML.includes('data-sliding-tabs="skill-cat"')
-      && HUD_HTML.includes('data-sliding-tabs="sa-lane"')
+      && HUD_HTML.includes('id="skill-category-filter"')
+      && HUD_HTML.includes('id="subagent-lane-filter"')
       && HUD_HTML.includes('data-sliding-tabs="wiki-mode"')
       && HUD_HTML.includes("classList.add('pane-enter')")
       && HUD_HTML.includes(':active:not(:disabled)')
@@ -2082,7 +2123,7 @@ export async function runSelftest() {
 
     const fg = snap.codeHealth?.floorGuard;
     const se = snap.doctor?.skillEval;
-    const coreSnapHttp = JSON.stringify(snap.allowedViews) === JSON.stringify(['overview', 'workflows', 'skills', 'subagents', 'wiki'])
+    const coreSnapHttp = JSON.stringify(snap.allowedViews) === JSON.stringify(['overview', 'board', 'wiki', 'workflows', 'skills', 'subagents'])
       && !HUD_HTML.includes('data-view="doctor"')
       && HUD_HTML.includes('Diagnostics &amp; Runtime Health')
       && HUD_HTML.includes('Code Health &amp; Technical Debt')
@@ -2096,7 +2137,7 @@ export async function runSelftest() {
       && !HUD_HTML.includes('copySubagentFromInput')
       && snap.statusLine.includes('autopilot:ultragoal')
       && snap.statusLine.includes('ultragoal:1/1')
-      && snap.catalog?.skills?.length === 24
+      && snap.catalog?.skills?.length === 25
       && Boolean(ciSkill && ciSkill.flags.includes('--audit') && ciSkill.flags.includes('--scaffold'))
       && normalizeHostPromptSigil('/ci --audit', 'claude') === '$ci --audit'
       && Boolean(deepInterviewSkill && deepInterviewSkill.flags.includes('--ideate'))
@@ -2155,6 +2196,7 @@ export async function runSelftest() {
       && HUD_HTML.includes('<span class="summary-label">Top Failure Clusters</span>')
       && statusHttpRes.status === 200
       && beforeStatusDigest === afterStatusDigest
+      && h8ZeroMutOk
       && snap.research?.length === 1
       && snap.research[0].compositeScore === 91.2
       && snap.research[0].claims.verified === 1
@@ -2458,7 +2500,8 @@ export async function runSelftest() {
       && HUD_HTML.includes('id="wiki-cat-bar"')
       && HUD_HTML.includes('id="wiki-mm-legend"')
       && HUD_HTML.includes('renderRadialGaugeSvg(')
-      && HUD_HTML.includes('kpi-strip')
+      && HUD_HTML.includes('id="tab-count-board"')
+      && HUD_HTML.includes('class="tab-count tabular"')
       && HUD_HTML.includes('mode-hero')
       && HUD_HTML.includes('getCategoryAccentKey(')
       && HUD_HTML.includes('renderModelTierMeter(')
@@ -2952,6 +2995,2206 @@ export async function runSelftest() {
     }
     const h32Ok = h32AOk && h32BOk && h32COk && h32DOk;
 
+    // H33: Unconditional Host allowlist (GET + POST), 4-layer POST CSRF guards in both modes,
+    // hermetic two-loader createLiveHudHtmlLoader freeze, and SSE watcher teardown/resync + broadcastSnapshot.
+    const h33Root = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-h33-'));
+    let h33HostOk = false;
+    let h33PostGuardOk = false;
+    let h33LoaderOk = false;
+    let h33SseRegistryOk = false;
+    let h33DeskStarted = null;
+    let h33SseSrv = null;
+    try {
+      const h33Ws = path.join(h33Root, 'ws');
+      const h33OtherWs = path.join(h33Root, 'other-ws');
+      const h33StateDir = path.join(h33Ws, '.omagy', 'state');
+      const h33OtherStateDir = path.join(h33OtherWs, '.omagy', 'state');
+      fs.mkdirSync(h33StateDir, { recursive: true });
+      fs.mkdirSync(h33OtherStateDir, { recursive: true });
+      fs.writeFileSync(path.join(h33StateDir, 'autopilot-state.json'), JSON.stringify({
+        mode: 'autopilot', active: true, current_phase: 'ralplan', iteration: 1, updated_at: new Date(baseNowMs - 5000).toISOString(),
+      }));
+      fs.writeFileSync(path.join(h33OtherStateDir, 'autopilot-state.json'), JSON.stringify({
+        mode: 'autopilot', active: true, current_phase: 'interview', iteration: 1, updated_at: new Date(baseNowMs - 5000).toISOString(),
+      }));
+
+      const h33AgySrv = createHudServer('h33-agy', { workspaceRoot: h33Ws, runner: mockRunner });
+      const h33OpenSrv = createHudServer('h33-open', { workspaceRoot: h33Ws, statusRequiresToken: false, runner: mockRunner });
+      const h33DeskSrv = createHudServer('h33-desk', { desktopServe: true, workspaceRoot: h33Ws, runner: mockRunner, sameUidVerifier: () => true });
+
+      let desktopDefaultAutoCheckOk = true;
+      if (!sandboxLoopbackSkipped) {
+        h33DeskStarted = await startDesktopHudServer({
+          workspace: h33Ws,
+          host: 'codex',
+          port: 0,
+          registry: false,
+          clipboardRunner: () => {},
+        });
+        desktopDefaultAutoCheckOk = h33DeskStarted.server.autoCheckUpdates === false;
+      }
+
+      const checkForbiddenHost = (r) => r.status === 403
+        && r.json?.ok === false
+        && r.json?.error === 'forbidden_host'
+        && String(r.headers?.['X-Content-Type-Options'] || r.headers?.['x-content-type-options'] || '').toLowerCase() === 'nosniff';
+
+      const agyGetMissingHost = await invokeHttp('GET', '/api/status', { host: '' }, undefined, h33OpenSrv);
+      const agyGetEvilHost = await invokeHttp('GET', '/api/status', { Host: 'evil.com:43123' }, undefined, h33OpenSrv);
+      const agyRootEvilHost = await invokeHttp('GET', '/', { Host: 'evil.com:43123' }, undefined, h33OpenSrv);
+      const agyGetLoopbackLocalhost = await invokeHttp('GET', '/api/status', { Host: 'localhost:43123' }, undefined, h33OpenSrv);
+      const agyGetLoopbackIpv6 = await invokeHttp('GET', '/api/status', { Host: '[::1]:43123' }, undefined, h33OpenSrv);
+      const deskGetMissingHost = await invokeHttp('GET', '/api/status', { host: '', 'x-sidecar-token': 'h33-desk' }, undefined, h33DeskSrv);
+      const deskGetEvilHost = await invokeHttp('GET', '/api/status', { Host: 'evil.com:43123', 'x-sidecar-token': 'h33-desk' }, undefined, h33DeskSrv);
+      const agyPostDispatchMissingHost = await invokeHttp('POST', '/api/dispatch', { host: '', 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33AgySrv);
+      const agyPostDispatchEvilHost = await invokeHttp('POST', '/api/dispatch', { Host: 'evil.com:43123', 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33AgySrv);
+      const agyPostWfEvilHost = await invokeHttp('POST', '/api/workflow-control', { Host: 'evil.com:43123', 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy' }, { action: 'pause' }, h33AgySrv);
+      const deskPostDispatchMissingHost = await invokeHttp('POST', '/api/dispatch', { host: '', 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33DeskSrv);
+      const deskPostDispatchEvilHost = await invokeHttp('POST', '/api/dispatch', { Host: 'evil.com:43123', 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33DeskSrv);
+      const deskPostWfEvilHost = await invokeHttp('POST', '/api/workflow-control', { Host: 'evil.com:43123', 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk' }, { action: 'pause' }, h33DeskSrv);
+
+      h33HostOk = process.env.OMAGY_SELFTEST === '1'
+        && h33AgySrv.autoCheckUpdates === false
+        && h33OpenSrv.autoCheckUpdates === false
+        && h33DeskSrv.autoCheckUpdates === false
+        && desktopDefaultAutoCheckOk
+        && checkForbiddenHost(agyGetMissingHost)
+        && checkForbiddenHost(agyGetEvilHost)
+        && checkForbiddenHost(agyRootEvilHost)
+        && agyGetLoopbackLocalhost.status === 200
+        && agyGetLoopbackIpv6.status === 200
+        && checkForbiddenHost(deskGetMissingHost)
+        && checkForbiddenHost(deskGetEvilHost)
+        && checkForbiddenHost(agyPostDispatchMissingHost)
+        && checkForbiddenHost(agyPostDispatchEvilHost)
+        && checkForbiddenHost(agyPostWfEvilHost)
+        && checkForbiddenHost(deskPostDispatchMissingHost)
+        && checkForbiddenHost(deskPostDispatchEvilHost)
+        && checkForbiddenHost(deskPostWfEvilHost);
+
+      const agyBadOriginDispatch = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy', Origin: 'http://evil.com' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33AgySrv);
+      const agyBadOriginWf = await invokeHttp('POST', '/api/workflow-control', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy', Origin: 'http://evil.com' }, { action: 'pause' }, h33AgySrv);
+      const agyBadSiteDispatch = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy', 'Sec-Fetch-Site': 'cross-site' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33AgySrv);
+      const agyBadSiteWf = await invokeHttp('POST', '/api/workflow-control', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy', 'Sec-Fetch-Site': 'cross-site' }, { action: 'pause' }, h33AgySrv);
+      const agyBadCtDispatch = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'text/plain', 'x-sidecar-token': 'h33-agy' }, 'plain', h33AgySrv);
+      const agyBadCtWf = await invokeHttp('POST', '/api/workflow-control', { 'content-type': 'text/plain', 'x-sidecar-token': 'h33-agy' }, 'plain', h33AgySrv);
+      const agySameOriginOk = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-agy', Origin: 'http://127.0.0.1:43123', 'Sec-Fetch-Site': 'same-origin' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33AgySrv);
+      const deskBadOriginDispatch = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk', Origin: 'http://evil.com' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33DeskSrv);
+      const deskBadOriginWf = await invokeHttp('POST', '/api/workflow-control', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk', Origin: 'http://evil.com' }, { action: 'pause' }, h33DeskSrv);
+      const deskBadSiteDispatch = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk', 'Sec-Fetch-Site': 'cross-site' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33DeskSrv);
+      const deskBadSiteWf = await invokeHttp('POST', '/api/workflow-control', { 'content-type': 'application/json', 'x-sidecar-token': 'h33-desk', 'Sec-Fetch-Site': 'cross-site' }, { action: 'pause' }, h33DeskSrv);
+      const deskBadCtDispatch = await invokeHttp('POST', '/api/dispatch', { 'content-type': 'text/plain', 'x-sidecar-token': 'h33-desk' }, 'plain', h33DeskSrv);
+      const deskBadCtWf = await invokeHttp('POST', '/api/workflow-control', { 'content-type': 'text/plain', 'x-sidecar-token': 'h33-desk' }, 'plain', h33DeskSrv);
+      const h33DeskTok = 'h33-desk';
+      const deskQueryTokReject = await invokeHttp('POST', `/api/dispatch?token=${h33DeskTok}`, { 'content-type': 'application/json' }, { mode: 'active-chat', prompt: '/hud', conversationId: 'conv-explicit-9999' }, h33DeskSrv);
+
+      h33PostGuardOk = agyBadOriginDispatch.status === 403 && agyBadOriginDispatch.json?.error === 'forbidden_origin'
+        && agyBadOriginWf.status === 403 && agyBadOriginWf.json?.error === 'forbidden_origin'
+        && agyBadSiteDispatch.status === 403 && agyBadSiteDispatch.json?.error === 'forbidden_fetch_site'
+        && agyBadSiteWf.status === 403 && agyBadSiteWf.json?.error === 'forbidden_fetch_site'
+        && agyBadCtDispatch.status === 415
+        && agyBadCtWf.status === 415
+        && agySameOriginOk.status === 200 && agySameOriginOk.json?.ok === true
+        && deskBadOriginDispatch.status === 403 && deskBadOriginDispatch.json?.error === 'forbidden_origin'
+        && deskBadOriginWf.status === 403 && deskBadOriginWf.json?.error === 'forbidden_origin'
+        && deskBadSiteDispatch.status === 403 && deskBadSiteDispatch.json?.error === 'forbidden_fetch_site'
+        && deskBadSiteWf.status === 403 && deskBadSiteWf.json?.error === 'forbidden_fetch_site'
+        && deskBadCtDispatch.status === 415
+        && deskBadCtWf.status === 415
+        && deskQueryTokReject.status === 401 && deskQueryTokReject.json?.error === 'unauthorized';
+
+      // Hermetic two-loader createLiveHudHtmlLoader test
+      const plugA = path.join(h33Root, 'plug-a');
+      const plugB = path.join(h33Root, 'plug-b');
+      fs.mkdirSync(plugA, { recursive: true });
+      fs.mkdirSync(plugB, { recursive: true });
+      const uiA = path.join(plugA, 'ui.mjs');
+      const clientA = path.join(plugA, 'client.mjs');
+      const uiB = path.join(plugB, 'ui.mjs');
+      const clientB = path.join(plugB, 'client.mjs');
+      fs.writeFileSync(path.join(plugA, 'plugin.json'), JSON.stringify({ version: '0.15.2' }));
+      fs.writeFileSync(path.join(plugB, 'plugin.json'), JSON.stringify({ version: '0.15.2' }));
+      fs.writeFileSync(clientA, 'export function renderHudClientScript() { return "clientA-v1"; }\n');
+      fs.writeFileSync(uiA, 'export function renderHudHtml(fn) { return `<html>A-init:${fn ? fn() : ""}</html>`; }\n');
+      fs.writeFileSync(clientB, 'export function renderHudClientScript() { return "clientB-v1"; }\n');
+      fs.writeFileSync(uiB, 'export function renderHudHtml(fn) { return `<html>B-init:${fn ? fn() : ""}</html>`; }\n');
+
+      const loaderA = createLiveHudHtmlLoader({ pluginRoot: plugA, uiModulePath: uiA, clientModulePath: clientA, initialHtml: '<html>A-seed</html>' });
+      const loaderB = createLiveHudHtmlLoader({ pluginRoot: plugB, uiModulePath: uiB, clientModulePath: clientB, initialHtml: '<html>B-seed</html>' });
+      const aInitHtml = await loaderA.getLiveHtml();
+      const tPlus2 = new Date(Date.now() + 2000);
+      fs.writeFileSync(uiA, 'export function renderHudHtml(fn) { return `<html>A-hot-0.15.2:${fn ? fn() : ""}</html>`; }\n');
+      fs.utimesSync(uiA, tPlus2, tPlus2);
+      const aHotHtml = await loaderA.getLiveHtml();
+      const aReloadBeforeBump = loaderA.isReloadRequired();
+
+      const tPlus4 = new Date(Date.now() + 4000);
+      fs.writeFileSync(path.join(plugA, 'plugin.json'), JSON.stringify({ version: '0.16.0' }));
+      fs.writeFileSync(uiA, 'export function renderHudHtml() { return "<html>A-vNEW-SHOULD-NOT-LOAD</html>"; }\n');
+      fs.utimesSync(uiA, tPlus4, tPlus4);
+      const aFrozenHtml = await loaderA.getLiveHtml();
+
+      fs.writeFileSync(uiB, 'export function renderHudHtml(fn) { return `<html>B-hot-0.15.2:${fn ? fn() : ""}</html>`; }\n');
+      fs.utimesSync(uiB, tPlus2, tPlus2);
+      const bHotHtml = await loaderB.getLiveHtml();
+
+      const h33HtmlSrv = createHudServer('h33-html', {
+        workspaceRoot: h33Ws,
+        pluginRoot: plugA,
+        bootPluginVersion: '0.15.2',
+        uiModulePath: uiA,
+        clientModulePath: clientA,
+        initialHtml: '<html>srv-frozen-0.15.2</html>',
+      });
+      const h33HtmlRootRes = await invokeHttp('GET', '/', {}, undefined, h33HtmlSrv);
+
+      h33LoaderOk = loaderA.bootVersion === '0.15.2'
+        && aInitHtml === '<html>A-seed</html>'
+        && aHotHtml === '<html>A-hot-0.15.2:clientA-v1</html>'
+        && !aReloadBeforeBump
+        && loaderA.getDiskVersion() === '0.16.0'
+        && loaderA.isReloadRequired() === true
+        && aFrozenHtml === '<html>A-hot-0.15.2:clientA-v1</html>'
+        && !aFrozenHtml.includes('vNEW-SHOULD-NOT-LOAD')
+        && loaderB.bootVersion === '0.15.2'
+        && loaderB.getDiskVersion() === '0.15.2'
+        && loaderB.isReloadRequired() === false
+        && bHotHtml === '<html>B-hot-0.15.2:clientB-v1</html>'
+        && h33HtmlSrv.getHtmlLoader().bootVersion === '0.15.2'
+        && h33HtmlSrv.isHudReloadRequired() === true
+        && h33HtmlRootRes.status === 200
+        && h33HtmlRootRes.text === '<html>srv-frozen-0.15.2</html>';
+
+      // SSE watcher registry: closeWatchersForPath (direct + ancestor recursive) + resync() + broadcastSnapshot()
+      h33SseSrv = createHudServer('h33-sse', { debounceMs: 30, sseHeartbeatMs: 500, maxSseClients: 4 });
+      const cAncestor = openSseClient(`/api/events?workspaces=${encodeURIComponent(JSON.stringify([h33Ws]))}`, { 'X-Sidecar-Token': 'h33-sse' }, h33SseSrv);
+      const cDirect = openSseClient(`/api/events?workspaces=${encodeURIComponent(JSON.stringify([h33StateDir]))}`, { 'X-Sidecar-Token': 'h33-sse' }, h33SseSrv);
+      const cOther = openSseClient(`/api/events?workspaces=${encodeURIComponent(JSON.stringify([h33OtherWs]))}`, { 'X-Sidecar-Token': 'h33-sse' }, h33SseSrv);
+      await Promise.all([cAncestor.waitForFrame(1), cDirect.waitForFrame(1), cOther.waitForFrame(1)]);
+
+      const close1 = h33SseSrv.closeWatchersForPath(h33StateDir);
+      const close2 = h33SseSrv.closeWatchersForPath(h33StateDir);
+      close2.resync();
+      const close3 = h33SseSrv.closeWatchersForPath(h33StateDir);
+      close3.resync();
+      close1.resync();
+      const closeAfterResync = h33SseSrv.closeWatchersForPath(h33StateDir);
+      closeAfterResync.resync();
+
+      const otherCountBefore = cOther.frames.length;
+      fs.writeFileSync(path.join(h33OtherStateDir, 'autopilot-state.json'), JSON.stringify({
+        mode: 'autopilot', active: true, current_phase: 'ultragoal', iteration: 2, updated_at: new Date().toISOString(),
+      }));
+      await cOther.waitForFrame(otherCountBefore + 1);
+
+      const ancCountBefore = cAncestor.frames.length;
+      fs.writeFileSync(path.join(h33StateDir, 'autopilot-state.json'), JSON.stringify({
+        mode: 'autopilot', active: true, current_phase: 'verify', iteration: 2, updated_at: new Date().toISOString(),
+      }));
+      await cAncestor.waitForFrame(ancCountBefore + 1);
+
+      const ancBeforeBroadcast = cAncestor.frames.length;
+      const otherBeforeBroadcast = cOther.frames.length;
+      h33SseSrv.broadcastSnapshot(true);
+      await Promise.all([
+        cAncestor.waitForFrame(ancBeforeBroadcast + 1),
+        cOther.waitForFrame(otherBeforeBroadcast + 1),
+      ]);
+      h33SseSrv.closeAllSseClients();
+
+      h33SseRegistryOk = close1.closedCount >= 2
+        && typeof close1.resync === 'function'
+        && close2.closedCount === 0
+        && close3.closedCount === 0
+        && closeAfterResync.closedCount >= 2
+        && cAncestor.frames.length >= ancBeforeBroadcast + 1
+        && cOther.frames.length >= otherBeforeBroadcast + 1
+        && h33SseSrv.getActiveSseClientCount() === 0;
+    } finally {
+      h33SseSrv?.closeAllSseClients?.();
+      if (h33DeskStarted) {
+        h33DeskStarted.server.closeAllSseClients?.();
+        await new Promise((resolve) => h33DeskStarted.server.close(() => resolve()));
+      }
+      rmDirSafe(h33Root);
+    }
+    const h33Ok = h33HostOk && h33PostGuardOk && h33LoaderOk && h33SseRegistryOk;
+
+    // H34: HUD 6th Board tab — static HTML/CSS/H18/H31 guards, H8 zero-mutation, cold-start workspace gate,
+    // full CRUD + CAS 409 + secret 422 + optional-patch archive + symlink/foreign rejection, XSS escape,
+    // SSE Mirror #12 live push, and client VM checks (Command Palette board icon, isEditingInContainer, H32d, renderBoard).
+    const h34Root = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-h34-'));
+    const prevOmagyWorkspaceH34 = process.env.OMAGY_WORKSPACE;
+    let h34StaticOk = false;
+    let h34ZeroMutAndColdOk = false;
+    let h34CrudOk = false;
+    let h34XssOk = false;
+    let h34SseOk = false;
+    let h34VmOk = false;
+    let h34SseSrv = null;
+    try {
+      delete process.env.OMAGY_WORKSPACE;
+
+      // 1. Static HTML, 6 views, responsive CSS, & H18/H31 invariants
+      const narrow420BlockMatch = /@container\s+hud\s*\(max-width:\s*420px\)\s*\{([\s\S]*?)\n\s*\}\s*\n\s*@container\s+hud\s*\(max-width:\s*380px\)/i.exec(HUD_HTML);
+      const narrow420Css = narrow420BlockMatch ? narrow420BlockMatch[1] : '';
+      const narrow580Match = /@container\s+hud\s*\(max-width:\s*580px\)\s*\{([\s\S]*?)\n\s*\}/i.exec(HUD_HTML);
+      const forcedColorsMatch = /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\s*\}\s*\n\s*<\/style>/i.exec(HUD_HTML);
+      h34StaticOk = Array.isArray(ALLOWED_VIEWS)
+        && ALLOWED_VIEWS.length === 6
+        && ALLOWED_VIEWS[1] === 'board'
+        && ALLOWED_VIEWS[2] === 'wiki'
+        && HUD_HTML.includes('data-view="board"')
+        && HUD_HTML.includes('id="view-board"')
+        && HUD_HTML.includes('<nav class="hud-nav-wrap" aria-label="HUD navigation">')
+        && HUD_HTML.includes('id="tab-board"')
+        && HUD_HTML.includes('id="tab-count-board"')
+        && HUD_HTML.includes('id="tab-count-skills"')
+        && HUD_HTML.includes('aria-controls="view-board"')
+        && HUD_HTML.includes('id="view-board" class="view-pane hidden-pane" role="tabpanel" aria-labelledby="tab-board"')
+        && HUD_HTML.includes('id="hud-live-polite" class="sr-only" aria-live="polite" aria-atomic="true"')
+        && HUD_HTML.includes('id="hud-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"')
+        && HUD_HTML.includes('id="hud-dd-portal"')
+        && HUD_HTML.includes('.update-toggle-label input[type="checkbox"] {')
+        && HUD_HTML.includes('appearance: none;')
+        && HUD_HTML.includes('role="switch"')
+        && HUD_HTML.includes('--hud-scrollbar-thumb:')
+        && HUD_HTML.includes('@media (prefers-contrast: more)')
+        && HUD_HTML.includes('*::-webkit-scrollbar {')
+        && HUD_HTML.includes('body.is-scrolling::-webkit-scrollbar-thumb,')
+        && HUD_HTML.includes('.is-scrolling::-webkit-scrollbar-thumb {')
+        && HUD_HTML.includes('scrollbar-color: transparent transparent;')
+        && HUD_HTML.includes('@supports (-moz-appearance: none)')
+        && (HUD_HTML.match(/scrollbar-width:\s*thin\b/g) || []).length === 1
+        && HUD_HTML.indexOf('.hud-dd-btn.hud-dd-btn-filter {') > HUD_HTML.indexOf('.hud-dd-btn {')
+        && HUD_HTML.includes('minmax(min(100%, 300px), 440px)')
+        && HUD_HTML.includes('.catalog-search-row {')
+        && HUD_HTML.includes('.board-card-clickable {')
+        && HUD_HTML.includes('table.hud-table.ug-goals-table tr.goal-row-clickable {')
+        && HUD_HTML.includes('.skill-card-head {')
+        && HUD_HTML.includes('.skill-flags-row {')
+        && HUD_HTML.includes('.row-card-clickable {')
+        && HUD_HTML.includes('.skill-card-clickable {')
+        && !HUD_HTML.includes('board-preset-bar')
+        && /<aside id="artifact-drawer"[^>]*\binert\b/.test(HUD_HTML)
+        && /<div id="cmd-palette"[^>]*\binert\b/.test(HUD_HTML)
+        && HUD_HTML.includes('--hud-control-border:')
+        && HUD_HTML.includes('--hud-warn-ink: #92400e;')
+        && narrow420Css.includes('flex: 1 1 auto')
+        && narrow420Css.includes('font-size: 12px')
+        && narrow420Css.includes('letter-spacing: -0.01em')
+        && narrow420Css.includes('.tab-count')
+        && Boolean(narrow580Match && narrow580Match[1].includes('.board-kanban-grid'))
+        && Boolean(forcedColorsMatch
+          && forcedColorsMatch[1].includes('--hud-scrollbar-thumb: CanvasText')
+          && forcedColorsMatch[1].includes('.board-card')
+          && forcedColorsMatch[1].includes('.board-view-btn[aria-pressed="true"]')
+          && forcedColorsMatch[1].includes('.tab-pill-indicator')
+          && forcedColorsMatch[1].includes('button:disabled'))
+        && !/font-size\s*:\s*(?:[0-9]|1[01])(?:\.[0-9]+)?px\b/i.test(HUD_HTML)
+        && !/https?:\/\//i.test(HUD_HTML)
+        && !/onclick="[^"]*\$\{/.test(HUD_HTML)
+        && !HUD_HTML.includes('Plugin Settings')
+        && !HUD_HTML.includes('plugin://');
+
+      // 2 & 3. Fresh workspace zero-mutation (H8) + cold-start query-string self-vetting rejection + ?token= 401
+      const h34Ws = path.join(h34Root, 'ws-main');
+      const h34ForeignWs = path.join(h34Root, 'ws-foreign');
+      fs.mkdirSync(h34Ws, { recursive: true });
+      fs.mkdirSync(h34ForeignWs, { recursive: true });
+      const h34Tok = 'h34-board-token';
+      const h34Srv = createHudServer(h34Tok, {});
+      const wsQuery = encodeURIComponent(JSON.stringify([h34Ws]));
+
+      const coldGet = await invokeHttp('GET', `/api/board/note?id=b-20261223-abcdef&workspaces=${wsQuery}`, { 'X-Sidecar-Token': h34Tok }, undefined, h34Srv);
+      const coldPost = await invokeHttp('POST', `/api/board/note?workspaces=${wsQuery}`, {
+        'X-Sidecar-Token': h34Tok,
+        'Content-Type': 'application/json',
+      }, { action: 'create', title: 'Cold start denied' }, h34Srv);
+      const qTokPost = await invokeHttp('POST', `/api/board/note?token=${h34Tok}`, {
+        'Content-Type': 'application/json',
+      }, { action: 'create', title: 'Query token denied' }, h34Srv);
+
+      const statusRes = await invokeHttp('GET', `/api/status?workspaces=${wsQuery}`, { 'X-Sidecar-Token': h34Tok }, undefined, h34Srv);
+      const boardDirH34 = path.join(h34Ws, 'omagy_board');
+      h34ZeroMutAndColdOk = coldGet.status === 403 && coldGet.json?.error === 'forbidden_workspace'
+        && coldPost.status === 403 && coldPost.json?.error === 'forbidden_workspace'
+        && qTokPost.status === 401 && qTokPost.json?.error === 'unauthorized'
+        && statusRes.status === 200
+        && statusRes.json?.board?.exists === false
+        && Array.isArray(statusRes.json?.board?.notes) && statusRes.json.board.notes.length === 0
+        && !fs.existsSync(boardDirH34);
+
+      // 4. Full CRUD via POST/GET /api/board/note after vetting via GET /api/status
+      const postHdrs = { 'X-Sidecar-Token': h34Tok, 'Content-Type': 'application/json' };
+      const createRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'create',
+        title: 'HUD Board SSE bug',
+        kind: 'bug-report',
+        status: 'todo',
+        priority: 'high',
+        tags: ['hud', 'sse'],
+        body: 'Repro details for **board**.',
+      }, h34Srv);
+      const createdNote = createRes.json?.note || {};
+      const createdPath = createdNote.file ? path.join(boardDirH34, createdNote.file) : '';
+      const modeOk = process.platform === 'win32'
+        ? true
+        : (createdPath && fs.existsSync(createdPath) && ((fs.statSync(createdPath).mode & 0o777) === 0o644));
+      const noIndexMd = !fs.existsSync(path.join(boardDirH34, 'index.md'));
+
+      const getRes = await invokeHttp('GET', `/api/board/note?id=${encodeURIComponent(createdNote.id || '')}`, { 'X-Sidecar-Token': h34Tok }, undefined, h34Srv);
+      const getHdrsLower = Object.fromEntries(Object.entries(getRes.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      const getUnauth = await invokeHttp('GET', `/api/board/note?id=${encodeURIComponent(createdNote.id || '')}`, {}, undefined, h34Srv);
+
+      const moveRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'move',
+        id: createdNote.id,
+        expectedHash: getRes.json?.note?.fileHash,
+        patch: { status: 'in-progress' },
+      }, h34Srv);
+      const movedNote = moveRes.json?.note || {};
+
+      const conflictRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'update',
+        id: createdNote.id,
+        expectedHash: createdNote.fileHash,
+        patch: { title: 'Stale write should fail' },
+      }, h34Srv);
+
+      const secretRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'create',
+        title: 'Secret leak attempt',
+        body: `Token: ${FAKE_GHP}`,
+      }, h34Srv);
+
+      const archiveRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'archive',
+        id: createdNote.id,
+        expectedHash: movedNote.fileHash,
+      }, h34Srv);
+
+      const deleteNoConfirmRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'delete',
+        id: createdNote.id,
+        expectedHash: archiveRes.json?.note?.fileHash || movedNote.fileHash,
+      }, h34Srv);
+
+      const deleteConfirmRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'delete',
+        id: createdNote.id,
+        expectedHash: archiveRes.json?.note?.fileHash || movedNote.fileHash,
+        confirm: true,
+      }, h34Srv);
+      const deletedFromDisk = Boolean(createdPath && !fs.existsSync(createdPath));
+
+      const foreignRes = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'create',
+        workspace: h34ForeignWs,
+        title: 'Foreign workspace blocked',
+      }, h34Srv);
+
+      let symlinkBlockedOk = true;
+      const symTarget = path.join(h34ForeignWs, 'outside.md');
+      fs.writeFileSync(symTarget, '---\nid: "b-20261223-dead01"\ntitle: "Symlink"\nstatus: "todo"\nkind: "note"\npriority: "low"\ntags: []\nauthor: ""\ncreated: "2026-12-23T00:00:00Z"\nupdated: "2026-12-23T00:00:00Z"\n---\n\nOutside\n', 'utf8');
+      const symFile = path.join(boardDirH34, '20261223-dead01-symlink.md');
+      try {
+        fs.symlinkSync(symTarget, symFile);
+        const symGet = await invokeHttp('GET', '/api/board/note?id=b-20261223-dead01', { 'X-Sidecar-Token': h34Tok }, undefined, h34Srv);
+        symlinkBlockedOk = symGet.status === 403 && symGet.json?.error === 'symlink_blocked';
+      } catch (err) {
+        if (process.platform !== 'win32' || err?.code !== 'EPERM') symlinkBlockedOk = false;
+      }
+
+      h34CrudOk = createRes.status === 201
+        && Boolean(createdNote.id && createdNote.file && createdNote.fileHash)
+        && modeOk
+        && noIndexMd
+        && getUnauth.status === 401
+        && getRes.status === 200
+        && getHdrsLower['cache-control'] === 'no-store'
+        && getHdrsLower['x-content-type-options'] === 'nosniff'
+        && getRes.json?.note?.body === 'Repro details for **board**.'
+        && getRes.json?.note?.fileHash === createdNote.fileHash
+        && moveRes.status === 200
+        && movedNote.status === 'in-progress'
+        && movedNote.kind === 'bug-report'
+        && movedNote.file === createdNote.file
+        && conflictRes.status === 409
+        && conflictRes.json?.error === 'conflict'
+        && conflictRes.json?.currentHash === movedNote.fileHash
+        && secretRes.status === 422
+        && secretRes.json?.error === 'secret_detected'
+        && Array.isArray(secretRes.json?.fields) && secretRes.json.fields.length > 0
+        && archiveRes.status === 200
+        && archiveRes.json?.note?.status === 'archived'
+        && deleteNoConfirmRes.status === 400
+        && deleteNoConfirmRes.json?.error === 'confirmation_required'
+        && deleteConfirmRes.status === 200
+        && deleteConfirmRes.json?.deleted === true
+        && deletedFromDisk
+        && foreignRes.status === 403
+        && foreignRes.json?.error === 'forbidden_workspace'
+        && symlinkBlockedOk;
+
+      // 5. XSS payload safely escaped/stripped via renderSafeMarkdown
+      const xssCreate = await invokeHttp('POST', '/api/board/note', postHdrs, {
+        action: 'create',
+        title: 'XSS probe',
+        body: '<script>alert(1)</script><img src=x onerror=alert(2)> and [x](javascript:alert(3))',
+      }, h34Srv);
+      const xssGet = await invokeHttp('GET', `/api/board/note?id=${encodeURIComponent(xssCreate.json?.note?.id || '')}`, { 'X-Sidecar-Token': h34Tok }, undefined, h34Srv);
+      const xssHtml = renderSafeMarkdown(xssGet.json?.note?.body || '');
+      const nulHrefHtml = renderSafeMarkdown('[click](https://example.com/`"onclick="alert(1)`) and [bad](https://example.com/\0evil)');
+      h34XssOk = xssCreate.status === 201
+        && xssGet.status === 200
+        && !/<script\b/i.test(xssHtml)
+        && !/<img\b/i.test(xssHtml)
+        && !/href\s*=\s*["']?javascript:/i.test(xssHtml)
+        && !/<a\b[^>]*javascript:/i.test(xssHtml)
+        && xssHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;')
+        && xssHtml.includes('&lt;img src=x onerror=alert(2)&gt;')
+        && !/<a\b[^>]*onclick/i.test(nulHrefHtml)
+        && !nulHrefHtml.includes('<a class="md-link" href="https://example.com/`')
+        && !nulHrefHtml.includes('\u0000');
+
+      // 6. SSE Mirror #12: external write into omagy_board/ (created from scratch) triggers live SSE snapshot push
+      const h34SseWs = path.join(h34Root, 'ws-sse');
+      fs.mkdirSync(h34SseWs, { recursive: true });
+      h34SseSrv = createHudServer('h34-sse-tok', { workspaceRoot: h34SseWs, debounceMs: 30, sseHeartbeatMs: 500 });
+      const sseClient = openSseClient('/api/events', { 'X-Sidecar-Token': 'h34-sse-tok' }, h34SseSrv);
+      const initFrame = await sseClient.waitForFrame(1);
+      const sseBoardDir = path.join(h34SseWs, 'omagy_board');
+      fs.mkdirSync(sseBoardDir, { recursive: true });
+      const extNoteId = 'b-20261223-abc123';
+      fs.writeFileSync(
+        path.join(sseBoardDir, '20261223-abc123-external-sse.md'),
+        [
+          '---',
+          `id: "${extNoteId}"`,
+          'title: "External SSE Note"',
+          'status: "todo"',
+          'kind: "idea"',
+          'priority: "medium"',
+          'tags: ["sse"]',
+          'author: ""',
+          'created: "2026-12-23T01:00:00Z"',
+          'updated: "2026-12-23T01:00:00Z"',
+          '---',
+          '',
+          'External write body',
+        ].join('\n'),
+        'utf8',
+      );
+      let sawExternalNote = false;
+      for (let frameIdx = 2; frameIdx <= 6; frameIdx += 1) {
+        const f = await sseClient.waitForFrame(frameIdx);
+        if (f?.board?.exists === true && Array.isArray(f.board.notes) && f.board.notes.some((n) => n.id === extNoteId)) {
+          sawExternalNote = true;
+          break;
+        }
+      }
+      const framesBeforePost = sseClient.frames.length;
+      const ssePostRes = await invokeHttp('POST', '/api/board/note', {
+        'X-Sidecar-Token': 'h34-sse-tok',
+        'Content-Type': 'application/json',
+      }, { action: 'create', title: 'HTTP Broadcast Note', kind: 'task', status: 'in-progress' }, h34SseSrv);
+      const broadcastFrame = await sseClient.waitForFrame(framesBeforePost + 1);
+      const sawBroadcastNote = Boolean(
+        ssePostRes.status === 201
+        && Array.isArray(broadcastFrame?.board?.notes)
+        && broadcastFrame.board.notes.some((n) => n.id === ssePostRes.json?.note?.id),
+      );
+      h34SseSrv.closeAllSseClients();
+      h34SseOk = initFrame?.board?.exists === false && sawExternalNote && sawBroadcastNote;
+
+      // 7. Client VM checks: Command Palette board indexing & icon, isEditingInContainer (INPUT/TEXTAREA/SELECT),
+      // defensive renderOverview without data.board (H32d), 5 KPI tiles, and renderBoard contract
+      const palItems = buildCommandPaletteItems({
+        allowedViews: ALLOWED_VIEWS,
+        board: {
+          exists: true,
+          counts: { total: 1, active: 1, archived: 0, byStatus: { todo: 1 }, byKind: { 'bug-report': 1 } },
+          archivedCount: 0,
+          notes: [{ id: 'b-20261223-112233', title: 'Fix tab overflow', kind: 'bug-report', status: 'todo', priority: 'high', tags: ['hud'] }],
+        },
+      });
+      const palBoardItem = palItems.find((it) => it.category === 'board' && it.action?.type === 'board' && it.action?.target === 'b-20261223-112233');
+      const palViewBoardItem = palItems.find((it) => it.category === 'views' && it.action?.target === 'board');
+
+      const scriptMatchH34 = /<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i.exec(HUD_HTML);
+      if (scriptMatchH34 && palBoardItem && palViewBoardItem) {
+        const makeCl = (init = []) => {
+          const s = new Set(init);
+          return {
+            add: (...c) => c.forEach((x) => s.add(x)),
+            remove: (...c) => c.forEach((x) => s.delete(x)),
+            toggle: (c, f) => { if (f === undefined) { if (s.has(c)) { s.delete(c); return false; } s.add(c); return true; } if (f) s.add(c); else s.delete(c); return Boolean(f); },
+            contains: (c) => s.has(c),
+          };
+        };
+        const makeNode = (id, tag = 'DIV', opts = {}) => {
+          const kids = [];
+          const attrs = new Map(Object.entries(opts.attrs || {}));
+          const el = {
+            id,
+            tagName: String(tag).toUpperCase(),
+            dataset: { ...(opts.dataset || {}) },
+            style: { setProperty: () => {} },
+            classList: makeCl(opts.classes || []),
+            innerHTML: '',
+            textContent: '',
+            value: '',
+            title: '',
+            inert: Boolean(opts.inert),
+            focused: false,
+            offsetWidth: opts.offsetWidth || 0,
+            addEventListener: () => {},
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            removeAttribute: (k) => attrs.delete(k),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            querySelector: () => null,
+            querySelectorAll: () => (Array.isArray(opts.focusables) ? opts.focusables : []),
+            focus: () => { el.focused = true; vmDoc.activeElement = el; },
+            appendChild: (ch) => { kids.push(ch); return ch; },
+            contains: (t) => t === el || kids.includes(t) || (Array.isArray(opts.focusables) && opts.focusables.includes(t)),
+          };
+          return el;
+        };
+        const nodes = new Map();
+        const addNode = (id, tag = 'DIV', opts = {}) => { const n = makeNode(id, tag, opts); nodes.set(id, n); return n; };
+        addNode('hud-main-shell', 'DIV');
+        addNode('status-line', 'DIV');
+        addNode('sse-status-pill', 'SPAN');
+        addNode('workspace-select-wrap', 'DIV', { classes: ['hidden-pane'] });
+        addNode('workspace-root-select', 'SELECT');
+        addNode('main-tab-bar', 'DIV', { dataset: { slidingTabs: 'main' } });
+        addNode('refresh-btn', 'BUTTON');
+        const livePoliteEl = addNode('hud-live-polite', 'DIV');
+        addNode('hud-live-assertive', 'DIV');
+        const drawerFirstFocus = makeNode('artifact-drawer-close', 'BUTTON');
+        const drawerLastFocus = makeNode('drawer-last-btn', 'BUTTON');
+        nodes.set('artifact-drawer-close', drawerFirstFocus);
+        const drawerNodeH34 = addNode('artifact-drawer', 'ASIDE', {
+          inert: true,
+          attrs: { 'aria-hidden': 'true' },
+          focusables: [drawerFirstFocus, drawerLastFocus],
+        });
+        const drawerBackdropH34 = addNode('artifact-drawer-backdrop', 'DIV', { attrs: { 'aria-hidden': 'true' } });
+        addNode('artifact-drawer-title', 'DIV');
+        addNode('artifact-drawer-sub', 'DIV');
+        addNode('artifact-drawer-controls', 'DIV');
+        addNode('artifact-drawer-body', 'DIV');
+        addNode('cmd-palette', 'DIV', { inert: true, attrs: { 'aria-hidden': 'true' } });
+        addNode('cmd-palette-backdrop', 'DIV', { attrs: { 'aria-hidden': 'true' } });
+        addNode('cmd-palette-input', 'INPUT');
+        const palListEl = addNode('cmd-palette-list', 'DIV');
+        const ddPortalEl = addNode('hud-dd-portal', 'DIV', { classes: ['hud-dd-menu', 'hidden-pane'], attrs: { 'aria-hidden': 'true' } });
+        const ovEl = addNode('view-overview', 'DIV');
+        addNode('view-workflows', 'DIV');
+        addNode('view-skills', 'DIV');
+        addNode('view-subagents', 'DIV');
+        addNode('view-wiki', 'DIV');
+        for (const k of ['board', 'wiki', 'workflows', 'skills', 'subagents']) addNode(`tab-count-${k}`, 'SPAN');
+        const boardViewEl = addNode('view-board', 'DIV', { offsetWidth: 380 });
+        const boardSearchInputEl = addNode('board-search-input', 'INPUT');
+        const bInput = makeNode('b-in', 'INPUT');
+        const bTextarea = makeNode('b-ta', 'TEXTAREA');
+        const bSelect = makeNode('b-sel', 'SELECT');
+        boardViewEl.appendChild(bInput);
+        boardViewEl.appendChild(bTextarea);
+        boardViewEl.appendChild(bSelect);
+        boardViewEl.appendChild(boardSearchInputEl);
+        const outsideBtn = makeNode('outside-btn', 'BUTTON');
+        const tabEls = ALLOWED_VIEWS.map((v) => makeNode(`tab-${v}`, 'BUTTON', { dataset: { view: v } }));
+        const docListenersH34 = new Map();
+        const vmDoc = {
+          visibilityState: 'visible',
+          hidden: false,
+          activeElement: null,
+          documentElement: makeNode('html', 'HTML'),
+          body: makeNode('body', 'BODY'),
+          getElementById: (id) => nodes.get(id) || null,
+          querySelector: () => null,
+          querySelectorAll: (sel) => (sel === '.tab-btn[data-view]' ? tabEls : []),
+          createElement: (tag) => makeNode('', tag),
+          addEventListener: (type, fn) => {
+            if (!docListenersH34.has(type)) docListenersH34.set(type, []);
+            docListenersH34.get(type).push(fn);
+          },
+          contains: () => true,
+        };
+        const fireDocEventH34 = async (type, ev) => {
+          for (const fn of docListenersH34.get(type) || []) {
+            await fn(ev);
+          }
+        };
+        class VmEl {}
+        class VmEs { constructor() { this.readyState = 0; } addEventListener() {} close() {} }
+        const vmWin = {
+          location: { search: '?view=board' },
+          history: { replaceState: () => {} },
+          scrollX: 0,
+          scrollY: 0,
+          scrollTo: () => {},
+          addEventListener: () => {},
+          EventSource: VmEs,
+          matchMedia: () => ({ matches: true }),
+        };
+        vmWin.parent = vmWin;
+        vmWin.top = vmWin;
+        let vmFetchImplH34 = async () => ({ ok: false, status: 503, json: async () => ({}) });
+        const vmCtxH34 = vm.createContext({
+          window: vmWin,
+          document: vmDoc,
+          URLSearchParams,
+          Element: VmEl,
+          HTMLElement: VmEl,
+          EventSource: VmEs,
+          CSS: { escape: (s) => String(s) },
+          getComputedStyle: () => ({ getPropertyValue: () => '' }),
+          setTimeout: () => 0,
+          clearTimeout: () => {},
+          setInterval: () => 0,
+          clearInterval: () => {},
+          requestAnimationFrame: () => 0,
+          cancelAnimationFrame: () => {},
+          fetch: async (url, opts) => vmFetchImplH34(url, opts),
+          console,
+        });
+        vm.runInContext(scriptMatchH34[1], vmCtxH34);
+
+        const boardIconPath = 'M6 2.5v11M10 2.5v7.5';
+        const vmCheck = vm.runInContext(`(() => {
+          // H32d defensive renderOverview without data.board
+          let threwWithoutBoard = false;
+          try {
+            renderOverview({
+              workspace: '/ws/minimal',
+              workspaces: ['/ws/minimal'],
+              trackedScopes: [{ scope: '.', path: '/ws/minimal' }],
+              modes: [],
+              catalog: { skills: [], subagents: [], workflows: [] },
+              wiki: { entries: [], lint: {}, agreements: [] },
+            });
+          } catch {
+            threwWithoutBoard = true;
+          }
+          const minOvHtml = document.getElementById('view-overview').innerHTML;
+
+          // Full snapshot with board
+          const richSnap = {
+            digest: 'dig-h34',
+            workspace: '/ws/board',
+            workspaces: ['/ws/board'],
+            trackedScopes: [{ scope: '.', path: '/ws/board' }],
+            allowedViews: ['overview', 'board', 'wiki', 'workflows', 'skills', 'subagents'],
+            modes: [],
+            catalog: { skills: [], subagents: [], workflows: [] },
+            wiki: { entries: [], lint: {}, agreements: [] },
+            board: {
+              exists: true,
+              counts: { total: 2, active: 2, archived: 1, byStatus: { todo: 1, 'in-progress': 1, archived: 1 }, byKind: { 'bug-report': 1, idea: 1 } },
+              archivedCount: 1,
+              notes: [
+                { id: 'b-20261223-112233', file: '20261223-112233-fix-tab.md', title: 'Fix tab overflow', kind: 'bug-report', status: 'todo', priority: 'high', tags: ['hud'], bodyPreview: 'Preview body', fileHash: 'hash1', updated: '2026-12-23T01:00:00Z' },
+                { id: 'b-20261223-445566', file: '20261223-445566-board-idea.md', title: 'Board search shortcut', kind: 'idea', status: 'in-progress', priority: 'medium', tags: ['ux'], bodyPreview: 'Idea preview', fileHash: 'hash2', updated: '2026-12-23T02:00:00Z' },
+              ],
+            },
+          };
+          latestData = richSnap;
+          renderOverview(richSnap);
+          const richOvHtml = document.getElementById('view-overview').innerHTML;
+          const kpiTileCount = (richOvHtml.match(/class="kpi-tile"/g) || []).length;
+          const boardTabCountText = document.getElementById('tab-count-board')?.textContent || '';
+
+          renderBoard(richSnap);
+          const boardHtml = document.getElementById('view-board').innerHTML;
+
+          cmdPaletteQuery = 'Fix tab overflow';
+          renderCommandPaletteList();
+          const palHtml = document.getElementById('cmd-palette-list').innerHTML;
+
+          const protoKindBadge = formatBoardKindBadge('constructor');
+          return { threwWithoutBoard, minOvHtml, richOvHtml, kpiTileCount, boardTabCountText, boardHtml, palHtml, protoKindBadge };
+        })()`, vmCtxH34);
+
+        vmDoc.activeElement = bInput;
+        const editInput = vm.runInContext("isEditingInContainer('view-board')", vmCtxH34);
+        vmDoc.activeElement = bTextarea;
+        const editTextarea = vm.runInContext("isEditingInContainer('view-board')", vmCtxH34);
+        vmDoc.activeElement = bSelect;
+        const editSelect = vm.runInContext("isEditingInContainer('view-board')", vmCtxH34);
+        vmDoc.activeElement = outsideBtn;
+        const editOutside = vm.runInContext("isEditingInContainer('view-board')", vmCtxH34);
+        vmDoc.activeElement = null;
+
+        // Regression 1: create 422 secret_detected resets boardBusy=false and keeps controls enabled
+        let vmCurrentSnapH34 = {
+          digest: 'dig-h34-1',
+          workspace: '/ws/board',
+          workspaces: ['/ws/board'],
+          trackedScopes: [{ scope: '.', path: '/ws/board' }],
+          allowedViews: ['overview', 'workflows', 'skills', 'subagents', 'wiki', 'board'],
+          modes: [],
+          catalog: { skills: [], subagents: [], workflows: [] },
+          wiki: { entries: [], lint: {}, agreements: [] },
+          board: {
+            exists: true,
+            counts: { total: 2, active: 2, archived: 0, byStatus: { todo: 1, 'in-progress': 1 }, byKind: { 'bug-report': 1, idea: 1 } },
+            archivedCount: 0,
+            notes: [
+              { id: 'b-20261223-112233', file: '20261223-112233-fix-tab.md', title: 'Fix tab overflow', kind: 'bug-report', status: 'todo', priority: 'high', tags: ['hud'], bodyPreview: 'Preview body', fileHash: 'hash1', updated: '2026-12-23T01:00:00Z' },
+              { id: 'b-20261223-445566', file: '20261223-445566-board-idea.md', title: 'Board search shortcut', kind: 'idea', status: 'in-progress', priority: 'medium', tags: ['ux'], bodyPreview: 'Idea preview', fileHash: 'hash2', updated: '2026-12-23T02:00:00Z' },
+            ],
+          },
+        };
+        let nextBoardPostRespH34 = () => ({ ok: false, status: 422, json: async () => ({ ok: false, error: 'secret_detected', fields: ['body'] }) });
+        vmFetchImplH34 = async (url) => {
+          if (String(url).startsWith('/api/status')) {
+            return { ok: true, status: 200, json: async () => vmCurrentSnapH34 };
+          }
+          if (String(url).startsWith('/api/board/note')) {
+            return nextBoardPostRespH34();
+          }
+          return { ok: false, status: 404, json: async () => ({}) };
+        };
+        vm.runInContext('boardComposerOpen = true; boardErrorState = null; renderBoard(latestData);', vmCtxH34);
+        await fireDocEventH34('submit', {
+          preventDefault() {},
+          target: {
+            dataset: { boardForm: 'create' },
+            elements: {
+              title: { value: 'Secret draft' },
+              kind: { value: 'bug-report' },
+              status: { value: 'todo' },
+              priority: { value: 'high' },
+              tags: { value: 'sec' },
+              body: { value: `Token ${FAKE_GHP}` },
+            },
+          },
+        });
+        const reg422Ok = vm.runInContext(`(() => {
+          const h = document.getElementById('view-board').innerHTML;
+          return boardBusy === false
+            && boardComposerOpen === true
+            && h.includes('potential secret detected in body')
+            && h.includes('>Create Note<')
+            && !h.includes('Creating\u2026')
+            && !/\\bdisabled\\b/.test(h);
+        })()`, vmCtxH34);
+
+        // Regression 2: Enter-key create (201) with <input> focused inside #view-board refreshes DOM immediately & leaves controls enabled
+        vmDoc.activeElement = bInput;
+        vmCurrentSnapH34 = {
+          ...vmCurrentSnapH34,
+          digest: 'dig-h34-2',
+          board: {
+            ...vmCurrentSnapH34.board,
+            counts: { total: 3, active: 3, archived: 0, byStatus: { todo: 2, 'in-progress': 1 }, byKind: { 'bug-report': 2, idea: 1 } },
+            notes: [
+              ...vmCurrentSnapH34.board.notes,
+              { id: 'b-20261223-998877', file: '20261223-998877-created-live.md', title: 'Created via Enter', kind: 'bug-report', status: 'todo', priority: 'high', tags: ['hud'], bodyPreview: 'Fresh body', fileHash: 'hash-created-1', updated: '2026-12-23T03:00:00Z' },
+            ],
+          },
+        };
+        nextBoardPostRespH34 = () => ({ ok: true, status: 201, json: async () => ({ ok: true, action: 'create', note: vmCurrentSnapH34.board.notes[2] }) });
+        await fireDocEventH34('submit', {
+          preventDefault() {},
+          target: {
+            dataset: { boardForm: 'create' },
+            elements: {
+              title: { value: 'Created via Enter' },
+              kind: { value: 'bug-report' },
+              status: { value: 'todo' },
+              priority: { value: 'high' },
+              tags: { value: 'hud' },
+              body: { value: 'Fresh body' },
+            },
+          },
+        });
+        const regEnterCreateOk = vm.runInContext(`(() => {
+          const h = document.getElementById('view-board').innerHTML;
+          return boardBusy === false
+            && boardComposerOpen === false
+            && !dirtyViews.has('board')
+            && h.includes('b-20261223-998877')
+            && h.includes('data-note-hash="hash-created-1"')
+            && !/\\bdisabled\\b/.test(h);
+        })()`, vmCtxH34);
+
+        // Regression 3: Background SSE push while <select> is focused STILL defers, while user's own move-status with <select> focused refreshes immediately with fresh data-note-hash
+        vmDoc.activeElement = bSelect;
+        const regBgDeferOk = vm.runInContext(`(() => {
+          applySnapshot({
+            ...latestData,
+            digest: 'dig-h34-bg-deferred',
+            board: {
+              ...latestData.board,
+              notes: [
+                ...latestData.board.notes,
+                { id: 'b-20261223-bbbbbb', file: '20261223-bbbbbb-bg.md', title: 'Deferred BG Note', kind: 'note', status: 'todo', priority: 'low', tags: [], bodyPreview: '', fileHash: 'hash-bg', updated: '2026-12-23T03:05:00Z' },
+              ],
+            },
+          }, false);
+          const h = document.getElementById('view-board').innerHTML;
+          return dirtyViews.has('board') && !h.includes('Deferred BG Note');
+        })()`, vmCtxH34);
+
+        vmCurrentSnapH34 = {
+          ...vmCurrentSnapH34,
+          digest: 'dig-h34-3',
+          board: {
+            ...vmCurrentSnapH34.board,
+            notes: vmCurrentSnapH34.board.notes.map((n) => (
+              n.id === 'b-20261223-112233'
+                ? { ...n, status: 'in-progress', fileHash: 'hash1-moved' }
+                : n
+            )),
+          },
+        };
+        nextBoardPostRespH34 = () => ({ ok: true, status: 200, json: async () => ({ ok: true, action: 'move', note: vmCurrentSnapH34.board.notes[0] }) });
+        await fireDocEventH34('change', {
+          target: {
+            dataset: { boardAction: 'move-status', noteId: 'b-20261223-112233', noteHash: 'hash1' },
+            value: 'in-progress',
+          },
+        });
+        await new Promise((r) => setImmediate(r));
+        const regMoveOk = vm.runInContext(`(() => {
+          const h = document.getElementById('view-board').innerHTML;
+          return boardBusy === false
+            && !dirtyViews.has('board')
+            && h.includes('data-note-hash="hash1-moved"')
+            && !/\\bdisabled\\b/.test(h);
+        })()`, vmCtxH34);
+
+        // Regression 4: 2-step Archive confirmation (archive-note -> Escape disarm -> archive-note -> confirm-archive-note -> 200)
+        vmDoc.activeElement = null;
+        let archivePostCallsH34 = 0;
+        vmCurrentSnapH34 = {
+          ...vmCurrentSnapH34,
+          digest: 'dig-h34-4',
+          board: {
+            ...vmCurrentSnapH34.board,
+            counts: { total: 3, active: 2, archived: 1, byStatus: { todo: 1, 'in-progress': 1, archived: 1 }, byKind: { 'bug-report': 2, idea: 1 } },
+            archivedCount: 1,
+            notes: vmCurrentSnapH34.board.notes.filter((n) => n.id !== 'b-20261223-445566'),
+          },
+        };
+        nextBoardPostRespH34 = () => {
+          archivePostCallsH34 += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true, action: 'archive', note: { id: 'b-20261223-445566', status: 'archived', fileHash: 'hash2-arch' } }) };
+        };
+        await fireDocEventH34('click', {
+          target: {
+            closest: () => ({ dataset: { boardAction: 'archive-note', noteId: 'b-20261223-445566', noteHash: 'hash2' } }),
+          },
+        });
+        const armedArchiveHtml = vm.runInContext("document.getElementById('view-board').innerHTML", vmCtxH34);
+        const archiveArmedNoPostOk = archivePostCallsH34 === 0
+          && armedArchiveHtml.includes('data-board-action="confirm-archive-note"')
+          && armedArchiveHtml.includes('data-board-action="cancel-archive-note"');
+        await fireDocEventH34('keydown', { key: 'Escape', metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+        const archiveEscDisarmedOk = vm.runInContext("boardPendingArchiveId === ''", vmCtxH34);
+        await fireDocEventH34('click', {
+          target: {
+            closest: () => ({ dataset: { boardAction: 'archive-note', noteId: 'b-20261223-445566', noteHash: 'hash2' } }),
+          },
+        });
+        await fireDocEventH34('click', {
+          target: {
+            closest: () => ({ dataset: { boardAction: 'confirm-archive-note', noteId: 'b-20261223-445566', noteHash: 'hash2' } }),
+          },
+        });
+        await new Promise((r) => setImmediate(r));
+        const regArchiveOk = archiveArmedNoPostOk
+          && archiveEscDisarmedOk
+          && archivePostCallsH34 === 1
+          && livePoliteEl.textContent.includes('Archived board note')
+          && vm.runInContext(`(() => {
+          const h = document.getElementById('view-board').innerHTML;
+          return boardBusy === false
+            && boardPendingArchiveId === ''
+            && !h.includes('b-20261223-445566')
+            && h.includes('b-20261223-112233')
+            && !/\\bdisabled\\b/.test(h);
+        })()`, vmCtxH34);
+
+        // Regression 5: resetDrawerDom() while drawer-edit POST is in flight throws zero TypeError
+        let releaseDrawerSaveH34;
+        nextBoardPostRespH34 = () => new Promise((resolve) => {
+          releaseDrawerSaveH34 = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, action: 'update', note: { id: 'b-20261223-112233', title: 'Updated after close', status: 'in-progress', kind: 'bug-report', priority: 'high', tags: ['hud'], fileHash: 'hash1-edited' } }),
+          });
+        });
+        vm.runInContext(`
+          currentBoardDrawerState = {
+            note: { id: 'b-20261223-112233', file: '20261223-112233-fix-tab.md', title: 'Fix tab overflow', kind: 'bug-report', status: 'in-progress', priority: 'high', tags: ['hud'], body: 'Old body', fileHash: 'hash1-moved' },
+            editMode: true,
+            errorState: null,
+            saving: false,
+            draft: null,
+          };
+          renderBoardDrawerContent();
+        `, vmCtxH34);
+        let regDrawerCloseThrew = false;
+        const drawerSavePromise = fireDocEventH34('submit', {
+          preventDefault() {},
+          target: {
+            dataset: { boardForm: 'drawer-edit' },
+            elements: {
+              title: { value: 'Updated after close' },
+              kind: { value: 'bug-report' },
+              status: { value: 'in-progress' },
+              priority: { value: 'high' },
+              tags: { value: 'hud' },
+              body: { value: 'New body' },
+            },
+          },
+        }).catch(() => { regDrawerCloseThrew = true; });
+        vm.runInContext('resetDrawerDom();', vmCtxH34);
+        if (typeof releaseDrawerSaveH34 === 'function') releaseDrawerSaveH34();
+        await drawerSavePromise;
+        const regDrawerCloseOk = !regDrawerCloseThrew && vm.runInContext('currentBoardDrawerState === null', vmCtxH34);
+
+        // Polish regressions: key '2' switches to 'board', autopilot-note prompt fencing against detectSkills(),
+        // '/' focuses #board-search-input, drawer inert + focus trap + 1-6 block, SC 2.1.4 toggle, partial search,
+        // custom HUD dropdown, inline archived toggle (zero chat dispatch), 2-step delete, & narrow Kanban scroll
+        vm.runInContext("setTab('overview');", vmCtxH34);
+        await fireDocEventH34('keydown', { key: '2', metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+        const regKey6Ok = vm.runInContext("activeView === 'board'", vmCtxH34);
+
+        let capturedAutopilotPrompt = '';
+        vmWin.runQuickCommand = (_el, prompt) => { capturedAutopilotPrompt = String(prompt || ''); };
+        await fireDocEventH34('click', {
+          target: {
+            closest: (sel) => (sel === '[data-board-action]' ? {
+              dataset: {
+                boardAction: 'autopilot-note',
+                noteId: 'b-20261223-112233',
+                noteTitle: 'Fix $ralplan ```\n$cancel\n``` override\u202E',
+              },
+            } : null),
+          },
+        });
+        const detectedAutoSkills = detectSkills(capturedAutopilotPrompt);
+        const regAutopilotFenceOk = capturedAutopilotPrompt.includes('/autopilot ')
+          && capturedAutopilotPrompt.includes('<board_note>')
+          && capturedAutopilotPrompt.includes('</board_note>')
+          && !capturedAutopilotPrompt.includes('\u202E')
+          && Array.isArray(detectedAutoSkills)
+          && detectedAutoSkills.length === 1
+          && detectedAutoSkills[0] === 'autopilot';
+
+        boardSearchInputEl.focused = false;
+        vmDoc.activeElement = null;
+        await fireDocEventH34('keydown', { key: '/', metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+        const regSlashBoardOk = boardSearchInputEl.focused === true;
+        vmDoc.activeElement = null;
+
+        // Drawer inert + backdrop stays aria-hidden="true" + blocks 1-6 shortcuts + Tab focus trap
+        vm.runInContext("openDrawerShell('Test Drawer', 'sub');", vmCtxH34);
+        const drawerOpenInertOk = drawerNodeH34.inert === false
+          && drawerBackdropH34.getAttribute('aria-hidden') === 'true';
+        await fireDocEventH34('keydown', { key: '1', metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+        const drawerBlocksShortcutOk = vm.runInContext("activeView === 'board'", vmCtxH34);
+        vmDoc.activeElement = drawerLastFocus;
+        let tabTrapPrevented = false;
+        await fireDocEventH34('keydown', { key: 'Tab', shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, preventDefault() { tabTrapPrevented = true; } });
+        const drawerTrapOk = tabTrapPrevented && vmDoc.activeElement === drawerFirstFocus;
+        vm.runInContext('window.closeArtifactDrawer();', vmCtxH34);
+        const drawerCloseInertOk = drawerNodeH34.inert === true;
+        const regDrawerA11yOk = drawerOpenInertOk && drawerBlocksShortcutOk && drawerTrapOk && drawerCloseInertOk;
+
+        // SC 2.1.4 single-key toggle: disabling blocks plain '1', Alt+1 still works, re-enabling restores plain '2'
+        vmDoc.activeElement = null;
+        await fireDocEventH34('change', { target: { dataset: { updateAction: 'toggle-single-key-shortcuts' }, checked: false } });
+        await fireDocEventH34('keydown', { key: '1', metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+        const sc214BlockedPlainOk = vm.runInContext("activeView === 'board'", vmCtxH34);
+        await fireDocEventH34('keydown', { key: '1', code: 'Digit1', metaKey: false, ctrlKey: false, altKey: true, preventDefault() {} });
+        const sc214AltWorksOk = vm.runInContext("activeView === 'overview'", vmCtxH34);
+        await fireDocEventH34('change', { target: { dataset: { updateAction: 'toggle-single-key-shortcuts' }, checked: true } });
+        await fireDocEventH34('keydown', { key: '2', metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+        const regSc214Ok = sc214BlockedPlainOk && sc214AltWorksOk && vm.runInContext("activeView === 'board'", vmCtxH34);
+
+        // Partial #board-items-region search update (never destroys #view-board or #board-search-input)
+        vm.runInContext('boardComposerOpen = true; boardComposerDraft = { title: "", kind: "note", status: "todo", priority: "medium", tags: "", body: "" }; renderBoard(latestData);', vmCtxH34);
+        await fireDocEventH34('input', { target: { dataset: { boardDraft: 'title' }, value: 'Unsaved Draft Title' } });
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'filter-kind', kind: 'all' } } : null) } });
+        const regDraftSyncOk = vm.runInContext("document.getElementById('view-board').innerHTML.includes('value=\"Unsaved Draft Title\"')", vmCtxH34);
+        const itemsRegionEl = addNode('board-items-region', 'DIV');
+        const boardHtmlBeforeSearch = boardViewEl.innerHTML;
+        await fireDocEventH34('input', { target: { dataset: { boardAction: 'search-input' }, value: 'overflow' } });
+        const regPartialSearchOk = boardViewEl.innerHTML === boardHtmlBeforeSearch
+          && itemsRegionEl.innerHTML.includes('Fix tab overflow')
+          && !itemsRegionEl.innerHTML.includes('Created via Enter');
+        vm.runInContext('boardSearch = ""; boardComposerOpen = false;', vmCtxH34);
+
+        // Focus preservation across direct Board filter render + light border contrast
+        const statusSelectNode = addNode('board-status-filter', 'SELECT');
+        statusSelectNode.focused = false;
+        vmDoc.activeElement = statusSelectNode;
+        await fireDocEventH34('change', { target: { dataset: { boardAction: 'filter-status' }, value: 'todo' } });
+        const regFilterFocusOk = statusSelectNode.focused === true;
+        vm.runInContext('boardStatusFilter = "all";', vmCtxH34);
+        const regLightBorderContrastOk = HUD_HTML.includes('--hud-control-border: color-mix(in srgb, var(--hud-fg) 54%, var(--hud-card));');
+
+        // Custom HUD dropdown: upgradeHudSelects -> .hud-dd-btn[role="combobox"] -> open portal -> select option -> dispatches change
+        const ddParentKids = [];
+        const ddParent = {
+          insertBefore: (node) => { ddParentKids.push(node); return node; },
+          appendChild: (node) => { ddParentKids.push(node); return node; },
+        };
+        const ddOpts = [
+          { value: 'todo', textContent: 'Todo', selected: true, disabled: false },
+          { value: 'done', textContent: 'Done', selected: false, disabled: false },
+        ];
+        let ddDispatchedChange = 0;
+        const ddMockSelect = {
+          ...makeNode('mock-dd-sel', 'SELECT', { attrs: { 'aria-label': 'Status filter' } }),
+          value: 'todo',
+          selectedIndex: 0,
+          options: ddOpts,
+          parentNode: ddParent,
+          dispatchEvent: (ev) => { if (ev && ev.type === 'change') ddDispatchedChange += 1; },
+        };
+        vmCtxH34._ddScopeH34 = { querySelectorAll: (sel) => (sel === 'select' ? [ddMockSelect] : []) };
+        vm.runInContext('upgradeHudSelects(_ddScopeH34);', vmCtxH34);
+        const ddBtn = ddMockSelect._hudDdBtn;
+        const ddUpgradedOk = Boolean(
+          ddMockSelect.classList.contains('hud-native-select')
+          && ddMockSelect.tabIndex === -1
+          && ddBtn
+          && ddBtn.classList.contains('hud-dd-btn')
+          && ddBtn.getAttribute('role') === 'combobox'
+          && ddBtn.innerHTML.includes('Todo'),
+        );
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '.hud-dd-btn' ? ddBtn : null) } });
+        const ddOpenedOk = !ddPortalEl.classList.contains('hidden-pane')
+          && ddPortalEl.innerHTML.includes('data-dd-value="done"')
+          && ddBtn.getAttribute('aria-expanded') === 'true';
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '.hud-dd-opt' ? { dataset: { ddValue: 'done' } } : null) } });
+        const regCustomDropdownOk = ddUpgradedOk
+          && ddOpenedOk
+          && ddMockSelect.value === 'done'
+          && ddDispatchedChange === 1
+          && ddPortalEl.classList.contains('hidden-pane')
+          && ddBtn.innerHTML.includes('Done');
+
+        // Inline archived toggle: switches view to archivedNotes in-place (ZERO chat dispatch!) and shows Restore + Delete
+        let archivedChatCalls = 0;
+        vmCtxH34.window.runQuickCommand = () => { archivedChatCalls += 1; };
+        vmCurrentSnapH34 = {
+          ...vmCurrentSnapH34,
+          digest: 'dig-h34-arch-inline',
+          board: {
+            ...vmCurrentSnapH34.board,
+            archivedCount: 1,
+            archivedNotes: [
+              { id: 'b-20261223-445566', file: '20261223-445566-board-idea.md', title: 'Archived Idea Note', kind: 'idea', status: 'archived', priority: 'medium', tags: ['ux'], bodyPreview: 'Archived body', fileHash: 'hash2-arch', updated: '2026-12-23T02:00:00Z' },
+            ],
+          },
+        };
+        vm.runInContext(`latestData = ${JSON.stringify(vmCurrentSnapH34)}; renderBoard(latestData);`, vmCtxH34);
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'toggle-archived-view' } } : null) } });
+        const archivedInlineHtml = boardViewEl.innerHTML;
+        const regInlineArchivedOk = archivedChatCalls === 0
+          && archivedInlineHtml.includes('Showing archived notes (1)')
+          && archivedInlineHtml.includes('Archived Idea Note')
+          && archivedInlineHtml.includes('data-board-action="restore-note"')
+          && !archivedInlineHtml.includes('data-board-action="delete-note"')
+          && archivedInlineHtml.includes('Back to Active');
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'toggle-archived-view' } } : null) } });
+
+        // Card click opens preview drawer (while action-bar click does not) + 2-step Delete in preview drawer ONLY
+        let openedCardId = '';
+        const origOpenDrawerH34 = vmCtxH34.window.openBoardNoteDrawer;
+        vmCtxH34.window.openBoardNoteDrawer = (id) => { openedCardId = String(id || ''); };
+        await fireDocEventH34('click', {
+          target: {
+            closest: (sel) => (sel === '.board-card[data-board-card-open]' ? { dataset: { boardCardOpen: 'b-20261223-998877' } } : null),
+          },
+        });
+        const regCardClickOpenOk = openedCardId === 'b-20261223-998877';
+        vmCtxH34.window.openBoardNoteDrawer = origOpenDrawerH34;
+
+        const deletePayloadsH34 = [];
+        vmFetchImplH34 = async (url, opts = {}) => {
+          if (String(url).startsWith('/api/status')) return { ok: true, status: 200, json: async () => vmCurrentSnapH34 };
+          if (String(url).startsWith('/api/board/note')) {
+            const body = JSON.parse(opts.body || '{}');
+            deletePayloadsH34.push(body);
+            vmCurrentSnapH34 = {
+              ...vmCurrentSnapH34,
+              digest: 'dig-h34-deleted',
+              board: { ...vmCurrentSnapH34.board, notes: vmCurrentSnapH34.board.notes.filter((n) => n.id !== body.id) },
+            };
+            return { ok: true, status: 200, json: async () => ({ ok: true, action: 'delete', deleted: true, id: body.id }) };
+          }
+          return { ok: false, status: 404, json: async () => ({}) };
+        };
+        vm.runInContext(`currentBoardDrawerState = { note: { id: 'b-20261223-998877', title: 'Created via Enter', status: 'todo', kind: 'task', priority: 'medium', tags: [], body: 'Details', fileHash: 'hash-created-1' }, editMode: false, saving: false, confirmArchive: false, confirmDelete: false, errorState: null }; renderBoardDrawerContent();`, vmCtxH34);
+        const drawerControlsInit = vmDoc.getElementById('artifact-drawer-controls').innerHTML;
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'delete-drawer-note', noteId: 'b-20261223-998877', noteHash: 'hash-created-1' } } : null) } });
+        const delArmedNoPost = deletePayloadsH34.length === 0 && vmDoc.getElementById('artifact-drawer-controls').innerHTML.includes('data-board-action="confirm-delete-drawer-note"');
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'cancel-delete-drawer-note' } } : null) } });
+        const delCanceled = vm.runInContext('currentBoardDrawerState.confirmDelete === false', vmCtxH34);
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'delete-drawer-note', noteId: 'b-20261223-998877', noteHash: 'hash-created-1' } } : null) } });
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'confirm-delete-drawer-note', noteId: 'b-20261223-998877', noteHash: 'hash-created-1' } } : null) } });
+        await new Promise((r) => setImmediate(r));
+        const regDelete2StepOk = drawerControlsInit.includes('data-board-action="delete-drawer-note"')
+          && delArmedNoPost
+          && delCanceled
+          && deletePayloadsH34.length === 1
+          && deletePayloadsH34[0].action === 'delete'
+          && deletePayloadsH34[0].confirm === true
+          && deletePayloadsH34[0].expectedHash === 'hash-created-1'
+          && livePoliteEl.textContent.includes('Board note deleted');
+
+        // Skills & Subagents filter dropdowns beside search input (default All) + clickable Overview goal/review/research/artifact rows + clickable Skills cards
+        const skillsViewElH34 = vmDoc.getElementById('view-skills');
+        const skillsCardsElH34 = addNode('skills-cards-container', 'DIV');
+        const subagentsViewElH34 = vmDoc.getElementById('view-subagents');
+        const ovViewElH34 = vmDoc.getElementById('view-overview');
+        const openedGoalReceipts = [];
+        const openedMdDocs = [];
+        const openedSkillDocs = [];
+        vm.runInContext(`(() => {
+          const catSnap = {
+            ...latestData,
+            ultragoal: {
+              objective: 'Ship HUD polish',
+              counts: { complete: 1, total: 1 },
+              goals: [{ id: 'G1', title: 'Goal one', rigor: 'standard', productFailures: 0, status: 'complete', evidencePath: '.omagy/evidence/G1.json' }],
+              recentLedger: [],
+            },
+            reviews: {
+              ralplan: null,
+              hyperplan: [],
+              codeReviews: [{ recommendation: 'APPROVE', architectStatus: 'CLEAR', filesReviewed: 3, totalIssues: 0, file: '.omagy/artifacts/review-1.md', updatedAt: '2026-12-23T05:00:00Z' }],
+            },
+            research: [{ title: 'Deep Research One', lens: 'technical', compositeScore: 95, evalIntegrityVerdict: 'PASS', claims: { verified: 5, derived: 1, assumed: 0 }, file: '.omagy/artifacts/research/r1.md', updatedAt: '2026-12-23T05:00:00Z' }],
+            artifacts: {
+              plans: [{ title: 'Plan One', file: '.omagy/plans/p1.md', updatedAt: '2026-12-23T05:00:00Z' }],
+              specs: [],
+              handoffs: [],
+              ideas: [],
+              asks: [],
+            },
+            catalog: {
+              skills: [
+                { name: 'code-review', dir: 'code-review', category: 'Review', howToUse: 'Review code', quickStart: '/code-review', flags: ['--ship', '--audit'] },
+                { name: 'board', dir: 'board', category: 'Knowledge', howToUse: 'Board notes', quickStart: '/board', flags: [] },
+              ],
+              subagents: [
+                { name: 'architect', lane: 'Review', whenToUse: 'Architecture', cliModel: 'inherit', defaultPrompt: 'Review' },
+                { name: 'executor', lane: 'Build', whenToUse: 'Build code', cliModel: 'inherit', defaultPrompt: 'Build' },
+              ],
+              workflows: [],
+            },
+          };
+          latestData = catSnap;
+          overviewReviewTab = 'reviews';
+          renderOverview(catSnap);
+          renderSkills(catSnap);
+          renderSubagents(catSnap);
+        })()`, vmCtxH34);
+        const ovReviewsHtmlH34 = ovViewElH34.innerHTML;
+        vm.runInContext("overviewReviewTab = 'research'; renderOverview(latestData);", vmCtxH34);
+        const ovResearchHtmlH34 = ovViewElH34.innerHTML;
+        const origOpenReceiptH34 = vm.runInContext('window.openJsonReceiptDrawer', vmCtxH34);
+        const origOpenMdH34 = vm.runInContext('window.openMarkdownDrawer', vmCtxH34);
+        const origOpenSkillH34 = vm.runInContext('window.openSkillMarkdownDrawer', vmCtxH34);
+        vmCtxH34.window.openJsonReceiptDrawer = (file, title, kind) => { openedGoalReceipts.push({ file, title, kind }); };
+        vmCtxH34.window.openMarkdownDrawer = (file, title, kind) => { openedMdDocs.push({ file, title, kind }); };
+        vmCtxH34.window.openSkillMarkdownDrawer = (dir, ref, name) => { openedSkillDocs.push({ dir, ref, name }); };
+        await fireDocEventH34('click', {
+          target: {
+            closest: (sel) => (sel.includes('goal-row-clickable') ? { dataset: { receiptFile: '.omagy/evidence/G1.json', receiptGid: 'G1' } } : null),
+          },
+        });
+        await fireDocEventH34('click', {
+          target: {
+            closest: (sel) => (sel.includes('row-card-clickable') ? { dataset: { mdFile: '.omagy/artifacts/review-1.md', mdTitle: 'Code Review Report', mdKind: 'review' } } : null),
+          },
+        });
+        await fireDocEventH34('click', {
+          target: {
+            closest: (sel) => (sel.includes('skill-card-clickable') ? { dataset: { skillPreview: 'code-review', skillName: 'code-review' } } : null),
+          },
+        });
+        // Clicking inside .cmd-box must NOT trigger skill card preview
+        await fireDocEventH34('click', {
+          target: {
+            closest: (sel) => {
+              if (sel.includes('.cmd-box')) return { tagName: 'INPUT' };
+              if (sel.includes('skill-card-clickable')) return { dataset: { skillPreview: 'code-review', skillName: 'code-review' } };
+              return null;
+            },
+          },
+        });
+        vmCtxH34.window.openJsonReceiptDrawer = origOpenReceiptH34;
+        vmCtxH34.window.openMarkdownDrawer = origOpenMdH34;
+        vmCtxH34.window.openSkillMarkdownDrawer = origOpenSkillH34;
+        const skillCardsHtmlH34 = skillsCardsElH34.innerHTML;
+        const regCatalogDropdownsOk = skillsViewElH34.innerHTML.includes('class="catalog-search-row"')
+          && skillsViewElH34.innerHTML.includes('id="skill-category-filter"')
+          && skillsViewElH34.innerHTML.includes('<option value="All" selected>All</option>')
+          && !skillsViewElH34.innerHTML.includes('data-sliding-tabs="skill-cat"')
+          && skillCardsHtmlH34.includes('class="card cat-accent-card skill-card-clickable"')
+          && skillCardsHtmlH34.includes('data-skill-preview="code-review"')
+          && !skillCardsHtmlH34.includes('>Preview</span>')
+          && skillCardsHtmlH34.includes('class="skill-card-head"')
+          && skillCardsHtmlH34.includes('class="skill-card-desc"')
+          && skillCardsHtmlH34.includes('class="skill-flags-row"')
+          && skillCardsHtmlH34.indexOf('class="skill-card-desc"') < skillCardsHtmlH34.indexOf('class="skill-flags-row"')
+          && ovReviewsHtmlH34.includes('class="hud-table ug-goals-table"')
+          && ovReviewsHtmlH34.includes('class="goal-row-clickable"')
+          && ovReviewsHtmlH34.includes('data-receipt-file=".omagy/evidence/G1.json"')
+          && !ovReviewsHtmlH34.includes('>Receipt</button>')
+          && ovReviewsHtmlH34.includes('class="list-row-card row-card-clickable"')
+          && ovReviewsHtmlH34.includes('data-md-file=".omagy/artifacts/review-1.md"')
+          && !ovReviewsHtmlH34.includes('>Preview</button>')
+          && ovResearchHtmlH34.includes('data-md-file=".omagy/artifacts/research/r1.md"')
+          && !ovResearchHtmlH34.includes('>Open Report</button>')
+          && ovReviewsHtmlH34.includes('class="artifact-row row-card-clickable"')
+          && ovReviewsHtmlH34.includes('data-md-file=".omagy/plans/p1.md"')
+          && !ovReviewsHtmlH34.includes('>Open</button>')
+          && openedGoalReceipts.length === 1
+          && openedGoalReceipts[0].file === '.omagy/evidence/G1.json'
+          && openedMdDocs.length === 1
+          && openedMdDocs[0].file === '.omagy/artifacts/review-1.md'
+          && openedSkillDocs.length === 1
+          && openedSkillDocs[0].dir === 'code-review'
+          && subagentsViewElH34.innerHTML.includes('class="catalog-search-row"')
+          && subagentsViewElH34.innerHTML.includes('id="subagent-lane-filter"')
+          && subagentsViewElH34.innerHTML.includes('<option value="All" selected>All</option>')
+          && !subagentsViewElH34.innerHTML.includes('data-sliding-tabs="sa-lane"');
+
+        // Unified + New Note button opens/toggles composer (single bottom Cancel button) & auto-hide scrollbar pulses root + inner targets on scroll
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'open-composer' } } : null) } });
+        const composerOpenedHtml = boardViewEl.innerHTML;
+        const composerCancelCount = (composerOpenedHtml.match(/data-board-action="cancel-composer"/g) || []).length;
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'open-composer' } } : null) } });
+        const composerClosedHtml = boardViewEl.innerHTML;
+        const scrollProbeNode = addNode('scroll-probe-node', 'DIV');
+        scrollProbeNode.nodeType = 1;
+        await fireDocEventH34('scroll', { target: scrollProbeNode });
+        await fireDocEventH34('scroll', { target: vmDoc });
+        const regComposerAndScrollOk = composerOpenedHtml.includes('class="board-composer-panel"')
+          && composerCancelCount === 1
+          && !composerClosedHtml.includes('class="board-composer-panel"')
+          && scrollProbeNode.classList.contains('is-scrolling')
+          && vmDoc.documentElement.classList.contains('is-scrolling')
+          && vmDoc.body.classList.contains('is-scrolling');
+
+        // Explicit Kanban stays 'kanban' even at narrow width (< 580px) & renders horizontal scroll track + Prev/Next buttons
+        const kanbanTrackNode = addNode('board-kanban-track', 'DIV');
+        kanbanTrackNode.scrollLeft = 0;
+        kanbanTrackNode.scrollWidth = 1400;
+        kanbanTrackNode.clientWidth = 360;
+        addNode('board-kanban-left', 'BUTTON');
+        addNode('board-kanban-right', 'BUTTON');
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'set-layout', layout: 'kanban' } } : null) } });
+        const narrowKanbanLayout = vm.runInContext("resolveEffectiveBoardLayout(document.getElementById('view-board'))", vmCtxH34);
+        const kanbanHtml = boardViewEl.innerHTML;
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-board-action]' ? { dataset: { boardAction: 'kanban-scroll-right' } } : null) } });
+        const regNarrowKanbanOk = boardViewEl.offsetWidth < 580
+          && narrowKanbanLayout === 'kanban'
+          && kanbanHtml.includes('id="board-kanban-track"')
+          && kanbanHtml.includes('data-board-action="kanban-scroll-left"')
+          && kanbanHtml.includes('data-board-action="kanban-scroll-right"')
+          && kanbanTrackNode.scrollLeft === 274;
+
+        h34VmOk = !vmCheck.threwWithoutBoard
+          && regFilterFocusOk
+          && regLightBorderContrastOk
+          && regCustomDropdownOk
+          && regInlineArchivedOk
+          && regCardClickOpenOk
+          && regDelete2StepOk
+          && regCatalogDropdownsOk
+          && regComposerAndScrollOk
+          && regNarrowKanbanOk
+          && !vmCheck.minOvHtml.includes('kpi-strip')
+          && vmCheck.kpiTileCount === 0
+          && vmCheck.boardTabCountText === '2'
+          && !vmCheck.boardHtml.includes('Tracked in git · omagy_board/')
+          && !vmCheck.boardHtml.includes('board-provenance-pill')
+          && vmCheck.boardHtml.includes('data-board-card-open=')
+          && !vmCheck.boardHtml.includes('>Open</button>')
+          && vmCheck.boardHtml.includes('data-board-action="open-composer"')
+          && vmCheck.boardHtml.includes('+ New Note')
+          && !vmCheck.boardHtml.includes('+ Bug Report')
+          && !vmCheck.boardHtml.includes('open-preset')
+          && vmCheck.boardHtml.includes('id="board-status-filter"')
+          && vmCheck.boardHtml.includes('id="board-items-region"')
+          && vmCheck.boardHtml.includes('data-board-action="toggle-archived-view"')
+          && !vmCheck.boardHtml.includes('data-board-action="list-archived-chat"')
+          && vmCheck.boardHtml.includes('<select id="board-status-filter" class="board-status-select catalog-filter-select"')
+          && vmCheck.boardHtml.includes('data-board-action="archive-note"')
+          && !vmCheck.boardHtml.includes('data-board-action="delete-note"')
+          && vmCheck.boardHtml.includes('data-board-action="autopilot-note"')
+          && !vmCheck.boardHtml.includes('data-board-action="plan-note"')
+          && vmCheck.palHtml.includes(boardIconPath)
+          && vmCheck.palHtml.includes('board')
+          && vmCheck.protoKindBadge.includes('>NOTE<')
+          && !vmCheck.protoKindBadge.includes('native code')
+          && editInput === true
+          && editTextarea === true
+          && editSelect === true
+          && editOutside === false
+          && reg422Ok
+          && regEnterCreateOk
+          && regBgDeferOk
+          && regMoveOk
+          && regArchiveOk
+          && regDrawerCloseOk
+          && regKey6Ok
+          && regAutopilotFenceOk
+          && regSlashBoardOk
+          && regDrawerA11yOk
+          && regSc214Ok
+          && regDraftSyncOk
+          && regPartialSearchOk
+          && Boolean(palListEl && ovEl);
+      }
+    } finally {
+      h34SseSrv?.closeAllSseClients?.();
+      if (prevOmagyWorkspaceH34 === undefined) delete process.env.OMAGY_WORKSPACE;
+      else process.env.OMAGY_WORKSPACE = prevOmagyWorkspaceH34;
+      rmDirSafe(h34Root);
+    }
+    const h34Ok = h34StaticOk && h34ZeroMutAndColdOk && h34CrudOk && h34XssOk && h34SseOk && h34VmOk;
+
+    // H35: HUD Overview Plugin & Updates card, 4 update routes, hermetic opt-in auto-check,
+    // split-brain HTML freeze, watcher teardown + resync, sibling Claude drift, client VM, & static ceilings.
+    const h35Root = fs.mkdtempSync(path.join(os.tmpdir(), 'omagy-hud-h35-'));
+    let h35StubServer = null;
+    let h35Srv = null;
+    let h35BootSseSrv = null;
+    let h35SwrSrv = null;
+    let h35DeskAuto = null;
+    let h35AutoSrv = null;
+    let h35AutoOffSrv = null;
+    let h35StatusAndSseOk = false;
+    let h35SettingsAndCheckOk = false;
+    let h35NotesOk = false;
+    let h35UpdateAndFreezeOk = false;
+    let h35AutoCheckOk = false;
+    let h35BootWarmAndSwrOk = false;
+    let h35VmOk = false;
+    let h35StaticOk = false;
+    try {
+      const cleanH35Env = { ...process.env };
+      delete cleanH35Env.OMAGY_SELFTEST;
+      delete cleanH35Env.CI;
+      delete cleanH35Env.DO_NOT_TRACK;
+      delete cleanH35Env.OMAGY_DISABLE_UPDATE_CHECK;
+
+      let stubCheckHits = 0;
+      let stubNotesHits = 0;
+      const stubNotesPayload = {
+        tag_name: 'v0.16.0',
+        name: 'Release v0.16.0',
+        published_at: '2026-12-23T02:00:00Z',
+        html_url: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0',
+        body: '## Highlights\n\n- Added **Shared Board**\n- XSS check: <script>alert(1)</script><img src=x onerror=alert(2)>\n',
+      };
+      let stubBaseUrl = '';
+      let stubFetchFallback = null;
+      h35StubServer = http.createServer((req, res) => {
+        if (req.method === 'HEAD' && req.url === '/releases/latest') {
+          stubCheckHits += 1;
+          res.writeHead(302, { Location: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0' });
+          res.end();
+          return;
+        }
+        if (req.method === 'GET' && req.url === '/api/releases/tags/v0.16.0') {
+          stubNotesHits += 1;
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(stubNotesPayload));
+          return;
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ message: 'Not Found' }));
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          h35StubServer.once('error', reject);
+          h35StubServer.listen(0, BIND_HOST, () => resolve());
+        });
+        const sAddr = h35StubServer.address();
+        stubBaseUrl = `http://${BIND_HOST}:${sAddr.port}`;
+      } catch (err) { /* fail open: sandbox may block loopback bind; fall back to in-process stub fetch */
+        if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+          h35StubServer = null;
+          stubBaseUrl = 'http://127.0.0.1:49999';
+          stubFetchFallback = async (url, init = {}) => {
+            const u = new URL(String(url));
+            if (String(init.method || 'GET').toUpperCase() === 'HEAD' && u.pathname === '/releases/latest') {
+              stubCheckHits += 1;
+              return new Response(null, { status: 302, headers: { location: 'https://github.com/Yomudogly/oh-my-agy/releases/tag/v0.16.0' } });
+            }
+            if (u.pathname === '/api/releases/tags/v0.16.0') {
+              stubNotesHits += 1;
+              return new Response(JSON.stringify(stubNotesPayload), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          };
+        } else {
+          throw err;
+        }
+      }
+
+      // Build local bare git fixture: v0.15.2 -> annotated v0.16.0 touching sidecars/hud/main.mjs
+      const h35Remote = path.join(h35Root, 'remote.git');
+      const h35Seed = path.join(h35Root, 'seed');
+      const h35Ws = path.join(h35Root, 'workspace-parent');
+      const h35PluginDir = path.join(h35Ws, 'plugins', 'oh-my-agy');
+      const h35PluginDataDir = path.join(h35Root, 'plugin-data');
+      const h35ClaudeCfg = path.join(h35Root, 'claude-cfg');
+      fs.mkdirSync(h35Remote, { recursive: true });
+      fs.mkdirSync(h35Seed, { recursive: true });
+      fs.mkdirSync(path.dirname(h35PluginDir), { recursive: true });
+      fs.mkdirSync(h35PluginDataDir, { recursive: true });
+      fs.mkdirSync(path.join(h35ClaudeCfg, 'plugins', 'oh-my-agy'), { recursive: true });
+
+      const gitRun = (cwd, args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' });
+      gitRun(h35Remote, ['init', '--bare', '-q']);
+      gitRun(h35Seed, ['init', '-q', '-b', 'main']);
+      gitRun(h35Seed, ['config', 'user.email', 'h35@example.com']);
+      gitRun(h35Seed, ['config', 'user.name', 'H35 Test']);
+      fs.mkdirSync(path.join(h35Seed, 'sidecars', 'hud'), { recursive: true });
+      fs.writeFileSync(path.join(h35Seed, '.gitignore'), '.omagy/\n', 'utf8');
+      fs.writeFileSync(path.join(h35Seed, 'plugin.json'), JSON.stringify({ name: 'oh-my-agy', version: '0.15.2' }, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(path.join(h35Seed, 'sidecars', 'hud', 'main.mjs'), 'export const VER = "0.15.2";\n', 'utf8');
+      fs.writeFileSync(path.join(h35Seed, 'sidecars', 'hud', 'ui.mjs'), 'export function renderHudHtml() { return "<html>H35-ui-0.15.2</html>"; }\n', 'utf8');
+      fs.writeFileSync(path.join(h35Seed, 'sidecars', 'hud', 'client.mjs'), 'export function renderHudClientScript() { return "client-0.15.2"; }\n', 'utf8');
+      gitRun(h35Seed, ['add', '.']);
+      gitRun(h35Seed, ['commit', '-qm', 'v0.15.2']);
+      gitRun(h35Seed, ['tag', 'v0.15.2']);
+      gitRun(h35Seed, ['remote', 'add', 'origin', h35Remote]);
+      gitRun(h35Seed, ['push', '-q', 'origin', 'main', '--tags']);
+
+      fs.writeFileSync(path.join(h35Seed, 'plugin.json'), JSON.stringify({ name: 'oh-my-agy', version: '0.16.0' }, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(path.join(h35Seed, 'sidecars', 'hud', 'main.mjs'), 'export const VER = "0.16.0";\n', 'utf8');
+      gitRun(h35Seed, ['add', '.']);
+      gitRun(h35Seed, ['commit', '-qm', 'v0.16.0']);
+      gitRun(h35Seed, ['tag', '-a', 'v0.16.0', '-m', 'Release v0.16.0']);
+      gitRun(h35Seed, ['push', '-q', 'origin', 'main', '--tags']);
+
+      gitRun(path.dirname(h35PluginDir), ['clone', '-q', '--branch', 'main', h35Remote, h35PluginDir]);
+      gitRun(h35PluginDir, ['reset', '--hard', '-q', 'v0.15.2']);
+      // Gitignored .omagy/state inside plugin checkout allows SSE on parent workspace to watch a subdir inside h35PluginDir while keeping git status clean!
+      fs.mkdirSync(path.join(h35PluginDir, '.omagy', 'state'), { recursive: true });
+      // Stale sibling Claude host bundle (v0.15.0)
+      fs.writeFileSync(path.join(h35ClaudeCfg, 'plugins', 'oh-my-agy', 'plugin.json'), JSON.stringify({ name: 'oh-my-agy', version: '0.15.0' }), 'utf8');
+      fs.writeFileSync(path.join(h35ClaudeCfg, 'plugins', 'oh-my-agy', 'host-bundle.json'), JSON.stringify({
+        host: 'claude', sourceVersion: '0.15.0', pluginRoot: h35PluginDir,
+      }), 'utf8');
+
+      const h35UiPath = path.join(h35PluginDir, 'sidecars', 'hud', 'ui.mjs');
+      const h35ClientPath = path.join(h35PluginDir, 'sidecars', 'hud', 'client.mjs');
+      const h35Argv1 = path.join(h35PluginDir, 'sidecars', 'hud', 'main.mjs');
+      const h35UpdateOps = {
+        releaseLatestUrl: `${stubBaseUrl}/releases/latest`,
+        releaseNotesApiBase: `${stubBaseUrl}/api/releases/tags/`,
+        originAllowlistRe: /.*/,
+        allowFileProtocol: true,
+        ...(stubFetchFallback ? { fetchImpl: stubFetchFallback } : {}),
+      };
+      const h35Tok = 'h35-update-tok';
+      const h35PostHdrs = { 'X-Sidecar-Token': h35Tok, 'Content-Type': 'application/json' };
+      h35Srv = createHudServer(h35Tok, {
+        workspaceRoot: h35Ws,
+        pluginRoot: h35PluginDir,
+        bootPluginVersion: '0.15.2',
+        uiModulePath: h35UiPath,
+        clientModulePath: h35ClientPath,
+        initialHtml: '<html>H35-frozen-0.15.2</html>',
+        pluginDataDir: h35PluginDataDir,
+        argv1: h35Argv1,
+        env: cleanH35Env,
+        hostDriftOpts: { claudeConfigDir: h35ClaudeCfg },
+        updateOps: h35UpdateOps,
+      });
+      const h35DeskTok = 'h35-desk-tok';
+      const h35DeskSrv = createHudServer(h35DeskTok, {
+        desktopServe: true,
+        workspaceRoot: h35Ws,
+        pluginRoot: h35PluginDir,
+        bootPluginVersion: '0.15.2',
+        pluginDataDir: h35PluginDataDir,
+        argv1: h35Argv1,
+        env: cleanH35Env,
+        hostDriftOpts: { claudeConfigDir: h35ClaudeCfg },
+        updateOps: h35UpdateOps,
+        sameUidVerifier: () => true,
+      });
+
+      // 1. GET /api/status + SSE initial frame thread pluginUpdate with 0 stub hits and 0 PLUGIN_DATA mutations
+      const pdataBefore = snapshotTreeDigest(h35PluginDataDir);
+      const st1 = await invokeHttp('GET', '/api/status', { 'X-Sidecar-Token': h35Tok }, undefined, h35Srv);
+      const pdataAfter = snapshotTreeDigest(h35PluginDataDir);
+      const sseH35 = openSseClient('/api/events', { 'X-Sidecar-Token': h35Tok }, h35Srv);
+      const sseFrame1 = await sseH35.waitForFrame(1);
+      h35StatusAndSseOk = h35Srv.autoCheckUpdates === false
+        && h35DeskSrv.autoCheckUpdates === false
+        && st1.status === 200
+        && st1.json?.pluginUpdate?.installedVersion === '0.15.2'
+        && st1.json?.pluginUpdate?.bootVersion === '0.15.2'
+        && st1.json?.pluginUpdate?.diskVersion === '0.15.2'
+        && st1.json?.pluginUpdate?.autoCheckOnRestart === true
+        && st1.json?.pluginUpdate?.reloadRequired === false
+        && Array.isArray(st1.json?.pluginUpdate?.hostBundleDrift)
+        && st1.json.pluginUpdate.hostBundleDrift.some((d) => d.host === 'claude' && d.bundleVersion === '0.15.0')
+        && stubCheckHits === 0
+        && pdataBefore === pdataAfter
+        && fs.readdirSync(h35PluginDataDir).length === 0
+        && sseFrame1?.pluginUpdate?.installedVersion === '0.15.2'
+        && sseFrame1?.pluginUpdate?.bootVersion === '0.15.2';
+
+      // 2. POST /api/plugin-update-settings toggles 0o600 persistence + POST /api/plugin-update-check
+      const setBad = await invokeHttp('POST', '/api/plugin-update-settings', h35PostHdrs, { autoCheckOnRestart: 'nope' }, h35Srv);
+      const setOff = await invokeHttp('POST', '/api/plugin-update-settings', h35PostHdrs, { autoCheckOnRestart: false }, h35Srv);
+      const settingsFile = path.join(h35PluginDataDir, 'update-settings.json');
+      const settingsModeOk = process.platform === 'win32'
+        ? true
+        : (fs.existsSync(settingsFile) && ((fs.statSync(settingsFile).mode & 0o777) === 0o600));
+      const settingsJson = readJson(settingsFile);
+      const setOn = await invokeHttp('POST', '/api/plugin-update-settings', h35PostHdrs, { autoCheckOnRestart: true }, h35Srv);
+      const chkRes = await invokeHttp('POST', '/api/plugin-update-check', h35PostHdrs, { force: true }, h35Srv);
+      const stAfterChk = await invokeHttp('GET', '/api/status', { 'X-Sidecar-Token': h35Tok }, undefined, h35Srv);
+      h35SettingsAndCheckOk = setBad.status === 400
+        && setOff.status === 200 && setOff.json?.autoCheckOnRestart === false
+        && settingsModeOk && settingsJson?.autoCheckOnRestart === false
+        && setOn.status === 200 && setOn.json?.autoCheckOnRestart === true
+        && chkRes.status === 200
+        && chkRes.json?.latestVersion === '0.16.0'
+        && chkRes.json?.updateAvailable === true
+        && chkRes.json?.source === 'github-302'
+        && chkRes.json?.topology === 'git-clone-clean'
+        && chkRes.json?.canSelfUpdate === true
+        && stAfterChk.json?.pluginUpdate?.latestVersion === '0.16.0'
+        && stAfterChk.json?.pluginUpdate?.canSelfUpdate === true;
+
+      // 3. GET /api/plugin-release-notes: auth, validation, & renderSafeMarkdown XSS escape
+      const notesUnauth = await invokeHttp('GET', '/api/plugin-release-notes?version=0.16.0', {}, undefined, h35Srv);
+      const notesBadVer = await invokeHttp('GET', '/api/plugin-release-notes?version=bad-ver', { 'X-Sidecar-Token': h35Tok }, undefined, h35Srv);
+      const notesOkRes = await invokeHttp('GET', '/api/plugin-release-notes?version=0.16.0', { 'X-Sidecar-Token': h35Tok }, undefined, h35Srv);
+      const notesHdrs = Object.fromEntries(Object.entries(notesOkRes.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      const notesRendered = renderSafeMarkdown(notesOkRes.json?.body || '');
+      h35NotesOk = notesUnauth.status === 401
+        && notesBadVer.status === 400 && notesBadVer.json?.error === 'invalid_version'
+        && notesOkRes.status === 200
+        && notesHdrs['cache-control'] === 'no-store'
+        && notesHdrs['x-content-type-options'] === 'nosniff'
+        && String(notesOkRes.json?.body || '').includes('<script>alert(1)</script>')
+        && !/<script\b/i.test(notesRendered)
+        && !/<img\b/i.test(notesRendered)
+        && notesRendered.includes('&lt;script&gt;alert(1)&lt;/script&gt;');
+
+      // 4. POST /api/plugin-update: confirm guard, query-token 401 in BOTH modes, Host/Origin 403,
+      // closeWatchersForPath teardown + resync, disk bump 0.16.0, reloadRequired, frozen getLiveHtml(), & Claude drift
+      const updNoConfirm = await invokeHttp('POST', '/api/plugin-update', h35PostHdrs, { targetVersion: '0.16.0' }, h35Srv);
+      const updQTokAgy = await invokeHttp('POST', `/api/plugin-update?token=${h35Tok}`, { 'Content-Type': 'application/json' }, { confirm: true, targetVersion: '0.16.0' }, h35Srv);
+      const updQTokDesk = await invokeHttp('POST', `/api/plugin-update?token=${h35DeskTok}`, { 'Content-Type': 'application/json' }, { confirm: true, targetVersion: '0.16.0' }, h35DeskSrv);
+      const updEvilHost = await invokeHttp('POST', '/api/plugin-update', { ...h35PostHdrs, Host: 'evil.com:43123' }, { confirm: true, targetVersion: '0.16.0' }, h35Srv);
+      const updEvilOrigin = await invokeHttp('POST', '/api/plugin-update', { ...h35PostHdrs, Origin: 'http://evil.com' }, { confirm: true, targetVersion: '0.16.0' }, h35Srv);
+
+      const origCloseWatchers = h35Srv.closeWatchersForPath;
+      let spyClosedCount = 0;
+      let spyDiskBefore = '';
+      let spyDiskAtResync = '';
+      let spyResyncCalled = false;
+      h35Srv.closeWatchersForPath = (targetDir) => {
+        spyDiskBefore = readJson(path.join(h35PluginDir, 'plugin.json'))?.version || '';
+        const handle = origCloseWatchers(targetDir);
+        spyClosedCount = handle.closedCount;
+        return {
+          closedCount: handle.closedCount,
+          resync: () => {
+            spyDiskAtResync = readJson(path.join(h35PluginDir, 'plugin.json'))?.version || '';
+            spyResyncCalled = true;
+            handle.resync();
+          },
+        };
+      };
+      const framesBeforeUpd = sseH35.frames.length;
+      const updOkRes = await invokeHttp('POST', '/api/plugin-update', h35PostHdrs, { confirm: true, targetVersion: '0.16.0' }, h35Srv);
+      const postUpdFrame = await sseH35.waitForFrame(framesBeforeUpd + 1);
+      await sseH35.closeAndWait();
+
+      // Bump temp ui.mjs mtime after 0.15.2 -> 0.16.0 update and verify getLiveHtml() stays FROZEN!
+      const tPlus3 = new Date(Date.now() + 3000);
+      fs.writeFileSync(h35UiPath, 'export function renderHudHtml() { return "<html>H35-UNFROZEN-NEW</html>"; }\n', 'utf8');
+      fs.utimesSync(h35UiPath, tPlus3, tPlus3);
+      const frozenHtmlAfterUpd = await h35Srv.getHtmlLoader().getLiveHtml();
+      gitRun(h35PluginDir, ['checkout', '--', 'sidecars/hud/ui.mjs']);
+      const stAfterUpd = await invokeHttp('GET', '/api/status', { 'X-Sidecar-Token': h35Tok }, undefined, h35Srv);
+      h35UpdateAndFreezeOk = updNoConfirm.status === 400 && updNoConfirm.json?.error === 'confirmation_required'
+        && updQTokAgy.status === 401 && updQTokAgy.json?.error === 'unauthorized'
+        && updQTokDesk.status === 401 && updQTokDesk.json?.error === 'unauthorized'
+        && updEvilHost.status === 403 && updEvilHost.json?.error === 'forbidden_host'
+        && updEvilOrigin.status === 403 && updEvilOrigin.json?.error === 'forbidden_origin'
+        && updOkRes.status === 200
+        && updOkRes.json?.ok === true
+        && updOkRes.json?.previousVersion === '0.15.2'
+        && updOkRes.json?.newVersion === '0.16.0'
+        && updOkRes.json?.reloadRequired === true
+        && updOkRes.json?.reloadBoundary === 'hud-or-mcp'
+        && Array.isArray(updOkRes.json?.hostBundleDrift)
+        && updOkRes.json.hostBundleDrift.some((d) => d.host === 'claude' && d.bundleVersion === '0.15.0' && d.refreshCommand === 'sh hooks/run.sh host-setup claude')
+        && spyClosedCount >= 1
+        && spyDiskBefore === '0.15.2'
+        && spyResyncCalled === true
+        && spyDiskAtResync === '0.16.0'
+        && readJson(path.join(h35PluginDir, 'plugin.json'))?.version === '0.16.0'
+        && h35Srv.isHudReloadRequired() === true
+        && frozenHtmlAfterUpd === '<html>H35-frozen-0.15.2</html>'
+        && postUpdFrame?.pluginUpdate?.reloadRequired === true
+        && postUpdFrame?.pluginUpdate?.diskVersion === '0.16.0'
+        && stAfterUpd.json?.pluginUpdate?.reloadRequired === true
+        && stAfterUpd.json?.pluginUpdate?.bootVersion === '0.15.2'
+        && stAfterUpd.json?.pluginUpdate?.diskVersion === '0.16.0';
+
+      // 5. Hermetic autoCheckUpdates opt-in isolation (default false on createHudServer & startDesktopHudServer = 0 hits; opt-in true = <= 1 hit)
+      const h35AutoDataDir = path.join(h35Root, 'auto-pdata');
+      const h35AutoOffDataDir = path.join(h35Root, 'auto-off-pdata');
+      fs.mkdirSync(h35AutoDataDir, { recursive: true });
+      fs.mkdirSync(h35AutoOffDataDir, { recursive: true });
+      fs.writeFileSync(path.join(h35AutoOffDataDir, 'update-settings.json'), JSON.stringify({ schemaVersion: 1, autoCheckOnRestart: false }), { mode: 0o600 });
+
+      const hitsBeforeDefault = stubCheckHits;
+      const defAutoSrv = createHudServer('h35-def-tok', {
+        workspaceRoot: h35Ws, pluginRoot: h35PluginDir, pluginDataDir: h35AutoDataDir, env: cleanH35Env, updateOps: h35UpdateOps,
+      });
+      await invokeHttp('GET', '/', {}, undefined, defAutoSrv);
+      await defAutoSrv.triggerAutoUpdateCheckIfEnabled();
+      let deskDefaultHitsOk = true;
+      try {
+        h35DeskAuto = await startDesktopHudServer({
+          workspace: h35Ws, port: 0, registry: false,
+          pluginRoot: h35PluginDir, pluginDataDir: h35AutoDataDir, env: cleanH35Env, updateOps: h35UpdateOps, sameUidVerifier: () => true,
+        });
+        await invokeHttp('GET', '/', {}, undefined, h35DeskAuto.server);
+        await h35DeskAuto.server.triggerAutoUpdateCheckIfEnabled();
+        deskDefaultHitsOk = h35DeskAuto.server.autoCheckUpdates === false && stubCheckHits === hitsBeforeDefault;
+      } catch (err) { /* fail open: sandbox may disallow loopback bind */
+        if (err?.code !== 'EPERM' && err?.code !== 'EACCES') deskDefaultHitsOk = false;
+      }
+      const hitsAfterDefault = stubCheckHits;
+
+      h35AutoOffSrv = createHudServer('h35-off-tok', {
+        workspaceRoot: h35Ws, pluginRoot: h35PluginDir, pluginDataDir: h35AutoOffDataDir, env: cleanH35Env, autoCheckUpdates: true, updateOps: h35UpdateOps,
+      });
+      await invokeHttp('GET', '/', {}, undefined, h35AutoOffSrv);
+      await h35AutoOffSrv.triggerAutoUpdateCheckIfEnabled();
+      const hitsAfterSettingOff = stubCheckHits;
+
+      const h35AutoTok = 'h35-auto-tok';
+      h35AutoSrv = createHudServer(h35AutoTok, {
+        workspaceRoot: h35Ws, pluginRoot: h35PluginDir, pluginDataDir: h35AutoDataDir, env: cleanH35Env, autoCheckUpdates: true, updateOps: h35UpdateOps,
+      });
+      await invokeHttp('GET', '/', {}, undefined, h35AutoSrv);
+      await h35AutoSrv.triggerAutoUpdateCheckIfEnabled();
+      const autoSse = openSseClient('/api/events', { 'X-Sidecar-Token': h35AutoTok }, h35AutoSrv);
+      await autoSse.waitForFrame(1);
+      await autoSse.closeAndWait();
+      const hitsAfterOptIn = stubCheckHits;
+      const autoCacheJson = readJson(path.join(h35AutoDataDir, 'update-cache.json'));
+      h35AutoCheckOk = defAutoSrv.autoCheckUpdates === false
+        && deskDefaultHitsOk
+        && hitsAfterDefault === hitsBeforeDefault
+        && hitsAfterSettingOff === hitsBeforeDefault
+        && hitsAfterOptIn === hitsBeforeDefault + 1
+        && autoCacheJson?.latestVersion === '0.16.0';
+
+      // 5b. Boot-time SSE topology warm + broadcast (no Check Now) & stale-while-revalidate across >TTL poll ticks
+      const h35BootTok = 'h35-boot-tok';
+      h35BootSseSrv = createHudServer(h35BootTok, {
+        workspaceRoot: h35Ws,
+        pluginRoot: h35PluginDir,
+        bootPluginVersion: '0.16.0',
+        pluginDataDir: h35PluginDataDir,
+        argv1: h35Argv1,
+        env: cleanH35Env,
+        hostDriftOpts: { claudeConfigDir: h35ClaudeCfg },
+        updateOps: h35UpdateOps,
+      });
+      const bootSse = openSseClient('/api/events', { 'X-Sidecar-Token': h35BootTok }, h35BootSseSrv);
+      const bootFrame1 = await bootSse.waitForFrame(1);
+      let bootWarmCanSelfUpdate = Boolean(bootFrame1?.pluginUpdate?.canSelfUpdate === true && bootFrame1?.pluginUpdate?.topologyPending === false);
+      if (!bootWarmCanSelfUpdate) {
+        for (let fi = 2; fi <= 4; fi += 1) {
+          const bf = await bootSse.waitForFrame(fi);
+          if (bf?.pluginUpdate?.canSelfUpdate === true && bf?.pluginUpdate?.topologyPending === false) {
+            bootWarmCanSelfUpdate = true;
+            break;
+          }
+        }
+      }
+      await bootSse.closeAndWait();
+
+      let swrCalls = 0;
+      let releaseSwrCall2 = null;
+      const h35SwrTok = 'h35-swr-tok';
+      h35SwrSrv = createHudServer(h35SwrTok, {
+        workspaceRoot: h35Ws,
+        pluginRoot: h35PluginDir,
+        bootPluginVersion: '0.16.0',
+        pluginDataDir: h35PluginDataDir,
+        argv1: h35Argv1,
+        env: cleanH35Env,
+        topologyTtlMs: 2,
+        updateOps: {
+          ...h35UpdateOps,
+          detectInstallTopology: async () => {
+            swrCalls += 1;
+            const cleanTopo = { topology: 'git-clone-clean', canSelfUpdate: true, blockedReason: null, guidance: '', pending: false };
+            if (swrCalls === 1) return cleanTopo;
+            return new Promise((resolve) => { releaseSwrCall2 = () => resolve(cleanTopo); });
+          },
+        },
+      });
+      const waitUntilMs = async (targetMs) => {
+        while (Date.now() < targetMs) await new Promise((r) => setImmediate(r));
+      };
+      await invokeHttp('GET', '/api/status', { 'X-Sidecar-Token': h35SwrTok }, undefined, h35SwrSrv);
+      await new Promise((r) => setImmediate(r));
+      const swrWarmSt = await invokeHttp('GET', '/api/status', { 'X-Sidecar-Token': h35SwrTok }, undefined, h35SwrSrv);
+      await waitUntilMs(Date.now() + 5);
+      const swrStaleTickSt = await invokeHttp('GET', '/api/status', { 'X-Sidecar-Token': h35SwrTok }, undefined, h35SwrSrv);
+      await new Promise((r) => setImmediate(r));
+      if (typeof releaseSwrCall2 === 'function') releaseSwrCall2();
+      let h35OverlaySrv = null;
+      let h35UpToDateSrv = null;
+      const h35OverlayPlug = path.join(h35Root, 'overlay-plugin');
+      const h35OtherWs = path.join(h35Root, 'other-app-ws');
+      const h35DecoyWs = path.join(h35Root, 'decoy-ws');
+      const h35OverlayData = path.join(h35Root, 'overlay-pdata');
+      fs.mkdirSync(h35OtherWs, { recursive: true });
+      fs.mkdirSync(h35DecoyWs, { recursive: true });
+      fs.mkdirSync(h35OverlayData, { recursive: true });
+      gitRun(h35Root, ['clone', '-q', '--branch', 'main', h35Remote, h35OverlayPlug]);
+      gitRun(h35OverlayPlug, ['reset', '--hard', '-q', 'v0.15.2']);
+      const h35OvTok = 'h35-overlay-tok';
+      const h35OvPostHdrs = { 'X-Sidecar-Token': h35OvTok, 'Content-Type': 'application/json' };
+      h35OverlaySrv = createHudServer(h35OvTok, {
+        pluginRoot: h35OverlayPlug,
+        bootPluginVersion: '0.15.2',
+        pluginDataDir: h35OverlayData,
+        argv1: path.join(h35OverlayPlug, 'sidecars', 'hud', 'main.mjs'),
+        env: cleanH35Env,
+        hostDriftOpts: { workspaceDirs: [] },
+        updateOps: h35UpdateOps,
+      });
+      // (c) Cold POST /api/plugin-update-check does NOT poison immediate GET /api/status?workspaces=[plugin]
+      const coldChkOv = await invokeHttp('POST', '/api/plugin-update-check', h35OvPostHdrs, { force: true }, h35OverlaySrv);
+      const pluginWsQ = encodeURIComponent(JSON.stringify([h35OverlayPlug]));
+      const pluginSubWsQ = encodeURIComponent(JSON.stringify([path.join(h35OverlayPlug, 'sidecars', 'hud')]));
+      const decoyWsQ = encodeURIComponent(JSON.stringify([h35DecoyWs]));
+      const otherWsQ = encodeURIComponent(JSON.stringify([h35OtherWs]));
+      const stPluginOpen = await invokeHttp('GET', `/api/status?workspaces=${pluginWsQ}`, { 'X-Sidecar-Token': h35OvTok }, undefined, h35OverlaySrv);
+      // (a) Attacker passing ?workspaces=[decoy] CANNOT bypass active-workspace-is-plugin while plugin repo is open
+      const updDecoyBypass = await invokeHttp('POST', `/api/plugin-update?workspaces=${decoyWsQ}`, h35OvPostHdrs, { confirm: true, targetVersion: '0.16.0' }, h35OverlaySrv);
+      const stPluginSub = await invokeHttp('GET', `/api/status?workspaces=${pluginSubWsQ}`, { 'X-Sidecar-Token': h35OvTok }, undefined, h35OverlaySrv);
+      // (b) Switching away to [other-app] restores POST /api/plugin-update (200 ok: true)
+      const stOtherOpen = await invokeHttp('GET', `/api/status?workspaces=${otherWsQ}`, { 'X-Sidecar-Token': h35OvTok }, undefined, h35OverlaySrv);
+      const updAfterSwitch = await invokeHttp('POST', `/api/plugin-update?workspaces=${otherWsQ}`, h35OvPostHdrs, { confirm: true, targetVersion: '0.16.0' }, h35OverlaySrv);
+
+      // Startup auto-check up-to-date DOES call broadcastSnapshot
+      const h35UpToDateData = path.join(h35Root, 'uptodate-pdata');
+      fs.mkdirSync(h35UpToDateData, { recursive: true });
+      h35UpToDateSrv = createHudServer('h35-utd-tok', {
+        workspaceRoot: h35OtherWs,
+        pluginRoot: h35PluginDir,
+        pluginDataDir: h35UpToDateData,
+        env: cleanH35Env,
+        autoCheckUpdates: true,
+        updateOps: h35UpdateOps,
+      });
+      let upToDateBroadcasts = 0;
+      const origUtdBroadcast = h35UpToDateSrv.broadcastSnapshot;
+      h35UpToDateSrv.broadcastSnapshot = (f) => {
+        upToDateBroadcasts += 1;
+        return origUtdBroadcast(f);
+      };
+      await h35UpToDateSrv.triggerAutoUpdateCheckIfEnabled();
+
+      // htmlLoader.freeze() + fail-closed when plugin.json is missing/unreadable
+      const freezeDir = path.join(h35Root, 'freeze-check-plug');
+      fs.mkdirSync(freezeDir, { recursive: true });
+      const freezeManifest = path.join(freezeDir, 'plugin.json');
+      fs.writeFileSync(freezeManifest, JSON.stringify({ name: 'oh-my-agy', version: '0.15.2' }), 'utf8');
+      const freezeLoader = createLiveHudHtmlLoader({ pluginRoot: freezeDir, bootVersion: '0.15.2', initialHtml: '<html>freeze</html>' });
+      const beforeMissingReload = freezeLoader.isReloadRequired();
+      fs.unlinkSync(freezeManifest);
+      const missingReloadFailsClosed = freezeLoader.isReloadRequired();
+      fs.writeFileSync(freezeManifest, JSON.stringify({ name: 'oh-my-agy', version: '0.15.2' }), 'utf8');
+      const restoredReload = freezeLoader.isReloadRequired();
+      freezeLoader.freeze();
+      const explicitFreezeReload = freezeLoader.isReloadRequired();
+      h35OverlaySrv.closeAllSseClients();
+      h35UpToDateSrv.closeAllSseClients();
+
+      h35BootWarmAndSwrOk = bootWarmCanSelfUpdate
+        && swrWarmSt.json?.pluginUpdate?.canSelfUpdate === true
+        && swrWarmSt.json?.pluginUpdate?.topologyPending === false
+        && swrStaleTickSt.json?.pluginUpdate?.canSelfUpdate === true
+        && swrStaleTickSt.json?.pluginUpdate?.topologyPending === false
+        && swrCalls >= 2
+        && coldChkOv.status === 200 && coldChkOv.json?.topology === 'git-clone-clean'
+        && stPluginOpen.status === 200
+        && stPluginOpen.json?.pluginUpdate?.topology === 'active-workspace-is-plugin'
+        && stPluginOpen.json?.pluginUpdate?.canSelfUpdate === false
+        && updDecoyBypass.status === 409
+        && updDecoyBypass.json?.error === 'topology_blocked'
+        && updDecoyBypass.json?.topology === 'active-workspace-is-plugin'
+        && stPluginSub.json?.pluginUpdate?.topology === 'active-workspace-is-plugin'
+        && stPluginSub.json?.pluginUpdate?.canSelfUpdate === false
+        && stOtherOpen.json?.pluginUpdate?.topology === 'git-clone-clean'
+        && stOtherOpen.json?.pluginUpdate?.canSelfUpdate === true
+        && updAfterSwitch.status === 200
+        && updAfterSwitch.json?.ok === true
+        && updAfterSwitch.json?.newVersion === '0.16.0'
+        && upToDateBroadcasts >= 1
+        && beforeMissingReload === false
+        && missingReloadFailsClosed === true
+        && restoredReload === false
+        && explicitFreezeReload === true;
+
+      // 6. Client VM tests: H32d missing pluginUpdate, Overview footer card, 2-step update, release notes drawer XSS,
+      // auto-check toggle, Reload Required banner, sibling drift command, blocked topology guidance, & H18/H31/T52 checks
+      const scriptMatchH35 = /<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i.exec(HUD_HTML);
+      if (scriptMatchH35) {
+        const makeCl = (init = []) => {
+          const s = new Set(init);
+          return {
+            add: (...c) => c.forEach((x) => s.add(x)),
+            remove: (...c) => c.forEach((x) => s.delete(x)),
+            toggle: (c, f) => { if (f === undefined) { if (s.has(c)) { s.delete(c); return false; } s.add(c); return true; } if (f) s.add(c); else s.delete(c); return Boolean(f); },
+            contains: (c) => s.has(c),
+          };
+        };
+        const makeEl = (id, tag = 'DIV', opts = {}) => ({
+          id,
+          tagName: String(tag).toUpperCase(),
+          dataset: { ...(opts.dataset || {}) },
+          style: { setProperty: () => {} },
+          classList: makeCl(opts.classes || []),
+          innerHTML: '',
+          textContent: '',
+          value: '',
+          title: '',
+          addEventListener: () => {},
+          setAttribute: () => {},
+          removeAttribute: () => {},
+          getAttribute: () => null,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus: () => {},
+          contains: () => false,
+        });
+        const nodes = new Map();
+        const addEl = (id, tag = 'DIV', opts = {}) => { const e = makeEl(id, tag, opts); nodes.set(id, e); return e; };
+        for (const id of ['hud-main-shell', 'status-line', 'sse-status-pill', 'workspace-select-wrap', 'workspace-root-select', 'main-tab-bar', 'refresh-btn', 'hud-live-polite', 'hud-live-assertive', 'artifact-drawer', 'artifact-drawer-backdrop', 'artifact-drawer-title', 'artifact-drawer-sub', 'artifact-drawer-controls', 'artifact-drawer-body', 'artifact-drawer-close', 'cmd-palette', 'cmd-palette-backdrop', 'cmd-palette-input', 'cmd-palette-list', 'view-overview', 'view-workflows', 'view-skills', 'view-subagents', 'view-wiki', 'view-board']) {
+          addEl(id);
+        }
+        const docListenersH35 = new Map();
+        const vmDocH35 = {
+          visibilityState: 'visible',
+          hidden: false,
+          activeElement: null,
+          documentElement: makeEl('html', 'HTML'),
+          getElementById: (id) => nodes.get(id) || null,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          createElement: (tag) => makeEl('', tag),
+          addEventListener: (type, fn) => {
+            if (!docListenersH35.has(type)) docListenersH35.set(type, []);
+            docListenersH35.get(type).push(fn);
+          },
+          contains: () => true,
+        };
+        const fireH35 = async (type, ev) => {
+          for (const fn of docListenersH35.get(type) || []) await fn(ev);
+        };
+        class VmEl35 {}
+        class VmEs35 { constructor() { this.readyState = 0; } addEventListener() {} close() {} }
+        const vmWinH35 = {
+          location: { search: '?view=overview' },
+          history: { replaceState: () => {} },
+          scrollX: 0, scrollY: 0, scrollTo: () => {},
+          addEventListener: () => {}, EventSource: VmEs35,
+          matchMedia: () => ({ matches: true }),
+        };
+        vmWinH35.parent = vmWinH35;
+        vmWinH35.top = vmWinH35;
+
+        const baseSnapH35 = {
+          digest: 'dig-h35-1',
+          workspace: '/ws/demo',
+          workspaces: ['/ws/demo'],
+          trackedScopes: [{ scope: '.', path: '/ws/demo' }],
+          allowedViews: ALLOWED_VIEWS,
+          modes: [],
+          catalog: { skills: [], subagents: [], workflows: [] },
+          wiki: { entries: [], lint: {}, agreements: [] },
+          pluginUpdate: {
+            installedVersion: '0.15.2',
+            bootVersion: '0.15.2',
+            diskVersion: '0.15.2',
+            latestVersion: '0.16.0',
+            updateAvailable: true,
+            checkedAt: '2026-12-23T02:00:00Z',
+            source: 'github-302',
+            autoCheckOnRestart: true,
+            topology: 'git-clone-clean',
+            canSelfUpdate: true,
+            blockedReason: null,
+            guidance: '',
+            reloadRequired: false,
+            reloadInstructions: '',
+            hostBundleDrift: [],
+          },
+        };
+        let vmSnapH35 = baseSnapH35;
+        const vmPosted = [];
+        let releaseDeferredNotesJson = null;
+        const vmFetchH35 = async (url, opts = {}) => {
+          const u = String(url);
+          if (u.startsWith('/api/status')) return { ok: true, status: 200, json: async () => vmSnapH35 };
+          if (u.startsWith('/api/plugin-release-notes')) {
+            if (u.includes('version=0.16.2')) {
+              return {
+                ok: true, status: 200,
+                json: async () => ({
+                  ok: true, version: '0.16.2', tag: 'v0.16.2',
+                  releaseUrl: 'https://evil.example/releases/tag/v0.16.2',
+                  body: 'Evil URL host should be stripped.', truncated: false,
+                }),
+              };
+            }
+            if (u.includes('version=0.16.1')) {
+              return {
+                ok: true,
+                status: 200,
+                json: () => new Promise((resolve) => {
+                  releaseDeferredNotesJson = () => resolve({
+                    ok: true, version: '0.16.1', tag: 'v0.16.1', body: 'STALE OVERWRITE SHOULD NOT APPEAR',
+                  });
+                }),
+              };
+            }
+            return {
+              ok: true, status: 200,
+              json: async () => ({
+                ok: true, version: '0.16.0', tag: 'v0.16.0', publishedAt: '2026-12-23T02:00:00Z',
+                releaseUrl: stubNotesPayload.html_url, body: stubNotesPayload.body, truncated: false,
+              }),
+            };
+          }
+          if (u === '/api/plugin-update') {
+            vmPosted.push({ url: u, body: JSON.parse(opts.body || '{}') });
+            vmSnapH35 = {
+              ...vmSnapH35,
+              digest: 'dig-h35-2',
+              pluginUpdate: {
+                ...vmSnapH35.pluginUpdate,
+                installedVersion: '0.16.0',
+                diskVersion: '0.16.0',
+                updateAvailable: false,
+                reloadRequired: true,
+                reloadInstructions: 'Toggle [oh-my-agy](customization://oh-my-agy) off and on (or reload Antigravity).',
+                hostBundleDrift: [{ host: 'claude', bundleVersion: '0.15.0', canonicalVersion: '0.16.0', refreshCommand: 'sh hooks/run.sh host-setup claude' }],
+              },
+            };
+            return { ok: true, status: 200, json: async () => ({ ok: true, previousVersion: '0.15.2', newVersion: '0.16.0', reloadRequired: true }) };
+          }
+          if (u === '/api/plugin-update-settings') {
+            const parsed = JSON.parse(opts.body || '{}');
+            vmPosted.push({ url: u, body: parsed });
+            vmSnapH35 = { ...vmSnapH35, digest: 'dig-h35-3', pluginUpdate: { ...vmSnapH35.pluginUpdate, autoCheckOnRestart: Boolean(parsed.autoCheckOnRestart) } };
+            return { ok: true, status: 200, json: async () => ({ ok: true, autoCheckOnRestart: Boolean(parsed.autoCheckOnRestart) }) };
+          }
+          return { ok: false, status: 404, json: async () => ({}) };
+        };
+        const vmCtxH35 = vm.createContext({
+          window: vmWinH35,
+          document: vmDocH35,
+          URL,
+          URLSearchParams,
+          Element: VmEl35,
+          HTMLElement: VmEl35,
+          EventSource: VmEs35,
+          CSS: { escape: (s) => String(s) },
+          getComputedStyle: () => ({ getPropertyValue: () => '' }),
+          setTimeout: () => 0, clearTimeout: () => {},
+          setInterval: () => 0, clearInterval: () => {},
+          requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+          fetch: vmFetchH35,
+          console,
+        });
+        vm.runInContext(scriptMatchH35[1], vmCtxH35);
+
+        const minCheck = vm.runInContext(`(() => {
+          let threw = false;
+          try {
+            renderOverview({ workspace: '/ws/min', workspaces: ['/ws/min'], trackedScopes: [{ scope: '.', path: '/ws/min' }], modes: [], catalog: { skills: [], subagents: [], workflows: [] }, wiki: { entries: [], lint: {}, agreements: [] } });
+          } catch { threw = true; }
+          const minHtml = document.getElementById('view-overview').innerHTML;
+          return { threw, hasCard: minHtml.includes('plugin-update-card') };
+        })()`, vmCtxH35);
+
+        vm.runInContext(`latestData = ${JSON.stringify(baseSnapH35)}; renderOverview(latestData);`, vmCtxH35);
+        const initOvHtml = nodes.get('view-overview').innerHTML;
+
+        // Release notes drawer XSS check + evil host URL rejection
+        await fireH35('click', { target: { closest: () => ({ tagName: 'BUTTON', dataset: { updateAction: 'release-notes', version: '0.16.0' } }) } });
+        await new Promise((r) => setImmediate(r));
+        const drawerBodyHtml = nodes.get('artifact-drawer-body').innerHTML;
+        await fireH35('click', { target: { closest: () => ({ tagName: 'BUTTON', dataset: { updateAction: 'release-notes', version: '0.16.2' } }) } });
+        await new Promise((r) => setImmediate(r));
+        const drawerEvilHostHtml = nodes.get('artifact-drawer-body').innerHTML;
+
+        // Stale release-notes res.json() race regression: closing drawer before res.json() resolves must NOT overwrite #artifact-drawer-body
+        const deferredNotesClick = fireH35('click', { target: { closest: () => ({ tagName: 'BUTTON', dataset: { updateAction: 'release-notes', version: '0.16.1' } }) } });
+        await new Promise((r) => setImmediate(r));
+        vm.runInContext('window.closeArtifactDrawer();', vmCtxH35);
+        if (typeof releaseDeferredNotesJson === 'function') releaseDeferredNotesJson();
+        await deferredNotesClick;
+        await new Promise((r) => setImmediate(r));
+        const drawerBodyAfterClose = nodes.get('artifact-drawer-body').innerHTML;
+
+        // 2-step arm-update -> confirm-update flow
+        await fireH35('click', { target: { closest: () => ({ tagName: 'BUTTON', dataset: { updateAction: 'arm-update', version: '0.16.0' } }) } });
+        const armedHtml = nodes.get('view-overview').innerHTML;
+        await fireH35('click', { target: { closest: () => ({ tagName: 'BUTTON', dataset: { updateAction: 'confirm-update', version: '0.16.0' } }) } });
+        await new Promise((r) => setImmediate(r));
+        const afterUpdOvHtml = nodes.get('view-overview').innerHTML;
+        const busyAfterUpd = vm.runInContext('updateBusy', vmCtxH35);
+
+        // Toggle auto-check on restart checkbox
+        await fireH35('change', { target: { dataset: { updateAction: 'toggle-auto-check' }, checked: false } });
+        await new Promise((r) => setImmediate(r));
+        const busyAfterToggle = vm.runInContext('updateBusy', vmCtxH35);
+
+        // Non-git blocked topology guidance check (updateAvailable: true -> guidance renders)
+        const blockedOvHtml = vm.runInContext(`(() => {
+          renderOverview({
+            ...latestData,
+            pluginUpdate: { ...latestData.pluginUpdate, reloadRequired: false, updateAvailable: true, canSelfUpdate: false, topology: 'non-git-managed', blockedReason: 'non_git_managed', guidance: 'Manage updates via [oh-my-agy](customization://oh-my-agy).' },
+          });
+          return document.getElementById('view-overview').innerHTML;
+        })()`, vmCtxH35);
+
+        // Already up-to-date with active-workspace-is-plugin -> NO guidance box & NO git fetch downgrade command; humanized label rendered
+        const upToDatePluginRepoHtml = vm.runInContext(`(() => {
+          renderOverview({
+            ...latestData,
+            pluginUpdate: {
+              ...latestData.pluginUpdate,
+              installedVersion: '0.16.0',
+              latestVersion: '0.15.2',
+              reloadRequired: false,
+              updateAvailable: false,
+              canSelfUpdate: false,
+              topology: 'active-workspace-is-plugin',
+              blockedReason: 'active_workspace_is_plugin',
+              guidance: 'Self-update disabled while the plugin repository is open.',
+            },
+          });
+          return document.getElementById('view-overview').innerHTML;
+        })()`, vmCtxH35);
+
+        const cmdPaletteSlice = HUD_HTML.slice(HUD_HTML.indexOf('id="cmd-palette"'), HUD_HTML.indexOf('id="hud-dd-portal"'));
+        h35VmOk = !minCheck.threw && !minCheck.hasCard
+          && initOvHtml.includes('plugin-update-card')
+          && initOvHtml.includes('Plugin &amp; Updates')
+          && initOvHtml.includes('v0.15.2')
+          && initOvHtml.includes('v0.16.0 available')
+          && initOvHtml.includes('data-topology="git-clone-clean"')
+          && initOvHtml.includes('>Git clone<')
+          && !initOvHtml.includes('update-shortcuts-toggle-input')
+          && cmdPaletteSlice.includes('id="update-shortcuts-toggle-input"')
+          && initOvHtml.includes('data-update-action="check-now"')
+          && initOvHtml.includes('data-update-action="release-notes"')
+          && initOvHtml.includes('data-update-action="arm-update"')
+          && initOvHtml.includes('data-update-action="toggle-auto-check"')
+          && armedHtml.includes('data-update-action="confirm-update"')
+          && armedHtml.includes('Confirm Update')
+          && vmPosted.some((p) => p.url === '/api/plugin-update' && p.body.confirm === true && p.body.targetVersion === '0.16.0')
+          && vmPosted.some((p) => p.url === '/api/plugin-update-settings' && p.body.autoCheckOnRestart === false)
+          && busyAfterUpd === false
+          && busyAfterToggle === false
+          && !/\bdisabled\b/.test(afterUpdOvHtml.slice(afterUpdOvHtml.indexOf('plugin-update-card')))
+          && afterUpdOvHtml.includes('Reload Required')
+          && afterUpdOvHtml.includes('customization://oh-my-agy')
+          && afterUpdOvHtml.includes('Manage plugin')
+          && afterUpdOvHtml.includes('<details class="update-drift-details" data-hud-key="ov-update-drift"')
+          && afterUpdOvHtml.includes('sh hooks/run.sh host-setup claude')
+          && !afterUpdOvHtml.includes('Plugin Settings')
+          && !afterUpdOvHtml.includes('plugin://')
+          && !blockedOvHtml.includes('data-update-action="arm-update"')
+          && blockedOvHtml.includes('update-guidance-box')
+          && blockedOvHtml.includes('customization://oh-my-agy')
+          && !upToDatePluginRepoHtml.includes('update-guidance-box')
+          && !upToDatePluginRepoHtml.includes('git fetch')
+          && upToDatePluginRepoHtml.includes('data-topology="active-workspace-is-plugin"')
+          && upToDatePluginRepoHtml.includes('>Plugin repo open<')
+          && drawerBodyHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;')
+          && drawerBodyHtml.includes('Open Release')
+          && !drawerEvilHostHtml.includes('evil.example')
+          && !drawerEvilHostHtml.includes('Open Release')
+          && !/<script\b/i.test(drawerBodyHtml)
+          && !/<img\b/i.test(drawerBodyHtml)
+          && typeof releaseDeferredNotesJson === 'function'
+          && drawerBodyAfterClose === '';
+      }
+
+      // 7. Static byte ceilings & invariants on main.mjs, ui.mjs, client.mjs, HUD_HTML
+      const hudDir = path.dirname(fileURLToPath(import.meta.url));
+      const mainRaw = fs.readFileSync(path.join(hudDir, 'main.mjs'), 'utf8');
+      const uiBytes = fs.statSync(path.join(hudDir, 'ui.mjs')).size;
+      const clientBytes = fs.statSync(path.join(hudDir, 'client.mjs')).size;
+      const mainBytes = Buffer.byteLength(mainRaw, 'utf8');
+      const updHandlerIdx = mainRaw.indexOf("'/api/plugin-update-check'");
+      const updHandlerEnd = mainRaw.indexOf("'/api/wiki-search'", Math.max(0, updHandlerIdx));
+      const updHandlerSlice = updHandlerIdx >= 0 && updHandlerEnd > updHandlerIdx ? mainRaw.slice(updHandlerIdx, updHandlerEnd) : '';
+      h35StaticOk = mainBytes < 170_000
+        && uiBytes < 256_000
+        && clientBytes < 256_000
+        && !/execFileSync\(\s*['"]git['"]/.test(mainRaw)
+        && updHandlerSlice.length > 0
+        && !/process\.exit\b/.test(updHandlerSlice)
+        && !/font-size\s*:\s*(?:[0-9]|1[01])(?:\.[0-9]+)?px\b/i.test(HUD_HTML)
+        && !/https?:\/\//i.test(HUD_HTML)
+        && !/onclick="[^"]*\$\{/.test(HUD_HTML)
+        && !HUD_HTML.includes('Plugin Settings')
+        && !HUD_HTML.includes('plugin://');
+    } finally {
+      h35Srv?.closeAllSseClients?.();
+      h35BootSseSrv?.closeAllSseClients?.();
+      h35SwrSrv?.closeAllSseClients?.();
+      h35AutoSrv?.closeAllSseClients?.();
+      h35AutoOffSrv?.closeAllSseClients?.();
+      if (h35DeskAuto?.server) {
+        h35DeskAuto.server.closeAllSseClients?.();
+        await new Promise((resolve) => h35DeskAuto.server.close(resolve));
+      }
+      if (h35StubServer) {
+        await new Promise((resolve) => h35StubServer.close(resolve));
+      }
+      rmDirSafe(h35Root);
+    }
+    const h35Ok = h35StatusAndSseOk && h35SettingsAndCheckOk && h35NotesOk && h35UpdateAndFreezeOk && h35AutoCheckOk && h35BootWarmAndSwrOk && h35VmOk && h35StaticOk;
+    const h35Err = h35Ok ? '' : JSON.stringify({ h35StatusAndSseOk, h35SettingsAndCheckOk, h35NotesOk, h35UpdateAndFreezeOk, h35AutoCheckOk, h35BootWarmAndSwrOk, h35VmOk, h35StaticOk });
+
     const namedChecks = {
       coreSnapHttp,
       floorCacheOk,
@@ -2976,10 +5219,13 @@ export async function runSelftest() {
       h30Ok,
       h31Ok,
       h32Ok,
+      h33Ok,
+      h34Ok,
+      h35Ok,
     };
     const failedChecks = Object.entries(namedChecks)
       .filter(([, v]) => !v)
-      .map(([k]) => (k === 'h27Ok' && h27Err ? `h27Ok:${h27Err}` : k));
+      .map(([k]) => (k === 'h27Ok' && h27Err ? `h27Ok:${h27Err}` : (k === 'h35Ok' && h35Err ? `h35Ok:${h35Err}` : k)));
     const ok = failedChecks.length === 0;
 
     process.stdout.write(`${JSON.stringify({
@@ -2995,11 +5241,13 @@ export async function runSelftest() {
     })}\n`);
     process.exitCode = ok ? 0 : 1;
   } finally {
+    if (prevOmagySelftest === undefined) delete process.env.OMAGY_SELFTEST;
+    else process.env.OMAGY_SELFTEST = prevOmagySelftest;
     if (origRuntimeDir === undefined) delete process.env.OMAGY_RUNTIME_DIR;
     else process.env.OMAGY_RUNTIME_DIR = origRuntimeDir;
     if (origPluginData === undefined) delete process.env.PLUGIN_DATA;
     else process.env.PLUGIN_DATA = origPluginData;
-    rmDirSafe(rtDir);
-    rmDirSafe(ws);
+    if (rtDir) rmDirSafe(rtDir);
+    if (ws) rmDirSafe(ws);
   }
 }

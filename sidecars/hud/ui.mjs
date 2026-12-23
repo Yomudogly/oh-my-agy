@@ -4,7 +4,7 @@
 
 import { renderHudClientScript } from './client.mjs';
 
-const ALLOWED_VIEWS = ['overview', 'workflows', 'skills', 'subagents', 'wiki'];
+const ALLOWED_VIEWS = ['overview', 'board', 'wiki', 'workflows', 'skills', 'subagents'];
 
 export function buildSkillCommandWithFlags(baseCmd, flags = [], knownFlags = []) {
   const selected = [];
@@ -59,7 +59,7 @@ export function renderSafeMarkdown(md) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-  let bodySrc = String(md ?? '').replace(/\r\n/g, '\n');
+  let bodySrc = String(md ?? '').replace(/\0/g, '').replace(/\r\n/g, '\n');
   if (!bodySrc.trim()) return '<p class="md-p muted">Empty document.</p>';
 
   let frontmatterHtml = '';
@@ -109,7 +109,7 @@ export function renderSafeMarkdown(md) {
 
     safe = safe.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, rawHref) => {
       const decodedHref = rawHref.replace(/&amp;/g, '&');
-      if (/^(?:https?:\/\/[^\s"'<>]+|customization:\/\/oh-my-agy\/?)$/i.test(decodedHref)) {
+      if (/^(?:https?:\/\/[^\s"'<>\u0000]+|customization:\/\/oh-my-agy\/?)$/i.test(decodedHref)) {
         const hrefAttr = escHtml(decodedHref);
         const extAttrs = /^https?:\/\//i.test(decodedHref) ? ' target="_blank" rel="noopener noreferrer"' : '';
         return `<a class="md-link" href="${hrefAttr}"${extAttrs}>${label}</a>`;
@@ -283,7 +283,7 @@ export function fenceUntrustedContext(tag, text, maxLen = 1200) {
   const cap = Number.isFinite(capNum) && capNum > 0 ? Math.min(Math.floor(capNum), 16000) : 1200;
   const escChar = String.fromCharCode(27);
   const ansiRe = new RegExp(escChar + '\\[[0-9;?]*[ -/]*[@-~]', 'g');
-  const raw = String(text ?? '').replace(ansiRe, '');
+  const raw = String(text ?? '').replace(ansiRe, '').replace(/\p{Cf}/gu, '');
   let clean = '';
   for (const ch of raw) {
     const code = ch.charCodeAt(0);
@@ -1079,7 +1079,7 @@ export function buildCommandPaletteItems(snapshot = {}) {
   const items = [];
   const views = Array.isArray(snapshot?.allowedViews) && snapshot.allowedViews.length
     ? snapshot.allowedViews
-    : ['overview', 'workflows', 'skills', 'subagents', 'wiki'];
+    : ['overview', 'board', 'wiki', 'workflows', 'skills', 'subagents'];
   for (const v of views) {
     const name = String(v || '').trim();
     if (!name) continue;
@@ -1153,6 +1153,17 @@ export function buildCommandPaletteItems(snapshot = {}) {
       action: { type: 'wiki', target: String(e.slug) },
     });
   }
+  for (const n of Array.isArray(snapshot?.board?.notes) ? snapshot.board.notes : []) {
+    if (!n?.id) continue;
+    const tagHint = Array.isArray(n.tags) && n.tags.length ? ` · ${n.tags.slice(0, 3).join(', ')}` : '';
+    items.push({
+      id: `board:${n.id}`,
+      title: String(n.title || n.id),
+      subtitle: `[${n.kind || 'note'}] ${n.status || 'todo'}${n.priority && n.priority !== 'medium' ? ` · ${n.priority}` : ''}${tagHint}`,
+      category: 'board',
+      action: { type: 'board', target: String(n.id) },
+    });
+  }
   return items;
 }
 
@@ -1188,6 +1199,7 @@ export function renderHudIcon(name, size = 14, extraClass = '') {
     skills: '<path d="M8.8 2 3.5 9h4.1l-.5 5 5.4-7H8.4l.4-5Z"/>',
     subagents: '<circle cx="8" cy="5.25" r="2.25"/><path d="M3.25 13a4.75 4.75 0 0 1 9.5 0"/><circle cx="13" cy="6.25" r="1.35"/><circle cx="3" cy="6.25" r="1.35"/>',
     wiki: '<path d="M2.75 3.75A1.75 1.75 0 0 1 4.5 2h3.5v11.5H4.5a1.75 1.75 0 0 0-1.75 1.75V3.75Z"/><path d="M13.25 3.75A1.75 1.75 0 0 0 11.5 2H8v11.5h3.5a1.75 1.75 0 0 1 1.75 1.75V3.75Z"/>',
+    board: '<rect x="2" y="2.5" width="12" height="11" rx="1.6"/><path d="M6 2.5v11M10 2.5v7.5"/>',
     search: '<circle cx="7.25" cy="7.25" r="4.5"/><path d="m10.7 10.7 2.8 2.8"/>',
     handoff: '<path d="M6.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5"/><path d="M8.5 2.5h5v5"/><path d="M7.5 8.5 13.3 2.7"/>',
     pause: '<rect x="4" y="3" width="2.75" height="10" rx="1"/><rect x="9.25" y="3" width="2.75" height="10" rx="1"/>',
@@ -1332,9 +1344,641 @@ export function getCategoryAccentKey(label = '') {
   return 'default';
 }
 
+export function escapeHudHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function formatBoardStatusLabel(status) {
+  const labels = {
+    idea: 'Idea',
+    todo: 'Todo',
+    'in-progress': 'In Progress',
+    blocked: 'Blocked',
+    done: 'Done',
+    archived: 'Archived',
+  };
+  const k = String(status || 'todo');
+  return Object.prototype.hasOwnProperty.call(labels, k) ? labels[k] : k;
+}
+
+export function formatBoardKindBadge(kind) {
+  const metaMap = {
+    'bug-report': { label: 'BUG', cls: 'board-kind-bug' },
+    idea: { label: 'IDEA', cls: 'board-kind-idea' },
+    task: { label: 'TASK', cls: 'board-kind-task' },
+    note: { label: 'NOTE', cls: 'board-kind-note' },
+  };
+  const k = String(kind || 'note');
+  const meta = Object.prototype.hasOwnProperty.call(metaMap, k) ? metaMap[k] : metaMap.note;
+  return `<span class="board-kind-badge ${meta.cls}">${meta.label}</span>`;
+}
+
+export function formatBoardPriorityPill(priority) {
+  const p = String(priority || 'medium').toLowerCase();
+  const cls = p === 'critical' ? 'board-prio-critical' : (p === 'high' ? 'board-prio-high' : '');
+  return `<span class="badge ${cls}">${escapeHudHtml(p)}</span>`;
+}
+
+export function renderBoardAlertHtml(err, inDrawer = false) {
+  if (!err) return '';
+  const isConflict = err.code === 'conflict';
+  const tone = isConflict ? 'board-alert-warn' : 'board-alert-danger';
+  const alertId = inDrawer ? 'board-drawer-error' : 'board-form-error';
+  const reloadAction = inDrawer ? 'reload-drawer-note' : 'reload-conflict';
+  const dismissAction = inDrawer ? 'dismiss-drawer-error' : 'dismiss-error';
+  const reloadBtn = isConflict
+    ? `<button type="button" class="action-btn" data-board-action="${reloadAction}" data-note-id="${escapeHudHtml(err.noteId || '')}">Reload Latest</button>`
+    : '';
+  return `
+    <div id="${alertId}" class="board-alert ${tone}" role="alert">
+      <span>${escapeHudHtml(err.message)}</span>
+      <div class="row-wrap-sm">
+        ${reloadBtn}
+        <button type="button" class="action-btn" data-board-action="${dismissAction}" aria-label="Dismiss alert">Dismiss</button>
+      </div>
+    </div>`;
+}
+
+export function renderBoardComposerHtml(draft = {}, opts = {}) {
+  const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
+  const d = draft && typeof draft === 'object' ? draft : {};
+  const busy = Boolean(opts && opts.boardBusy);
+  const errFields = Array.isArray(opts?.errorState?.fields) ? opts.errorState.fields : [];
+  const titleInvalidAttr = errFields.includes('title') ? ' aria-invalid="true" aria-describedby="board-form-error"' : '';
+  const bodyInvalidAttr = (errFields.includes('body') || errFields.includes('content'))
+    ? ' aria-invalid="true" aria-describedby="board-form-error"'
+    : '';
+  const dis = busy ? ' disabled' : '';
+  return `
+    <div class="board-composer-panel">
+      <h3 class="fw-600 fs-13 hud-heading-reset mb-sm">New Board Note</h3>
+      <form class="board-form-grid" data-board-form="create">
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-new-title">Title <span class="muted">(required)</span></label>
+          <input id="board-new-title" name="title" data-board-draft="title" type="text" class="board-input" maxlength="200" required${titleInvalidAttr} value="${escapeHudHtml(d.title || '')}" placeholder="Short single-line summary\u2026" />
+        </div>
+        <div class="board-form-row">
+          <div class="board-form-field">
+            <label class="board-form-label" for="board-new-kind">Kind</label>
+            <select id="board-new-kind" name="kind" data-board-draft="kind" class="board-select">
+              ${['bug-report', 'idea', 'task', 'note'].map((k) => `<option value="${k}" ${d.kind === k ? 'selected' : ''}>${escapeHudHtml(k)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="board-form-field">
+            <label class="board-form-label" for="board-new-status">Status</label>
+            <select id="board-new-status" name="status" data-board-draft="status" class="board-select">
+              ${activeStatuses.map((st) => `<option value="${st}" ${d.status === st ? 'selected' : ''}>${escapeHudHtml(formatBoardStatusLabel(st))}</option>`).join('')}
+            </select>
+          </div>
+          <div class="board-form-field">
+            <label class="board-form-label" for="board-new-priority">Priority</label>
+            <select id="board-new-priority" name="priority" data-board-draft="priority" class="board-select">
+              ${['low', 'medium', 'high', 'critical'].map((p) => `<option value="${p}" ${d.priority === p ? 'selected' : ''}>${escapeHudHtml(p)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-new-tags">Tags (comma-separated)</label>
+          <input id="board-new-tags" name="tags" data-board-draft="tags" type="text" class="board-input" value="${escapeHudHtml(d.tags || '')}" placeholder="hud, bug, v0.16" />
+        </div>
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-new-body">Markdown Details</label>
+          <textarea id="board-new-body" name="body" data-board-draft="body" class="board-textarea" rows="5"${bodyInvalidAttr} placeholder="Context, repro steps, acceptance criteria\u2026">${escapeHudHtml(d.body || '')}</textarea>
+        </div>
+        <div class="row-wrap-sm">
+          <button type="submit" class="action-btn action-btn-primary"${dis}>${busy ? 'Creating\u2026' : 'Create Note'}</button>
+          <button type="button" class="action-btn" data-board-action="cancel-composer"${dis}>Cancel</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+export function renderBoardCardHtml(note, opts = {}) {
+  const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
+  const busy = Boolean(opts && opts.boardBusy);
+  const pendingArchiveId = String(opts?.pendingArchiveId || '');
+  const dis = busy ? ' disabled' : '';
+  const tags = (Array.isArray(note.tags) ? note.tags : []).slice(0, 5);
+  const titleText = String(note.title || note.id || '');
+  const titleEsc = escapeHudHtml(titleText);
+  const idEsc = escapeHudHtml(note.id || '');
+  const hashEsc = escapeHudHtml(note.fileHash || '');
+  const statusOptions = activeStatuses.map((st) =>
+    `<option value="${st}" ${note.status === st ? 'selected' : ''}>${escapeHudHtml(formatBoardStatusLabel(st))}</option>`
+  ).join('');
+  const archivedOption = note.status === 'archived' ? '<option value="archived" selected>Archived</option>' : '';
+  let archiveOrRestoreControl = '';
+  if (note.status === 'archived') {
+    archiveOrRestoreControl = `<button type="button" class="action-btn action-btn-primary" data-board-action="restore-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Restore ${titleEsc}"${dis}>Restore</button>`;
+  } else if (pendingArchiveId && pendingArchiveId === note.id) {
+    archiveOrRestoreControl = `<span class="update-confirm-bar">
+      <span>Archive note?</span>
+      <button type="button" class="action-btn action-btn-primary" data-board-action="confirm-archive-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Confirm Archive ${titleEsc}"${dis}>Confirm Archive</button>
+      <button type="button" class="action-btn" data-board-action="cancel-archive-note" data-note-id="${idEsc}" aria-label="Cancel Archive ${titleEsc}"${dis}>Cancel</button>
+    </span>`;
+  } else {
+    archiveOrRestoreControl = `<button type="button" class="action-btn" data-board-action="archive-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Archive ${titleEsc}"${dis}>Archive</button>`;
+  }
+  return `
+    <article class="board-card board-card-clickable" data-note-id="${idEsc}" data-board-card-open="${idEsc}">
+      <div class="board-card-head">
+        <div class="row-wrap-sm">
+          ${formatBoardKindBadge(note.kind)}
+          ${formatBoardPriorityPill(note.priority)}
+          <code class="fs-12 muted">${idEsc}</code>
+        </div>
+        ${note.updated ? `<span class="muted fs-12 tabular">${escapeHudHtml(formatShortTime(note.updated))}</span>` : ''}
+      </div>
+      <button type="button" class="board-card-title board-card-title-btn" data-board-action="open-note" data-note-id="${idEsc}" aria-label="Open ${titleEsc}">${titleEsc}</button>
+      ${note.bodyPreview ? `<div class="board-card-preview">${escapeHudHtml(note.bodyPreview)}</div>` : ''}
+      ${tags.length ? `<div class="row-wrap-sm">${tags.map((t) => `<span class="badge">${escapeHudHtml(t)}</span>`).join('')}</div>` : ''}
+      <div class="board-card-actions">
+        <select class="board-status-select" aria-label="Move ${titleEsc} to status" data-board-action="move-status" data-note-id="${idEsc}" data-note-hash="${hashEsc}"${dis}>
+          ${statusOptions}${archivedOption}
+        </select>
+        <div class="board-card-action-btns">
+          ${archiveOrRestoreControl}
+          <button type="button" class="action-btn" data-board-action="autopilot-note" data-note-id="${idEsc}" data-note-title="${titleEsc}" aria-label="Start ($autopilot) ${titleEsc}" title="Launch /autopilot workflow (interview, plan, execute) from this note">${renderHudIcon('spark', 12)}<span>Autopilot</span></button>
+        </div>
+      </div>
+    </article>`;
+}
+
+export function renderBoardDrawerReadHtml(note, opts = {}) {
+  const alertHtml = renderBoardAlertHtml(opts?.errorState || null, true);
+  const tagsHtml = (Array.isArray(note.tags) ? note.tags : [])
+    .map((t) => `<span class="badge">${escapeHudHtml(t)}</span>`)
+    .join('');
+  const metaHtml = `
+    <div class="board-drawer-meta">
+      ${formatBoardKindBadge(note.kind)}
+      <span class="badge badge-active">${escapeHudHtml(formatBoardStatusLabel(note.status))}</span>
+      ${formatBoardPriorityPill(note.priority)}
+      <code>${escapeHudHtml(note.id || '')}</code>
+      ${note.author ? `<span class="muted fs-12">${escapeHudHtml(note.author)}</span>` : ''}
+      ${note.updated ? `<span class="muted fs-12 tabular">Updated ${escapeHudHtml(formatShortTime(note.updated))}</span>` : ''}
+      ${tagsHtml}
+    </div>`;
+  const bodyMd = note.body && String(note.body).trim()
+    ? '<div class="drawer-markdown-body md-reveal">' + renderSafeMarkdown(note.body) + '</div>'
+    : '<div class="muted fs-12">No markdown body yet. Click Edit to add details.</div>';
+  return alertHtml + metaHtml + bodyMd;
+}
+
+export function renderBoardDrawerEditHtml(note, draft, opts = {}) {
+  const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
+  const saving = Boolean(opts && opts.saving);
+  const errState = opts?.errorState || null;
+  const errFields = Array.isArray(errState?.fields) ? errState.fields : [];
+  const titleInvalidAttr = errFields.includes('title') ? ' aria-invalid="true" aria-describedby="board-drawer-error"' : '';
+  const bodyInvalidAttr = (errFields.includes('body') || errFields.includes('content'))
+    ? ' aria-invalid="true" aria-describedby="board-drawer-error"'
+    : '';
+  const d = draft && typeof draft === 'object' ? draft : {};
+  const statusChoices = [...activeStatuses, ...(d.status === 'archived' ? ['archived'] : [])];
+  const dis = saving ? ' disabled' : '';
+  return `
+    ${renderBoardAlertHtml(errState, true)}
+    <form class="board-form-grid" data-board-form="drawer-edit">
+      <div class="board-form-field">
+        <label class="board-form-label" for="board-drawer-title-input">Title <span class="muted">(required)</span></label>
+        <input id="board-drawer-title-input" name="title" type="text" class="board-input" maxlength="200" required${titleInvalidAttr} value="${escapeHudHtml(d.title || '')}" />
+      </div>
+      <div class="board-form-row">
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-drawer-kind-input">Kind</label>
+          <select id="board-drawer-kind-input" name="kind" class="board-select">
+            ${['bug-report', 'idea', 'task', 'note'].map((k) => `<option value="${k}" ${d.kind === k ? 'selected' : ''}>${escapeHudHtml(k)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-drawer-status-input">Status</label>
+          <select id="board-drawer-status-input" name="status" class="board-select">
+            ${statusChoices.map((st) => `<option value="${st}" ${d.status === st ? 'selected' : ''}>${escapeHudHtml(formatBoardStatusLabel(st))}</option>`).join('')}
+          </select>
+        </div>
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-drawer-prio-input">Priority</label>
+          <select id="board-drawer-prio-input" name="priority" class="board-select">
+            ${['low', 'medium', 'high', 'critical'].map((p) => `<option value="${p}" ${d.priority === p ? 'selected' : ''}>${escapeHudHtml(p)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="board-form-field">
+        <label class="board-form-label" for="board-drawer-tags-input">Tags (comma-separated)</label>
+        <input id="board-drawer-tags-input" name="tags" type="text" class="board-input" value="${escapeHudHtml(d.tags || '')}" placeholder="hud, sse, triage" />
+      </div>
+      <div class="board-form-field">
+        <label class="board-form-label" for="board-drawer-body-input">Markdown Body</label>
+        <textarea id="board-drawer-body-input" name="body" class="board-textarea" rows="10"${bodyInvalidAttr}>${escapeHudHtml(d.body || '')}</textarea>
+      </div>
+      <div class="row-wrap-sm">
+        <button type="submit" class="action-btn action-btn-primary"${dis}>${saving ? 'Saving\u2026' : 'Save Changes'}</button>
+        <button type="button" class="action-btn" data-board-action="cancel-edit-drawer"${dis}>Cancel</button>
+      </div>
+    </form>`;
+}
+
+export function formatInstallTopologyLabel(raw) {
+  const map = {
+    'git-clone-clean': 'Git clone',
+    'git-clone-dirty': 'Local edits',
+    'active-workspace-is-plugin': 'Plugin repo open',
+    'dev-symlink': 'Dev symlink',
+    'copied-host-bundle': 'Host bundle',
+    'non-git-managed': 'Managed install',
+  };
+  const k = String(raw || '').trim();
+  if (!k) return 'Unknown';
+  return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : k;
+}
+
+export function renderPluginUpdateCardHtml(u, opts = {}) {
+  if (!u || typeof u !== 'object') return '';
+  const updateBusy = Boolean(opts?.updateBusy);
+  const updateConfirmTarget = String(opts?.updateConfirmTarget || '');
+  const updateFeedback = opts?.updateFeedback || null;
+  const latest = u.latestVersion ? String(u.latestVersion) : '';
+  const rawTopo = String(u.topology || 'unknown');
+  const topoLabel = formatInstallTopologyLabel(rawTopo);
+  const dis = updateBusy ? ' disabled' : '';
+  const uBtn = (act, inner, attr = '', pri = false) =>
+    `<button type="button" class="action-btn${pri ? ' action-btn-primary' : ''}" data-update-action="${act}"${attr}${dis}>${inner}</button>`;
+  const manageLink = `<a class="action-btn" href="customization://oh-my-agy">${renderHudIcon('link', 12)}<span>Manage plugin</span></a>`;
+  const copyBtn = (cmd, ariaLabel = '') => {
+    const ariaAttr = ariaLabel ? ` aria-label="${escapeHudHtml(ariaLabel)}"` : '';
+    return uBtn('copy-cmd', renderHudIcon('copy', 12) + '<span>Copy</span>', ` data-copy-text="${escapeHudHtml(cmd)}"${ariaAttr}`);
+  };
+  const vAttr = latest ? ` data-version="${escapeHudHtml(latest)}"` : '';
+
+  let badge = '<span class="badge">Not checked</span>';
+  if (u.reloadRequired) {
+    badge = `<span class="badge badge-warn tabular">Reload: v${escapeHudHtml(u.bootVersion || '?')} &rarr; v${escapeHudHtml(u.diskVersion || '?')}</span>`;
+  } else if (u.updateAvailable && latest) {
+    badge = `<span class="badge badge-active tabular">v${escapeHudHtml(latest)} available</span>`;
+  } else if (latest) {
+    badge = '<span class="badge badge-live tabular">Up to date</span>';
+  } else if (u.lastError) {
+    badge = '<span class="badge badge-warn">Offline</span>';
+  }
+
+  const canUp = Boolean(u.updateAvailable && u.canSelfUpdate && !u.reloadRequired && latest);
+  let upHtml = '';
+  if (canUp) {
+    if (updateConfirmTarget === latest) {
+      upHtml = `<span class="update-confirm-bar">
+        <span>Apply v${escapeHudHtml(latest)}?</span>
+        ${uBtn('confirm-update', updateBusy ? 'Updating&hellip;' : 'Confirm Update', vAttr, true)}
+        ${uBtn('cancel-update', 'Cancel')}
+      </span>`;
+    } else {
+      upHtml = uBtn('arm-update', renderHudIcon('spark', 13) + `<span>Update to v${escapeHudHtml(latest)}</span>`, vAttr, true);
+    }
+  }
+  const notesBtn = latest ? uBtn('release-notes', renderHudIcon('book', 13) + '<span>Release Notes</span>', vAttr) : '';
+
+  let guidanceHtml = '';
+  if (u.updateAvailable && !u.canSelfUpdate && !u.reloadRequired && !u.topologyPending && (u.guidance || u.blockedReason)) {
+    const isBundle = u.blockedReason === 'copied_host_bundle';
+    const isNonGit = u.blockedReason === 'non_git_managed';
+    const cmd = isBundle
+      ? ('sh hooks/run.sh host-setup ' + (String(u.guidance || '').includes('codex') ? 'codex' : 'claude'))
+      : (isNonGit ? '' : (latest ? ('git fetch --no-tags origin refs/tags/v' + latest + ':refs/tags/v' + latest) : 'git fetch --tags origin'));
+    const guidanceText = u.guidance || ('Self-update unavailable (' + String(u.blockedReason || u.topology || 'blocked') + ').');
+    guidanceHtml = `<div class="update-guidance-box">
+      <div>${renderSafeMarkdown(guidanceText)}</div>
+      <div class="row-wrap-sm">
+        ${cmd ? `<code class="fs-12">${escapeHudHtml(cmd)}</code>${copyBtn(cmd, 'Copy update command')}` : ''}
+        ${isNonGit ? manageLink : ''}
+      </div>
+    </div>`;
+  }
+
+  const reloadHtml = u.reloadRequired
+    ? `<div class="update-reload-banner" role="region" aria-label="Reload required">
+        <div class="row-between-sm">
+          <strong>${renderHudIcon('warn', 13)} Reload Required</strong>
+          <span class="badge badge-warn tabular">v${escapeHudHtml(u.bootVersion || '?')} &rarr; v${escapeHudHtml(u.diskVersion || '?')}</span>
+        </div>
+        <div>${renderSafeMarkdown(u.reloadInstructions || 'Toggle [oh-my-agy](customization://oh-my-agy) off and on (or reload Antigravity) so updates take effect.')}</div>
+        <div class="row-wrap-sm">${manageLink}<span class="fs-12">Open oh-my-agy customization</span></div>
+      </div>`
+    : '';
+
+  const drift = Array.isArray(u.hostBundleDrift) ? u.hostBundleDrift : [];
+  const driftBadges = drift.map((d) => {
+    const h = d?.host === 'codex' ? 'codex' : 'claude';
+    return `<span class="badge badge-warn tabular">${escapeHudHtml(h)} v${escapeHudHtml(d?.bundleVersion || '?')}</span>`;
+  }).join('');
+  const driftHtml = drift.length
+    ? `<details class="update-drift-details" data-hud-key="ov-update-drift"${u.reloadRequired ? ' open' : ''}>
+        <summary class="update-drift-summary">
+          <span class="fw-600">Host bundles behind (${drift.length})</span>
+          <span class="row-wrap-sm">${driftBadges}</span>
+        </summary>
+        <div class="update-drift-list">
+          ${drift.map((d) => {
+            const h = d?.host === 'codex' ? 'codex' : 'claude';
+            const cmd = String(d?.refreshCommand || ('sh hooks/run.sh host-setup ' + h));
+            return `<div class="update-drift-row">
+              <div class="row-wrap-sm min0 flex-1-min0">
+                <span class="badge badge-warn">${escapeHudHtml(h)}</span>
+                <span class="tabular">v${escapeHudHtml(d?.bundleVersion || '?')} &rarr; v${escapeHudHtml(d?.canonicalVersion || u.installedVersion || '?')}</span>
+                <code class="fs-12 update-drift-cmd">${escapeHudHtml(cmd)}</code>
+              </div>
+              ${copyBtn(cmd, `Copy ${h} refresh command`)}
+            </div>`;
+          }).join('')}
+        </div>
+      </details>`
+    : '';
+
+  let fbHtml = '';
+  if (updateFeedback) {
+    const isDanger = updateFeedback.tone === 'danger';
+    const fbCls = isDanger ? 'board-alert-danger' : (updateFeedback.tone === 'warn' ? 'board-alert-warn' : '');
+    const fbRole = isDanger ? 'alert' : 'status';
+    fbHtml = `<div class="board-alert ${fbCls} mt-sm" role="${fbRole}">${escapeHudHtml(updateFeedback.message)}</div>`;
+  }
+
+  return `<div class="card plugin-update-card">
+    <div class="update-status-row">
+      <h2 class="section-heading-row fw-600 fs-13 hud-heading-reset">
+        <span class="section-icon-chip" aria-hidden="true">${renderHudIcon('layers', 13)}</span>
+        <span>Plugin &amp; Updates</span>
+      </h2>
+      <div class="row-wrap-sm">
+        <span class="badge tabular">${escapeHudHtml(u.installedVersion ? 'v' + u.installedVersion : 'unknown')}</span>
+        ${badge}
+        <span class="badge" data-topology="${escapeHudHtml(rawTopo)}" title="Install topology: ${escapeHudHtml(rawTopo)}">${escapeHudHtml(topoLabel)}</span>
+      </div>
+    </div>
+    <div class="update-meta-row muted">
+      <span class="tabular" title="${escapeHudHtml(u.checkedAt || '')}">Last checked: ${escapeHudHtml(u.checkedAt ? formatShortTime(u.checkedAt) : 'Not checked')}</span>
+      ${u.source ? `<span>&middot; Source: <code>${escapeHudHtml(u.source)}</code></span>` : ''}
+    </div>
+    <div class="update-actions-row">
+      ${uBtn('check-now', renderHudIcon('reset', 13) + `<span>${updateBusy ? 'Checking&hellip;' : 'Check Now'}</span>`)}
+      ${notesBtn}
+      ${upHtml}
+    </div>
+    <div class="update-toggles-row">
+      <label class="update-toggle-label">
+        <input id="update-auto-check-input" type="checkbox" role="switch" data-update-action="toggle-auto-check"${u.autoCheckOnRestart !== false ? ' checked' : ''}${dis} />
+        <span>Auto-check on restart</span>
+      </label>
+    </div>
+    ${fbHtml}
+    ${guidanceHtml}
+    ${reloadHtml}
+    ${driftHtml}
+  </div>`;
+}
+
+export function parseBoardTagsCsv(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+export function buildBoardErrorState(httpStatus, data, noteId = '') {
+  const code = String(data?.error || (httpStatus === 409 ? 'conflict' : (httpStatus === 422 ? 'secret_detected' : 'request_failed')));
+  if (httpStatus === 409 || code === 'conflict') {
+    return {
+      code: 'conflict',
+      noteId: String(noteId || ''),
+      currentHash: String(data?.currentHash || ''),
+      message: 'Conflict: this note was modified elsewhere before your save. Reload the latest version before retrying.',
+      fields: [],
+    };
+  }
+  if (httpStatus === 422 || code === 'secret_detected') {
+    const fields = Array.isArray(data?.fields) && data.fields.length ? data.fields.map((f) => String(f)) : ['content'];
+    return {
+      code: 'secret_detected',
+      noteId: String(noteId || ''),
+      currentHash: '',
+      message: 'Blocked: potential secret detected in ' + fields.join(', ') + '. Remove credentials or use symbolic placeholders before saving.',
+      fields,
+    };
+  }
+  return {
+    code,
+    noteId: String(noteId || ''),
+    currentHash: '',
+    message: String(data?.message || data?.error || ('Board request failed (HTTP ' + httpStatus + ').')),
+    fields: [],
+  };
+}
+
+export function formatUpdateErrorMsg(d) {
+  const map = {
+    non_fast_forward: 'Branch diverged from release tag (non-fast-forward). Reconcile via git.',
+    update_in_progress: 'Another update is already in progress.',
+    downgrade_blocked: 'Target version is not newer than installed.',
+    forbidden_origin_url: 'Remote origin does not match the official repository.',
+  };
+  const c = String(d?.error || 'update_failed');
+  if (Object.prototype.hasOwnProperty.call(map, c)) return map[c];
+  if (c === 'post_update_validation_failed') return d?.rolledBack ? 'Validation failed; rolled back.' : 'Validation failed.';
+  return String(d?.guidance || d?.detail || d?.error || 'Update request failed.');
+}
+
+export function renderBoardDrawerControlsHtml(note, opts = {}) {
+  const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
+  const editMode = Boolean(opts?.editMode);
+  const saving = Boolean(opts?.saving);
+  const confirmArchive = Boolean(opts?.confirmArchive);
+  const confirmDelete = Boolean(opts?.confirmDelete);
+  const titleEsc = escapeHudHtml(note.title || note.id || '');
+  const idEsc = escapeHudHtml(note.id || '');
+  const hashEsc = escapeHudHtml(note.fileHash || '');
+  const dis = saving ? ' disabled' : '';
+  const moveOptions = activeStatuses.map((st) =>
+    `<option value="${st}" ${note.status === st ? 'selected' : ''}>${escapeHudHtml(formatBoardStatusLabel(st))}</option>`
+  ).join('');
+  const archivedOpt = note.status === 'archived' ? '<option value="archived" selected>Archived</option>' : '';
+  let archiveBtnHtml = '';
+  if (note.status !== 'archived') {
+    archiveBtnHtml = confirmArchive
+      ? `<span class="update-confirm-bar"><span>Archive note?</span><button type="button" class="action-btn action-btn-primary" data-board-action="confirm-archive-drawer-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Confirm Archive ${titleEsc}"${dis}>Confirm Archive</button><button type="button" class="action-btn" data-board-action="cancel-archive-drawer-note" aria-label="Cancel Archive ${titleEsc}"${dis}>Cancel</button></span>`
+      : `<button type="button" class="action-btn" data-board-action="archive-drawer-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Archive ${titleEsc}"${dis}>Archive</button>`;
+  }
+  const deleteBtnHtml = confirmDelete
+    ? `<span class="update-confirm-bar"><span>Delete permanently?</span><button type="button" class="action-btn action-btn-danger" data-board-action="confirm-delete-drawer-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Confirm Delete ${titleEsc}"${dis}>Confirm Delete</button><button type="button" class="action-btn" data-board-action="cancel-delete-drawer-note" aria-label="Cancel Delete ${titleEsc}"${dis}>Cancel</button></span>`
+    : `<button type="button" class="action-btn" data-board-action="delete-drawer-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Delete ${titleEsc}"${dis}>Delete</button>`;
+  return `
+    <div class="row-wrap-sm">
+      <button type="button" class="action-btn ${editMode ? 'action-btn-primary' : ''}" data-board-action="toggle-edit-drawer">${editMode ? 'Preview' : 'Edit'}</button>
+      <select class="board-status-select" aria-label="Move note status" data-board-action="drawer-move-status" data-note-id="${idEsc}" data-note-hash="${hashEsc}"${dis}>
+        ${moveOptions}${archivedOpt}
+      </select>
+      ${archiveBtnHtml}
+      ${deleteBtnHtml}
+      <button type="button" class="action-btn" data-board-action="autopilot-note" data-note-id="${idEsc}" data-note-title="${titleEsc}" aria-label="Start ($autopilot) ${titleEsc}" title="Launch /autopilot workflow (interview, plan, execute) from this note">${renderHudIcon('spark', 12)}<span>Autopilot</span></button>
+      <button type="button" class="action-btn" data-board-action="reload-drawer-note" data-note-id="${idEsc}"${dis}>Reload</button>
+    </div>`;
+}
+
+export function renderBoardHeaderHtml(board, opts = {}) {
+  const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
+  const allNotes = Array.isArray(board?.notes) ? board.notes : [];
+  const activeCount = Number(board?.counts?.active ?? allNotes.filter((n) => n && n.status !== 'archived').length);
+  const archivedCount = Number(board?.archivedCount ?? board?.counts?.archived ?? 0);
+  const effectiveLayout = opts?.effectiveLayout === 'kanban' ? 'kanban' : 'list';
+  const kindFilter = String(opts?.kindFilter || 'all');
+  const statusFilter = String(opts?.statusFilter || 'all');
+  const search = String(opts?.search || '');
+  const showArchived = Boolean(opts?.showArchived);
+  const composerHtml = opts?.composerOpen
+    ? renderBoardComposerHtml(opts?.composerDraft, { boardBusy: opts?.boardBusy, errorState: opts?.errorState })
+    : '';
+  return `
+    <div class="card">
+      <div class="board-header-bar">
+        <div class="row-wrap-sm">
+          <h2 class="section-heading-row fw-600 fs-14 hud-heading-reset"><span class="section-icon-chip" aria-hidden="true">${renderHudIcon('board', 13)}</span><span>Project Board</span></h2>
+          <span class="badge tabular">${activeCount} active</span>
+        </div>
+        <div class="board-header-controls">
+          <div class="board-toggle-group" role="group" aria-label="Board layout mode">
+            <button type="button" class="board-view-btn" data-board-action="set-layout" data-layout="list" aria-pressed="${effectiveLayout === 'list' ? 'true' : 'false'}">List</button>
+            <button type="button" class="board-view-btn" data-board-action="set-layout" data-layout="kanban" aria-pressed="${effectiveLayout === 'kanban' ? 'true' : 'false'}">Kanban</button>
+          </div>
+          <button type="button" class="action-btn action-btn-primary" data-board-action="open-composer" aria-expanded="${opts?.composerOpen ? 'true' : 'false'}">+ New Note</button>
+        </div>
+      </div>
+      ${renderBoardAlertHtml(opts?.errorState || null, false)}
+      ${composerHtml}
+      ${board?.exists || allNotes.length > 0 || archivedCount > 0 ? `
+      <div class="board-filter-bar">
+        <div class="catalog-search-row">
+          <input id="board-search-input" type="search" class="board-input search-input" data-board-action="search-input" value="${escapeHudHtml(search)}" placeholder="Filter notes by title, tag, or id\u2026" aria-label="Search board notes" />
+          <select id="board-status-filter" class="board-status-select catalog-filter-select" aria-label="Filter by status" data-board-action="filter-status">
+            <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All statuses</option>
+            ${activeStatuses.map((st) => `<option value="${st}" ${statusFilter === st ? 'selected' : ''}>${escapeHudHtml(formatBoardStatusLabel(st))}</option>`).join('')}
+          </select>
+        </div>
+        <div class="board-filter-meta-row">
+          <div class="row-wrap-sm" role="group" aria-label="Filter by note kind">
+            ${[['all', 'All'], ['bug-report', 'Bugs'], ['idea', 'Ideas'], ['task', 'Tasks'], ['note', 'Notes']].map(([k, label]) =>
+              `<button type="button" class="chip-btn ${kindFilter === k ? 'chip-active' : ''}" aria-pressed="${kindFilter === k ? 'true' : 'false'}" data-board-action="filter-kind" data-kind="${k}">${label}</button>`
+            ).join('')}
+          </div>
+          <button type="button" class="action-btn${showArchived ? ' action-btn-primary' : ''}" data-board-action="toggle-archived-view" aria-pressed="${showArchived ? 'true' : 'false'}" title="${showArchived ? 'Show active board notes' : 'Show archived board notes'}">Archived (${archivedCount})</button>
+        </div>
+      </div>` : ''}
+    </div>`;
+}
+
+export function renderBoardItemsHtml(board, effectiveLayout, opts = {}) {
+  const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
+  const listOrder = ['in-progress', 'blocked', 'todo', 'idea', 'done'];
+  const allNotes = Array.isArray(board?.notes) ? board.notes : [];
+  const archivedNotes = Array.isArray(board?.archivedNotes) ? board.archivedNotes : [];
+  const showArchived = Boolean(opts?.showArchived);
+  if (!board?.exists && allNotes.length === 0 && archivedNotes.length === 0) {
+    return `
+      <div class="card board-empty-state">
+        <h3 class="fw-600 fs-14 hud-heading-reset">No <code>omagy_board/</code> yet</h3>
+        <div class="muted fs-12">Create git-tracked bugs, ideas, todos, or notes stored as individual conflict-free Markdown files under <code>omagy_board/</code> using <strong>+ New Note</strong> above.</div>
+      </div>`;
+  }
+  const kindFilter = String(opts?.kindFilter || 'all');
+  const statusFilter = String(opts?.statusFilter || 'all');
+  const q = String(opts?.search || '').trim().toLowerCase();
+  const cardOpts = {
+    boardBusy: Boolean(opts?.boardBusy),
+    pendingArchiveId: String(opts?.pendingArchiveId || ''),
+  };
+  const matchesSearchAndKind = (n) => {
+    if (kindFilter !== 'all' && n.kind !== kindFilter) return false;
+    if (q) {
+      const hay = [n.id, n.title, n.bodyPreview, n.author, ...(Array.isArray(n.tags) ? n.tags : [])]
+        .map((v) => String(v || '').toLowerCase())
+        .join(' ');
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  };
+  if (showArchived) {
+    const filteredArchived = archivedNotes.filter((n) => n && n.status === 'archived' && matchesSearchAndKind(n));
+    const banner = `
+      <div class="card board-archived-banner">
+        <div class="row-between">
+          <span class="fw-600 fs-13">Showing archived notes (${filteredArchived.length})</span>
+          <button type="button" class="action-btn" data-board-action="toggle-archived-view">Back to Active</button>
+        </div>
+      </div>`;
+    const body = filteredArchived.length
+      ? `<div class="card"><div class="board-card-stack">${filteredArchived.map((n) => renderBoardCardHtml(n, cardOpts)).join('')}</div></div>`
+      : `<div class="card"><div class="muted fs-12">${archivedNotes.length ? 'No archived notes match the current filter.' : 'No archived board notes yet.'}</div></div>`;
+    return `<div class="board-list-stack">${banner}${body}</div>`;
+  }
+  const filtered = allNotes.filter((n) => {
+    if (!n || n.status === 'archived') return false;
+    if (statusFilter !== 'all' && n.status !== statusFilter) return false;
+    return matchesSearchAndKind(n);
+  });
+  if (filtered.length === 0) {
+    return '<div class="card"><div class="muted fs-12">No board notes match the current filter.</div></div>';
+  }
+  const detailsState = opts?.detailsState && typeof opts.detailsState === 'object' ? opts.detailsState : {};
+  if (effectiveLayout === 'kanban') {
+    const cols = activeStatuses.map((st) => {
+      const colNotes = filtered.filter((n) => n.status === st);
+      const label = formatBoardStatusLabel(st);
+      return `
+        <section class="board-col" aria-label="${escapeHudHtml(label)} column">
+          <div class="board-col-head">
+            <h3 class="board-col-title">${escapeHudHtml(label)}</h3>
+            <span class="badge tabular">${colNotes.length}</span>
+          </div>
+          ${colNotes.length ? `<div class="board-card-stack">${colNotes.map((n) => renderBoardCardHtml(n, cardOpts)).join('')}</div>` : '<div class="muted fs-12">Empty</div>'}
+        </section>`;
+    }).join('');
+    return `
+      <div class="board-kanban-wrap">
+        <div class="board-kanban-toolbar">
+          <span class="muted fs-12">Scroll columns</span>
+          <div class="row-wrap-sm">
+            <button type="button" class="action-btn board-scroll-btn" id="board-kanban-left" data-board-action="kanban-scroll-left" aria-label="Scroll kanban columns left">&larr; Prev</button>
+            <button type="button" class="action-btn board-scroll-btn" id="board-kanban-right" data-board-action="kanban-scroll-right" aria-label="Scroll kanban columns right">Next &rarr;</button>
+          </div>
+        </div>
+        <div id="board-kanban-track" class="board-kanban-grid">${cols}</div>
+      </div>`;
+  }
+  const groups = listOrder.map((st) => {
+    const items = filtered.filter((n) => n.status === st);
+    if (!items.length) return '';
+    const groupKey = 'board-grp-' + st;
+    const isOpen = detailsState[groupKey] !== false;
+    return `
+      <div class="card">
+        <details class="hud-details card-details board-list-group" data-hud-key="${groupKey}" ${isOpen ? 'open' : ''}>
+          <summary class="tabular">
+            <span class="summary-label">${escapeHudHtml(formatBoardStatusLabel(st))}</span>
+            <span class="badge tabular">${items.length}</span>
+          </summary>
+          <div class="board-card-stack">${items.map((n) => renderBoardCardHtml(n, cardOpts)).join('')}</div>
+        </details>
+      </div>`;
+  }).filter(Boolean).join('');
+  return `<div class="board-list-stack">${groups}</div>`;
+}
+
 export function renderHudHtml(customClientRenderer = renderHudClientScript) {
   const clientRenderer = typeof customClientRenderer === 'function' ? customClientRenderer : renderHudClientScript;
   const sharedHelpersSource = [
+    escapeHudHtml.toString(),
     buildSkillCommandWithFlags.toString(),
     buildSubagentInvokeSnippet.toString(),
     renderSafeMarkdown.toString(),
@@ -1362,6 +2006,22 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     computeWikiVisualMetrics.toString(),
     renderModelTierMeter.toString(),
     getCategoryAccentKey.toString(),
+    formatBoardStatusLabel.toString(),
+    formatBoardKindBadge.toString(),
+    formatBoardPriorityPill.toString(),
+    renderBoardAlertHtml.toString(),
+    renderBoardComposerHtml.toString(),
+    renderBoardCardHtml.toString(),
+    renderBoardDrawerReadHtml.toString(),
+    renderBoardDrawerEditHtml.toString(),
+    formatInstallTopologyLabel.toString(),
+    renderPluginUpdateCardHtml.toString(),
+    parseBoardTagsCsv.toString(),
+    buildBoardErrorState.toString(),
+    formatUpdateErrorMsg.toString(),
+    renderBoardDrawerControlsHtml.toString(),
+    renderBoardHeaderHtml.toString(),
+    renderBoardItemsHtml.toString(),
   ].join('\n\n');
 
   return `<!DOCTYPE html>
@@ -1413,6 +2073,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-primary: var(--primary, #3b82f6);
       --hud-primary-fg: var(--primary-foreground, #ffffff);
       --hud-border-strong: rgba(255, 255, 255, 0.20);
+      --hud-control-border: #767676;
+      --hud-scrollbar-thumb: rgba(255, 255, 255, 0.22);
+      --hud-scrollbar-thumb-hover: rgba(255, 255, 255, 0.36);
+      --hud-scrollbar-track: transparent;
       --hud-surface-subtle: rgba(255, 255, 255, 0.045);
       --hud-surface-hover: rgba(255, 255, 255, 0.085);
       --hud-surface-active: rgba(255, 255, 255, 0.13);
@@ -1477,6 +2141,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-sidebar: var(--sidebar, #1b1b1b);
       --hud-border: var(--border, rgba(255, 255, 255, 0.10));
       --hud-border-strong: rgba(255, 255, 255, 0.20);
+      --hud-control-border: #767676;
       --hud-fg: var(--foreground, #ececec);
       --hud-muted: var(--muted-foreground, #a1a1aa);
       --hud-surface-subtle: rgba(255, 255, 255, 0.045);
@@ -1504,6 +2169,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         --hud-primary: var(--primary, #2563eb);
         --hud-primary-fg: var(--primary-foreground, #ffffff);
         --hud-border-strong: rgba(23, 23, 23, 0.22);
+      --hud-control-border: #767676;
+        --hud-scrollbar-thumb: rgba(23, 23, 23, 0.24);
+        --hud-scrollbar-thumb-hover: rgba(23, 23, 23, 0.40);
+        --hud-scrollbar-track: transparent;
         --hud-surface-subtle: rgba(23, 23, 23, 0.04);
         --hud-surface-hover: rgba(23, 23, 23, 0.075);
         --hud-surface-active: rgba(23, 23, 23, 0.11);
@@ -1530,7 +2199,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         --hud-warn: #d97706;
         --hud-warn-tint: rgba(217, 119, 6, 0.11);
         --hud-warn-border: rgba(217, 119, 6, 0.38);
-        --hud-warn-ink: #b45309;
+        --hud-warn-ink: #92400e;
         --hud-danger: #dc2626;
         --hud-danger-tint: rgba(220, 38, 38, 0.10);
         --hud-danger-border: rgba(220, 38, 38, 0.36);
@@ -1555,6 +2224,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-primary: var(--primary, #2563eb);
       --hud-primary-fg: var(--primary-foreground, #ffffff);
       --hud-border-strong: rgba(23, 23, 23, 0.22);
+      --hud-control-border: #767676;
+      --hud-scrollbar-thumb: rgba(23, 23, 23, 0.24);
+      --hud-scrollbar-thumb-hover: rgba(23, 23, 23, 0.40);
+      --hud-scrollbar-track: transparent;
       --hud-surface-subtle: rgba(23, 23, 23, 0.04);
       --hud-surface-hover: rgba(23, 23, 23, 0.075);
       --hud-surface-active: rgba(23, 23, 23, 0.11);
@@ -1581,7 +2254,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-warn: #d97706;
       --hud-warn-tint: rgba(217, 119, 6, 0.11);
       --hud-warn-border: rgba(217, 119, 6, 0.38);
-      --hud-warn-ink: #b45309;
+      --hud-warn-ink: #92400e;
       --hud-danger: #dc2626;
       --hud-danger-tint: rgba(220, 38, 38, 0.10);
       --hud-danger-border: rgba(220, 38, 38, 0.36);
@@ -1605,6 +2278,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       --hud-primary: var(--primary, #3b82f6);
       --hud-primary-fg: var(--primary-foreground, #ffffff);
       --hud-border-strong: rgba(255, 255, 255, 0.20);
+      --hud-control-border: #767676;
+      --hud-scrollbar-thumb: rgba(255, 255, 255, 0.22);
+      --hud-scrollbar-thumb-hover: rgba(255, 255, 255, 0.36);
+      --hud-scrollbar-track: transparent;
       --hud-surface-subtle: rgba(255, 255, 255, 0.045);
       --hud-surface-hover: rgba(255, 255, 255, 0.085);
       --hud-surface-active: rgba(255, 255, 255, 0.13);
@@ -1650,6 +2327,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       html.dark,
       html.dark[data-host="codex"] {
         --hud-border-strong: color-mix(in srgb, var(--hud-fg) 20%, var(--hud-border));
+        --hud-control-border: color-mix(in srgb, var(--hud-fg) 42%, var(--hud-card));
         --hud-surface-subtle: color-mix(in srgb, var(--hud-fg) 4.8%, transparent);
         --hud-surface-hover: color-mix(in srgb, var(--hud-fg) 9%, transparent);
         --hud-surface-active: color-mix(in srgb, var(--hud-fg) 13.5%, transparent);
@@ -1676,6 +2354,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       @media (prefers-color-scheme: light) {
         :root,
         :root[data-host="codex"] {
+          --hud-control-border: color-mix(in srgb, var(--hud-fg) 54%, var(--hud-card));
           --hud-glass-bg: color-mix(in srgb, var(--hud-card) 94%, transparent);
           --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 96%, transparent);
           --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 92%, transparent);
@@ -1683,6 +2362,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       }
       html.light,
       html.light[data-host="codex"] {
+        --hud-control-border: color-mix(in srgb, var(--hud-fg) 54%, var(--hud-card));
         --hud-glass-bg: color-mix(in srgb, var(--hud-card) 94%, transparent);
         --hud-glass-bg-elevated: color-mix(in srgb, var(--hud-card) 96%, transparent);
         --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 92%, transparent);
@@ -1694,7 +2374,83 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         --hud-sticky-bg: color-mix(in srgb, var(--hud-bg) 90%, transparent);
       }
     }
+    @media (prefers-contrast: more) {
+      :root,
+      :root[data-host="codex"] {
+        --hud-scrollbar-thumb: #a1a1aa;
+        --hud-scrollbar-thumb-hover: #d4d4d8;
+      }
+      @media (prefers-color-scheme: light) {
+        :root,
+        :root[data-host="codex"] {
+          --hud-scrollbar-thumb: #525252;
+          --hud-scrollbar-thumb-hover: #262626;
+        }
+      }
+      html.light,
+      html.light[data-host="codex"] {
+        --hud-scrollbar-thumb: #525252;
+        --hud-scrollbar-thumb-hover: #262626;
+      }
+      html.dark,
+      html.dark[data-host="codex"] {
+        --hud-scrollbar-thumb: #a1a1aa;
+        --hud-scrollbar-thumb-hover: #d4d4d8;
+      }
+    }
     *, *::before, *::after { box-sizing: border-box; }
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    *::-webkit-scrollbar-button {
+      display: none;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: transparent;
+      border-radius: 999px;
+    }
+    html.is-scrolling::-webkit-scrollbar-thumb,
+    body.is-scrolling::-webkit-scrollbar-thumb,
+    .is-scrolling::-webkit-scrollbar-thumb {
+      background: var(--hud-scrollbar-thumb);
+    }
+    *::-webkit-scrollbar-thumb:hover,
+    *::-webkit-scrollbar-thumb:active {
+      background: var(--hud-scrollbar-thumb-hover);
+    }
+    *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    @supports (-moz-appearance: none) {
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: transparent transparent;
+      }
+      html.is-scrolling,
+      body.is-scrolling,
+      .is-scrolling {
+        scrollbar-color: var(--hud-scrollbar-thumb) var(--hud-scrollbar-track);
+      }
+      @media (forced-colors: active) {
+        * {
+          scrollbar-color: auto;
+        }
+      }
+    }
+    @media (prefers-contrast: more) {
+      *::-webkit-scrollbar-thumb {
+        background: var(--hud-scrollbar-thumb);
+      }
+      @supports (-moz-appearance: none) {
+        * {
+          scrollbar-color: var(--hud-scrollbar-thumb) var(--hud-scrollbar-track);
+        }
+      }
+    }
     html {
       overflow-x: clip;
       scroll-padding-top: 66px;
@@ -1744,9 +2500,24 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     a:focus-visible,
     input:focus-visible,
     select:focus-visible,
+    textarea:focus-visible,
     summary:focus-visible {
       outline: 2px solid var(--hud-primary);
       outline-offset: 2px;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .hud-heading-reset {
+      margin: 0;
     }
     .card {
       background: var(--hud-card);
@@ -1852,29 +2623,42 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       padding: 0;
       gap: 6px;
     }
-    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-btn,
-    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-btn {
-      min-height: 28px;
-      padding: 4px 11px;
+    .tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.25;
+      opacity: 0.75;
+      padding: 0 5px;
+      margin-inline-start: 2px;
       border-radius: var(--radius-pill);
-      border: 1px solid var(--hud-border);
       background: var(--hud-surface-subtle);
     }
-    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-btn:hover,
-    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-btn:hover {
+    .tab-btn.active .tab-count {
+      opacity: 0.95;
+      background: color-mix(in srgb, currentColor 12%, transparent);
+    }
+    .catalog-search-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .catalog-search-row .search-input {
+      flex: 1 1 180px;
+      min-width: 0;
+      height: 34px;
+      min-height: 34px;
+      line-height: 1.35;
+      padding: 0 11px;
+      border-color: var(--hud-control-border);
+      margin: 0;
+    }
+    .catalog-search-row .search-input:hover {
+      border-color: var(--hud-control-border);
       background: var(--hud-surface-hover);
-      border-color: var(--hud-border-strong);
-    }
-    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-pill-indicator,
-    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-pill-indicator {
-      border-radius: var(--radius-pill);
-      background: var(--hud-primary-tint-strong);
-      border-color: var(--hud-primary-border);
-      box-shadow: none;
-    }
-    .tab-bar[data-sliding-tabs="skill-cat"] > .tab-btn.active,
-    .tab-bar[data-sliding-tabs="sa-lane"] > .tab-btn.active {
-      color: var(--hud-primary-ink);
     }
     #main-tab-bar::-webkit-scrollbar,
     .tab-bar[data-sliding-tabs="ov-rev"]::-webkit-scrollbar {
@@ -1935,6 +2719,9 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .tab-bar[data-sliding-tabs="ov-rev"] > .tab-btn {
       flex: 1 1 0;
       border-radius: var(--radius-pill);
+    }
+    #main-tab-bar > .tab-btn:focus-visible {
+      outline-offset: -2px;
     }
     .tab-btn:hover {
       color: var(--hud-fg);
@@ -2192,6 +2979,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       border-color: var(--hud-danger-border);
       color: var(--hud-danger-ink);
       background: var(--hud-danger-tint);
+      font-weight: 600;
     }
     .action-btn-danger:hover {
       border-color: var(--hud-danger);
@@ -2210,8 +2998,6 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       overflow-y: hidden;
       overscroll-behavior-x: contain;
       -webkit-overflow-scrolling: touch;
-      scrollbar-width: thin;
-      scrollbar-color: var(--hud-border-strong) transparent;
       padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
       margin-bottom: var(--space-3);
       border-radius: var(--radius-inner);
@@ -2220,16 +3006,6 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       white-space: nowrap;
       -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
       mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
-    }
-    .wf-pipeline::-webkit-scrollbar {
-      height: 5px;
-    }
-    .wf-pipeline::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    .wf-pipeline::-webkit-scrollbar-thumb {
-      background: var(--hud-border-strong);
-      border-radius: var(--radius-pill);
     }
     .wf-pipeline:focus-visible {
       outline: 2px solid var(--hud-primary);
@@ -2863,8 +3639,6 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       max-height: 268px;
       overflow-y: auto;
       overscroll-behavior: contain;
-      scrollbar-width: thin;
-      scrollbar-color: var(--hud-border-strong) transparent;
     }
     .wiki-page-item {
       cursor: pointer;
@@ -2984,6 +3758,12 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .chip-btn,
       .action-btn,
       .hud-select,
+      .hud-dd-btn,
+      .hud-dd-chev,
+      .hud-dd-opt,
+      .update-toggle-label,
+      .update-toggle-label input[type="checkbox"],
+      .update-toggle-label input[type="checkbox"]::after,
       .md-copy-btn,
       #main-tab-bar,
       .wiki-mm-btn,
@@ -3014,8 +3794,17 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .wiki-cat-seg,
       .radial-gauge-arc,
       .model-tier-seg,
+      .board-card,
+      .board-input,
+      .board-textarea,
+      .board-select,
+      .board-status-select,
+      .board-view-btn,
       details.hud-details > summary::before {
         transition: none !important;
+      }
+      .board-kanban-grid {
+        scroll-behavior: auto !important;
       }
       .artifact-drawer,
       .drawer-backdrop,
@@ -3096,6 +3885,39 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       justify-content: flex-end;
       gap: 5px;
       flex-wrap: wrap;
+    }
+    table.hud-table.ug-goals-table td {
+      padding: 8px 6px;
+    }
+    table.hud-table.ug-goals-table .col-status {
+      width: 96px;
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+    table.hud-table.ug-goals-table tr.goal-row-clickable {
+      cursor: pointer;
+      transition: background-color var(--dur-micro) var(--ease-out);
+    }
+    table.hud-table.ug-goals-table tr.goal-row-clickable:hover td {
+      background: var(--hud-surface-hover);
+    }
+    .goal-row-title-btn {
+      display: inline;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--hud-fg);
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+    }
+    .goal-row-title-btn:hover {
+      color: var(--hud-primary-ink);
+    }
+    .goal-row-title-btn:focus-visible {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: 2px;
+      border-radius: 4px;
     }
     .ws-folder-pill {
       display: inline-flex;
@@ -3186,6 +4008,36 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     .list-row-card:hover,
     .artifact-row:hover {
       background: var(--hud-surface-subtle);
+    }
+    .row-card-clickable {
+      cursor: pointer;
+    }
+    .row-card-clickable:hover {
+      background: var(--hud-surface-hover);
+    }
+    .card-title-btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--hud-fg);
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+    }
+    .card-title-btn.muted {
+      color: var(--hud-muted);
+    }
+    .row-card-clickable:hover .card-title-btn,
+    .skill-card-clickable:hover .card-title-btn code,
+    .card-title-btn:hover {
+      color: var(--hud-primary-ink);
+    }
+    .card-title-btn:focus-visible {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: 2px;
+      border-radius: 4px;
     }
     .agreement-grid {
       display: grid;
@@ -3741,11 +4593,17 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       margin-top: -1px;
       pointer-events: none;
     }
-    #main-tab-bar {
+    .hud-nav-wrap {
       position: sticky;
       top: 8px;
       z-index: var(--z-sticky-nav);
       margin-bottom: var(--space-3);
+    }
+    #main-tab-bar {
+      position: sticky;
+      top: 8px;
+      z-index: var(--z-sticky-nav);
+      margin-bottom: 0;
       transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), box-shadow var(--dur-short) var(--ease-out);
     }
     #main-tab-bar.is-stuck {
@@ -3806,6 +4664,156 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     }
     .hud-select-icon { inset-inline-start: 10px; }
     .hud-select-chevron { inset-inline-end: 10px; }
+    .hud-select-wrap.hud-dd-upgraded > .hud-select-icon,
+    .hud-select-wrap.hud-dd-upgraded > .hud-select-chevron { display: none; }
+    .hud-native-select {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      clip: rect(0 0 0 0);
+      overflow: hidden;
+    }
+    .hud-dd-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+    }
+    .hud-dd-wrap-block {
+      display: flex;
+      width: 100%;
+    }
+    .hud-dd-btn {
+      background: var(--hud-input-bg);
+      border: 1px solid var(--hud-control-border);
+      color: var(--hud-fg);
+      border-radius: var(--radius-control);
+      min-height: 28px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 1.35;
+      padding: 4px 8px 4px 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      max-width: 100%;
+      min-width: 0;
+      transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+    }
+    .hud-dd-btn-block {
+      width: 100%;
+      min-height: 30px;
+    }
+    .hud-dd-btn-ws {
+      min-height: 30px;
+      max-width: 220px;
+      border-radius: var(--radius-pill);
+      border-color: var(--hud-glass-border);
+      background: var(--hud-glass-bg-subtle);
+      font-weight: 500;
+    }
+    .hud-dd-btn.hud-dd-btn-filter {
+      min-width: 148px;
+      max-width: 220px;
+      height: 34px;
+      min-height: 34px;
+      padding: 0 10px 0 11px;
+      margin: 0;
+    }
+    .hud-dd-btn:hover:not(:disabled) {
+      border-color: var(--hud-border-strong);
+      background: var(--hud-surface-hover);
+    }
+    .hud-dd-btn:focus-visible {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: 1px;
+    }
+    .hud-dd-btn[aria-expanded="true"] {
+      border-color: var(--hud-primary-border);
+    }
+    .hud-dd-btn[aria-expanded="true"] .hud-dd-chev {
+      transform: rotate(180deg);
+    }
+    .hud-dd-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .hud-dd-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      flex: 1 1 auto;
+      text-align: start;
+    }
+    .hud-dd-icon,
+    .hud-dd-chev {
+      flex-shrink: 0;
+      color: var(--hud-muted);
+      transition: transform var(--dur-micro) var(--ease-out);
+    }
+    .hud-dd-menu {
+      position: fixed;
+      z-index: 1200;
+      min-width: 140px;
+      max-width: min(320px, calc(100vw - 16px));
+      max-height: 260px;
+      overflow-y: auto;
+      padding: 4px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border-strong);
+      background: var(--hud-card);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .hud-dd-menu.hidden-pane {
+      display: none;
+    }
+    .hud-dd-opt {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      min-height: 28px;
+      border: 0;
+      border-radius: var(--radius-control);
+      background: transparent;
+      color: var(--hud-fg);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      text-align: start;
+      cursor: pointer;
+    }
+    .hud-dd-opt:hover,
+    .hud-dd-opt:focus {
+      background: var(--hud-surface-hover);
+      outline: none;
+    }
+    .hud-dd-opt[aria-selected="true"] {
+      background: var(--hud-primary-tint);
+      color: var(--hud-primary-ink);
+      font-weight: 600;
+    }
+    .hud-dd-opt:focus-visible {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: -2px;
+    }
+    .hud-dd-check {
+      flex-shrink: 0;
+      display: inline-flex;
+      width: 12px;
+      height: 12px;
+      align-items: center;
+      justify-content: center;
+    }
     .section-divider-top { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hud-border); }
     .drawer-controls-bar { padding: 8px 14px; border-bottom: 1px solid var(--hud-border); display: none; }
     .hidden-pane { display: none; }
@@ -3832,51 +4840,6 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       border: 1px solid var(--hud-glass-border);
       color: var(--hud-primary-ink);
       flex-shrink: 0;
-    }
-    .kpi-strip {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 1px;
-      margin: var(--space-3) 0;
-      border-radius: var(--radius-inner);
-      background: var(--hud-border);
-      border: 1px solid var(--hud-border);
-      overflow: hidden;
-    }
-    .kpi-tile {
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-      padding: 10px 12px;
-      border-radius: 0;
-      background: var(--hud-sidebar);
-      border: 0;
-      color: var(--hud-fg);
-      text-align: start;
-      min-width: 0;
-      transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
-    }
-    .kpi-tile:hover {
-      background: var(--hud-content);
-    }
-    .kpi-tile:active:not(:disabled) {
-      transform: none;
-    }
-    .kpi-tile-head {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 12px;
-      color: var(--hud-muted);
-    }
-    .kpi-tile-val {
-      font-size: 16px;
-      font-weight: 700;
-      line-height: 1.2;
-      font-variant-numeric: tabular-nums;
-      color: var(--hud-fg);
     }
     .radial-gauge {
       display: inline-flex;
@@ -4072,6 +5035,32 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     }
     .cat-accent-card {
       border-color: var(--hud-border);
+    }
+    .skill-card-clickable {
+      cursor: pointer;
+      transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+    }
+    .skill-card-clickable:hover {
+      border-color: var(--hud-border-strong);
+    }
+    .skill-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .skill-card-desc {
+      margin-bottom: 10px;
+      line-height: 1.5;
+    }
+    .skill-flags-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
     }
     .cat-dot {
       display: inline-block;
@@ -4303,6 +5292,16 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       max-height: 420px;
       padding: 6px 8px 10px;
     }
+    .cmd-palette-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 14px;
+      border-top: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
+    }
     .cmd-palette-sub {
       display: block;
       overflow: hidden;
@@ -4380,6 +5379,562 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       background: var(--hud-primary-tint);
       color: var(--hud-primary-ink);
     }
+    /* Shared Project Board (omagy_board/) */
+    .board-header-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .board-header-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .board-filter-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--hud-border);
+    }
+    .board-filter-meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .board-toggle-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: var(--radius-pill);
+      background: var(--hud-surface-subtle);
+      border: 1px solid var(--hud-border);
+    }
+    .board-view-btn {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 28px;
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--hud-muted);
+      font-size: 12px;
+      font-weight: 500;
+      transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+    }
+    .board-view-btn:hover {
+      color: var(--hud-fg);
+      background: var(--hud-surface-hover);
+    }
+    .board-view-btn[aria-pressed="true"] {
+      color: var(--hud-fg);
+      border-color: var(--hud-border-strong);
+      background: var(--hud-surface-active);
+      font-weight: 600;
+    }
+    .board-archived-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--hud-muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .board-alert {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border-strong);
+      background: var(--hud-surface-subtle);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .board-alert-warn {
+      border-color: var(--hud-warn-border);
+      background: var(--hud-warn-tint);
+      color: var(--hud-warn-ink);
+    }
+    .board-alert-danger {
+      border-color: var(--hud-danger-border);
+      background: var(--hud-danger-tint);
+      color: var(--hud-danger-ink);
+    }
+    .board-composer-panel {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-primary-border);
+      background: var(--hud-sidebar);
+    }
+    .board-form-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .board-form-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .board-form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .board-form-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--hud-muted);
+    }
+    .board-input,
+    .board-textarea,
+    .board-select,
+    .board-status-select {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--hud-control-border);
+      background: var(--hud-input-bg);
+      color: var(--hud-fg);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 1.4;
+      padding: 6px 9px;
+      transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+    }
+    .board-input:focus,
+    .board-textarea:focus,
+    .board-select:focus,
+    .board-status-select:focus {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: 1px;
+      border-color: var(--hud-primary-border);
+    }
+    .board-textarea {
+      min-height: 110px;
+      resize: vertical;
+      font-family: var(--font-mono);
+    }
+    .board-status-select {
+      width: auto;
+      min-width: 116px;
+      min-height: 28px;
+      padding: 3px 8px;
+      cursor: pointer;
+    }
+    .board-select option,
+    .board-status-select option {
+      background: var(--hud-card);
+      color: var(--hud-fg);
+    }
+    .board-kanban-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .board-kanban-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .board-kanban-grid {
+      display: flex;
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 10px;
+      overflow-x: auto;
+      scroll-snap-type: x proximity;
+      scroll-behavior: smooth;
+      padding-bottom: 6px;
+      min-width: 0;
+    }
+    .board-col {
+      flex: 0 0 264px;
+      min-width: 248px;
+      max-width: 288px;
+      scroll-snap-align: start;
+      padding: 10px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .board-col-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--hud-border);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .board-col-title {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .board-list-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .board-list-group {
+      margin: 0;
+    }
+    .board-card-stack {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 440px));
+      gap: 10px;
+      align-items: start;
+      margin-top: 8px;
+    }
+    .board-col .board-card-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 0;
+    }
+    .board-archived-banner {
+      padding: 10px 12px;
+    }
+    .board-card {
+      padding: 10px 12px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-content);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+    }
+    .board-card:hover {
+      border-color: var(--hud-border-strong);
+      background: var(--hud-card);
+    }
+    .board-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .board-card-title {
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.35;
+      color: var(--hud-fg);
+      word-break: break-word;
+    }
+    .board-card-preview {
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--hud-muted);
+      word-break: break-word;
+    }
+    .board-card-clickable {
+      cursor: pointer;
+    }
+    .board-card-title-btn {
+      display: block;
+      width: 100%;
+      text-align: start;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      margin: 0;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .board-card-title-btn:hover {
+      color: var(--hud-primary-ink);
+    }
+    .board-card-title-btn:focus-visible {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+    .board-card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px solid var(--hud-border);
+    }
+    .board-card-action-btns {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .board-kind-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--hud-border-strong);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      line-height: 1.35;
+    }
+    .board-kind-bug {
+      border-color: var(--hud-danger-border);
+      background: var(--hud-danger-tint);
+      color: var(--hud-danger-ink);
+    }
+    .board-kind-idea {
+      border-color: var(--hud-primary-border);
+      background: var(--hud-primary-tint);
+      color: var(--hud-primary-ink);
+    }
+    .board-kind-task {
+      border-color: var(--hud-ok-border);
+      background: var(--hud-ok-tint);
+      color: var(--hud-ok-ink);
+    }
+    .board-kind-note {
+      border-color: var(--hud-border-strong);
+      background: var(--hud-surface-subtle);
+      color: var(--hud-fg);
+    }
+    .board-prio-critical {
+      border-color: var(--hud-danger-border);
+      background: var(--hud-danger-tint);
+      color: var(--hud-danger-ink);
+    }
+    .board-prio-high {
+      border-color: var(--hud-warn-border);
+      background: var(--hud-warn-tint);
+      color: var(--hud-warn-ink);
+    }
+    .board-empty-state {
+      padding: 18px 14px;
+      text-align: start;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .board-drawer-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--hud-border);
+    }
+    .plugin-update-card {
+      margin-top: var(--space-3);
+    }
+    .update-status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .update-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+      font-size: 12px;
+    }
+    .update-actions-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .update-toggles-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .update-toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 28px;
+      padding: 3px 2px;
+      font-size: 12px;
+      color: var(--hud-muted);
+      cursor: pointer;
+      user-select: none;
+      transition: color var(--dur-micro) var(--ease-out);
+    }
+    .update-toggle-label:hover {
+      color: var(--hud-fg);
+    }
+    .update-toggle-label:has(input:disabled) {
+      cursor: not-allowed;
+      opacity: 0.65;
+    }
+    .update-toggle-label input[type="checkbox"] {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      width: 30px;
+      height: 18px;
+      margin: 0;
+      padding: 0;
+      appearance: none;
+      -webkit-appearance: none;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--hud-control-border);
+      background: var(--hud-input-bg);
+      cursor: pointer;
+      transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+    }
+    .update-toggle-label input[type="checkbox"]::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--hud-muted);
+      transition: transform 160ms var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+    }
+    .update-toggle-label:hover input[type="checkbox"]:not(:checked):not(:disabled) {
+      border-color: var(--hud-border-strong);
+      background: var(--hud-surface-hover);
+    }
+    .update-toggle-label:hover input[type="checkbox"]:not(:checked):not(:disabled)::after {
+      background: var(--hud-fg);
+    }
+    .update-toggle-label input[type="checkbox"]:checked {
+      background: var(--hud-primary);
+      border-color: var(--hud-primary);
+    }
+    .update-toggle-label input[type="checkbox"]:checked::after {
+      background: var(--hud-primary-fg);
+      transform: translateX(12px);
+    }
+    .update-toggle-label:hover input[type="checkbox"]:checked:not(:disabled) {
+      filter: brightness(1.08);
+    }
+    .update-toggle-label input[type="checkbox"]:focus-visible {
+      outline: 2px solid var(--hud-primary);
+      outline-offset: 2px;
+    }
+    .update-toggle-label input[type="checkbox"]:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .update-confirm-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 4px 8px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border-strong);
+      background: var(--hud-content);
+      font-size: 12px;
+    }
+    .update-reload-banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-warn-border);
+      background: var(--hud-warn-tint);
+      color: var(--hud-warn-ink);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .update-reload-banner p {
+      margin: 0;
+    }
+    .update-drift-details {
+      margin-top: 10px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-content);
+      font-size: 12px;
+    }
+    .update-drift-summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+    .update-drift-summary::-webkit-details-marker {
+      display: none;
+    }
+    .update-drift-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 0 10px 9px;
+      border-top: 1px solid var(--hud-border);
+      padding-top: 8px;
+    }
+    .update-drift-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: nowrap;
+    }
+    .update-drift-cmd {
+      overflow-x: auto;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .update-guidance-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-content);
+      color: var(--hud-muted);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .update-guidance-box p {
+      margin: 0;
+    }
     /* Elevated floating overlay backdrop blur */
     @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
       #main-tab-bar.is-stuck,
@@ -4399,6 +5954,20 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
+    @container hud (max-width: 580px) {
+      .board-kanban-grid {
+        gap: 8px;
+      }
+      .board-col {
+        flex: 0 0 248px;
+      }
+      .board-form-row {
+        grid-template-columns: 1fr;
+      }
+      .board-card-actions {
+        gap: 5px;
+      }
+    }
     @container hud (max-width: 420px) {
       .hud-top-bar {
         padding: 2px 0 8px;
@@ -4413,17 +5982,22 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         gap: 2px;
       }
       #main-tab-bar > .tab-btn {
-        padding: 5px 7px;
+        flex: 1 1 auto;
+        font-size: 12px;
+        padding: 5px 5px;
+        letter-spacing: -0.01em;
         gap: 0;
       }
       #main-tab-bar > .tab-btn .hud-icon {
         display: none;
       }
+      #main-tab-bar > .tab-btn .tab-count {
+        padding: 0 3px;
+        background: transparent;
+        margin-inline-start: 1px;
+      }
       #cmd-palette-btn .cmd-kbd {
         display: none;
-      }
-      .kpi-strip {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
       .wiki-health-strip {
         padding: 10px 12px;
@@ -4448,6 +6022,15 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .wiki-mm-footer {
         padding: 6px 8px;
       }
+      .update-status-row,
+      .update-actions-row,
+      .update-drift-row {
+        gap: 6px;
+      }
+      .update-toggle-label {
+        margin-inline-start: 0;
+        width: 100%;
+      }
     }
     @container hud (max-width: 380px) {
       .launchpad-grid {
@@ -4457,6 +6040,11 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     @container hud (max-width: 340px) {
       .health-grid {
         grid-template-columns: 1fr;
+      }
+      #main-tab-bar {
+        mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 16px), transparent 100%);
+        -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 16px), transparent 100%);
+        padding-inline-end: 14px;
       }
     }
     @media (max-width: 450px) {
@@ -4493,16 +6081,55 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       }
     }
     @media (forced-colors: active) {
+      :root,
+      :root[data-host="codex"],
+      html.light,
+      html.light[data-host="codex"],
+      html.dark,
+      html.dark[data-host="codex"] {
+        --hud-scrollbar-thumb: CanvasText;
+        --hud-scrollbar-thumb-hover: Highlight;
+        --hud-scrollbar-track: Canvas;
+      }
+      *::-webkit-scrollbar-thumb {
+        forced-color-adjust: none;
+        background: CanvasText;
+        border: 1px solid Canvas;
+      }
+      *::-webkit-scrollbar-thumb:hover {
+        background: Highlight;
+      }
+      *::-webkit-scrollbar-track {
+        forced-color-adjust: none;
+        background: Canvas;
+      }
       .card,
       .hud-top-bar,
       .tab-bar,
       .action-btn,
       .chip-btn,
       .badge,
-      .kpi-tile,
       .launchpad-item,
       .wiki-stat-tile,
       .wiki-mm-wrap,
+      .board-view-btn,
+      .board-card,
+      .board-col,
+      .board-composer-panel,
+      .board-kind-badge,
+      .board-status-select,
+      .board-input,
+      .board-textarea,
+      .board-select,
+      .board-alert,
+      .plugin-update-card,
+      .update-reload-banner,
+      .update-drift-details,
+      .update-guidance-box,
+      .update-confirm-bar,
+      .hud-dd-btn,
+      .hud-dd-menu,
+      .hud-dd-opt,
       .artifact-drawer,
       .cmd-palette {
         border: 1px solid CanvasText;
@@ -4510,13 +6137,46 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
         background: Canvas;
         color: CanvasText;
       }
+      .tab-pill-indicator {
+        display: none;
+      }
+      .has-sliding-pill > .tab-btn.active,
+      .card .has-sliding-pill > .tab-btn.active,
       .tab-btn.active,
-      .tab-pill-indicator,
+      .board-view-btn[aria-pressed="true"],
       .chip-btn.chip-active,
+      .chip-btn[aria-pressed="true"],
+      .hud-dd-opt[aria-selected="true"],
       .action-btn-primary {
-        border-color: Highlight;
-        color: HighlightText;
+        forced-color-adjust: none;
         background: Highlight;
+        color: HighlightText;
+        border: 1px solid Highlight;
+      }
+      .update-toggle-label input[type="checkbox"] {
+        forced-color-adjust: none;
+        background: Canvas;
+        border: 1px solid CanvasText;
+      }
+      .update-toggle-label input[type="checkbox"]::after {
+        background: CanvasText;
+      }
+      .update-toggle-label input[type="checkbox"]:checked {
+        background: Highlight;
+        border-color: Highlight;
+      }
+      .update-toggle-label input[type="checkbox"]:checked::after {
+        background: HighlightText;
+      }
+      .update-toggle-label input[type="checkbox"]:disabled {
+        border-color: GrayText;
+      }
+      .update-toggle-label input[type="checkbox"]:disabled::after {
+        background: GrayText;
+      }
+      button:disabled {
+        color: GrayText;
+        border-color: GrayText;
       }
     }
   </style>
@@ -4547,26 +6207,33 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     </header>
 
     <div id="hud-nav-sentinel" class="hud-nav-sentinel" aria-hidden="true"></div>
-    <nav id="main-tab-bar" class="tab-bar" data-sliding-tabs="main" role="tablist" aria-label="HUD sections">
-      <span class="tab-pill-indicator" aria-hidden="true"></span>
-      <button type="button" class="tab-btn active" role="tab" data-view="overview">${renderHudIcon('overview', 13)}<span>Overview</span></button>
-      <button type="button" class="tab-btn" role="tab" data-view="workflows">${renderHudIcon('workflows', 13)}<span>Workflows</span></button>
-      <button type="button" class="tab-btn" role="tab" data-view="skills">${renderHudIcon('skills', 13)}<span>Skills</span></button>
-      <button type="button" class="tab-btn" role="tab" data-view="subagents">${renderHudIcon('subagents', 13)}<span>Subagents</span></button>
-      <button type="button" class="tab-btn" role="tab" data-view="wiki">${renderHudIcon('wiki', 13)}<span>Wiki</span></button>
+    <nav class="hud-nav-wrap" aria-label="HUD navigation">
+      <div id="main-tab-bar" class="tab-bar" data-sliding-tabs="main" role="tablist" aria-label="HUD sections">
+        <span class="tab-pill-indicator" aria-hidden="true"></span>
+        <button id="tab-overview" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="view-overview" tabindex="0" data-view="overview">${renderHudIcon('overview', 13)}<span>Overview</span></button>
+        <button id="tab-board" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="view-board" tabindex="-1" data-view="board">${renderHudIcon('board', 13)}<span>Board</span><span id="tab-count-board" class="tab-count tabular"></span></button>
+        <button id="tab-wiki" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="view-wiki" tabindex="-1" data-view="wiki">${renderHudIcon('wiki', 13)}<span>Wiki</span><span id="tab-count-wiki" class="tab-count tabular"></span></button>
+        <button id="tab-workflows" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="view-workflows" tabindex="-1" data-view="workflows">${renderHudIcon('workflows', 13)}<span>Workflows</span><span id="tab-count-workflows" class="tab-count tabular"></span></button>
+        <button id="tab-skills" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="view-skills" tabindex="-1" data-view="skills">${renderHudIcon('skills', 13)}<span>Skills</span><span id="tab-count-skills" class="tab-count tabular"></span></button>
+        <button id="tab-subagents" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="view-subagents" tabindex="-1" data-view="subagents">${renderHudIcon('subagents', 13)}<span>Subagents</span><span id="tab-count-subagents" class="tab-count tabular"></span></button>
+      </div>
     </nav>
 
     <main class="hud-views">
-      <div id="view-overview" class="view-pane"></div>
-      <div id="view-workflows" class="view-pane hidden-pane"></div>
-      <div id="view-skills" class="view-pane hidden-pane"></div>
-      <div id="view-subagents" class="view-pane hidden-pane"></div>
-      <div id="view-wiki" class="view-pane hidden-pane"></div>
+      <div id="view-overview" class="view-pane" role="tabpanel" aria-labelledby="tab-overview"></div>
+      <div id="view-board" class="view-pane hidden-pane" role="tabpanel" aria-labelledby="tab-board"></div>
+      <div id="view-wiki" class="view-pane hidden-pane" role="tabpanel" aria-labelledby="tab-wiki"></div>
+      <div id="view-workflows" class="view-pane hidden-pane" role="tabpanel" aria-labelledby="tab-workflows"></div>
+      <div id="view-skills" class="view-pane hidden-pane" role="tabpanel" aria-labelledby="tab-skills"></div>
+      <div id="view-subagents" class="view-pane hidden-pane" role="tabpanel" aria-labelledby="tab-subagents"></div>
     </main>
   </div>
 
+  <div id="hud-live-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="hud-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
+
   <div id="artifact-drawer-backdrop" class="drawer-backdrop" aria-hidden="true" onclick="closeArtifactDrawer()"></div>
-  <aside id="artifact-drawer" class="artifact-drawer" role="dialog" aria-modal="true" aria-labelledby="artifact-drawer-title" aria-hidden="true">
+  <aside id="artifact-drawer" class="artifact-drawer" role="dialog" aria-modal="true" aria-labelledby="artifact-drawer-title" aria-hidden="true" inert>
     <div class="drawer-header">
       <div class="flex-1-min0">
         <div id="artifact-drawer-title" class="fw-600 fs-13 wrap-anywhere">Artifact Preview</div>
@@ -4579,14 +6246,23 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
   </aside>
 
   <div id="cmd-palette-backdrop" class="cmd-palette-backdrop" aria-hidden="true" onclick="closeCommandPalette()"></div>
-  <div id="cmd-palette" class="cmd-palette" role="dialog" aria-modal="true" aria-label="HUD Command Palette" aria-hidden="true">
+  <div id="cmd-palette" class="cmd-palette" role="dialog" aria-modal="true" aria-label="HUD Command Palette" aria-hidden="true" inert>
     <div class="cmd-palette-head">
       ${renderHudIcon('search', 14)}
-      <input id="cmd-palette-input" type="search" class="search-input cmd-palette-input" placeholder="Jump to tab, skill, subagent, artifact, or wiki page&hellip;" autocomplete="off" />
+      <input id="cmd-palette-input" type="search" class="search-input cmd-palette-input" placeholder="Jump to tab, skill, subagent, artifact, wiki, or board note&hellip;" autocomplete="off" />
       <button type="button" class="action-btn" onclick="closeCommandPalette()" aria-label="Close command palette">Esc</button>
     </div>
     <div id="cmd-palette-list" class="cmd-palette-list" role="listbox"></div>
+    <div class="cmd-palette-foot">
+      <label class="update-toggle-label">
+        <input id="update-shortcuts-toggle-input" type="checkbox" role="switch" data-update-action="toggle-single-key-shortcuts" checked />
+        <span>Single-key shortcuts (1&ndash;6, /)</span>
+      </label>
+      <span class="muted fs-12">Alt+1&ndash;6 always active</span>
+    </div>
   </div>
+
+  <div id="hud-dd-portal" class="hud-dd-menu hidden-pane" role="listbox" tabindex="-1" aria-hidden="true"></div>
 
   <script>
     ${clientRenderer(sharedHelpersSource, ALLOWED_VIEWS)}

@@ -1,6 +1,6 @@
 ---
 name: deep-research
-description: "[oh-my-agy] Multidisciplinary deep research across technical, business, idea, and implementation lenses, official upstream docs (--quick), and validator-gated research loops (--loop) with Boolean query matrices, Tier A-E ranking, claim-kind tags, and self-audit. Use for $deep-research or deep dives."
+description: "[oh-my-agy] Multidisciplinary deep research across technical, business, and idea lenses, upstream docs (--quick), and validator loops (--loop) with Boolean query matrices, Tier A-E ranking, claim-kind tags, and self-audit. Use for $deep-research."
 ---
 
 # Deep Research & Multi-Lens Systems Analysis
