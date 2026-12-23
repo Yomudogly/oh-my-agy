@@ -3275,6 +3275,9 @@ export async function runSelftest() {
         && HUD_HTML.includes('.skill-flags-row {')
         && HUD_HTML.includes('.row-card-clickable {')
         && HUD_HTML.includes('.skill-card-clickable {')
+        && HUD_HTML.includes('.board-card-draggable {')
+        && HUD_HTML.includes('.board-col.is-drop-target {')
+        && HUD_HTML.includes('.folder-git-sync-bar {')
         && !HUD_HTML.includes('board-preset-bar')
         && /<aside id="artifact-drawer"[^>]*\binert\b/.test(HUD_HTML)
         && /<div id="cmd-palette"[^>]*\binert\b/.test(HUD_HTML)
@@ -4309,6 +4312,110 @@ export async function runSelftest() {
           && kanbanHtml.includes('data-board-action="kanban-scroll-right"')
           && kanbanTrackNode.scrollLeft === 274;
 
+        // Kanban drag-and-drop moves card across columns via handleBoardMoveStatus (same-column drop is a no-op)
+        const dndPayloadsH34 = [];
+        const prevFetchDnd = vmFetchImplH34;
+        vmFetchImplH34 = async (url, init) => {
+          if (String(url).includes('/api/board/note') && init?.method === 'POST') {
+            dndPayloadsH34.push(JSON.parse(String(init.body || '{}')));
+            return { ok: true, status: 200, json: async () => ({ ok: true, note: { id: 'b-20261223-998877', status: 'in-progress' } }) };
+          }
+          return prevFetchDnd(url, init);
+        };
+        const dragCardEl = makeNode('drag-card', 'ARTICLE', {
+          classes: ['board-card', 'board-card-clickable', 'board-card-draggable'],
+          dataset: { noteId: 'b-20261223-998877', noteHash: 'hash-dnd-1', noteStatus: 'todo' },
+        });
+        const dropColSame = makeNode('col-todo', 'SECTION', { classes: ['board-col'], dataset: { boardColStatus: 'todo' } });
+        const dropColTarget = makeNode('col-prog', 'SECTION', { classes: ['board-col'], dataset: { boardColStatus: 'in-progress' } });
+        const dtMock = { effectAllowed: '', dropEffect: '', setData: () => {} };
+        await fireDocEventH34('dragstart', { target: { closest: (sel) => (sel.includes('board-card-draggable') ? dragCardEl : null) }, dataTransfer: dtMock, preventDefault: () => {} });
+        let overPrevented = false;
+        await fireDocEventH34('dragover', { target: { closest: (sel) => (sel.includes('board-col') ? dropColTarget : null) }, dataTransfer: dtMock, preventDefault: () => { overPrevented = true; } });
+        const dropTargetHighlighted = dropColTarget.classList.contains('is-drop-target');
+        await fireDocEventH34('drop', { target: { closest: (sel) => (sel.includes('board-col') ? dropColSame : null) }, preventDefault: () => {} });
+        const sameColNoop = dndPayloadsH34.length === 0;
+        await fireDocEventH34('dragstart', { target: { closest: (sel) => (sel.includes('board-card-draggable') ? dragCardEl : null) }, dataTransfer: dtMock, preventDefault: () => {} });
+        await fireDocEventH34('drop', { target: { closest: (sel) => (sel.includes('board-col') ? dropColTarget : null) }, preventDefault: () => {} });
+        await new Promise((r) => setImmediate(r));
+        vmFetchImplH34 = prevFetchDnd;
+        const regKanbanDndOk = kanbanHtml.includes('draggable="true"')
+          && kanbanHtml.includes('data-board-col-status="in-progress"')
+          && overPrevented
+          && dropTargetHighlighted
+          && sameColNoop
+          && dndPayloadsH34.length === 1
+          && dndPayloadsH34[0].action === 'move'
+          && dndPayloadsH34[0].id === 'b-20261223-998877'
+          && dndPayloadsH34[0].patch?.status === 'in-progress'
+          && dndPayloadsH34[0].expectedHash === 'hash-dnd-1';
+
+        // Board & Wiki dedicated-repo Git Sync bar VM checks (hidden when !isDedicatedRepo; Pull & Commit+Push confirm when dedicated)
+        const wikiSyncSlotEl = addNode('wiki-git-sync-slot', 'DIV');
+        const gitSyncPayloadsH34 = [];
+        const prevFetchSync = vmFetchImplH34;
+        vmFetchImplH34 = async (url, init) => {
+          if (String(url).includes('/api/folder-git-sync') && init?.method === 'POST') {
+            gitSyncPayloadsH34.push(JSON.parse(String(init.body || '{}')));
+            return { ok: true, status: 200, json: async () => ({ ok: true, committed: true, pushed: true, message: 'Committed and pushed.' }) };
+          }
+          return prevFetchSync(url, init);
+        };
+        const noRepoBoardHtml = vm.runInContext("renderFolderGitSyncHtml('board', { isDedicatedRepo: false }, {})", vmCtxH34);
+        const dedicatedBoardSync = {
+          isDedicatedRepo: true,
+          target: 'board',
+          branch: 'main',
+          detached: false,
+          changedCount: 2,
+          aheadCount: 0,
+          behindCount: 1,
+          hasRemote: true,
+          remoteName: 'origin',
+          hasUpstream: true,
+          canCommit: true,
+          canPush: true,
+          canPull: true,
+          defaultMessage: 'chore(board): update 2 notes',
+        };
+        const dedicatedWikiSync = {
+          ...dedicatedBoardSync,
+          target: 'wiki',
+          changedCount: 1,
+          behindCount: 0,
+          defaultMessage: 'docs(wiki): update 1 page',
+        };
+        vm.runInContext(`(() => {
+          latestData = {
+            ...latestData,
+            board: { ...(latestData?.board || {}), exists: true, gitSync: ${JSON.stringify(dedicatedBoardSync)} },
+            wiki: { ...(latestData?.wiki || {}), gitSync: ${JSON.stringify(dedicatedWikiSync)} },
+          };
+          renderBoard(latestData);
+          syncWikiGitSyncSlot(latestData);
+        })()`, vmCtxH34);
+        const boardWithSyncHtml = boardViewEl.innerHTML;
+        const wikiWithSyncHtml = wikiSyncSlotEl.innerHTML;
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-git-sync-action]' ? { dataset: { gitSyncAction: 'arm-commit-push', gitSyncTarget: 'wiki' } } : null) } });
+        const wikiArmedHtml = wikiSyncSlotEl.innerHTML;
+        const wikiMsgNode = addNode('git-sync-msg-wiki', 'INPUT');
+        wikiMsgNode.value = 'docs(wiki): sync architecture';
+        await fireDocEventH34('click', { target: { closest: (sel) => (sel === '[data-git-sync-action]' ? { dataset: { gitSyncAction: 'confirm-commit-push', gitSyncTarget: 'wiki' } } : null) } });
+        await new Promise((r) => setImmediate(r));
+        vmFetchImplH34 = prevFetchSync;
+        const regGitSyncVmOk = noRepoBoardHtml === ''
+          && boardWithSyncHtml.includes('data-git-sync-bar="board"')
+          && boardWithSyncHtml.includes('Commit &amp; Push (2)')
+          && boardWithSyncHtml.includes('Pull (&darr;1)')
+          && wikiWithSyncHtml.includes('data-git-sync-bar="wiki"')
+          && wikiWithSyncHtml.includes('Commit &amp; Push (1)')
+          && wikiArmedHtml.includes('id="git-sync-msg-wiki"')
+          && gitSyncPayloadsH34.length === 1
+          && gitSyncPayloadsH34[0].target === 'wiki'
+          && gitSyncPayloadsH34[0].action === 'commit-push'
+          && gitSyncPayloadsH34[0].confirm === true
+          && gitSyncPayloadsH34[0].message === 'docs(wiki): sync architecture';
+
         h34VmOk = !vmCheck.threwWithoutBoard
           && regFilterFocusOk
           && regLightBorderContrastOk
@@ -4319,6 +4426,8 @@ export async function runSelftest() {
           && regCatalogDropdownsOk
           && regComposerAndScrollOk
           && regNarrowKanbanOk
+          && regKanbanDndOk
+          && regGitSyncVmOk
           && !vmCheck.minOvHtml.includes('kpi-strip')
           && vmCheck.kpiTileCount === 0
           && vmCheck.boardTabCountText === '2'
@@ -4362,6 +4471,90 @@ export async function runSelftest() {
           && regPartialSearchOk
           && Boolean(palListEl && ovEl);
       }
+
+      // 8. Dedicated-repo Git Sync HTTP E2E (omagy_board/.git & omagy_wiki/.git: non-dedicated 409, cold 403, query token 401, confirm 400, secret 422, commit-push, peer push -> pull, dirty pull 409)
+      const gsWs = path.join(h34Root, 'ws-git-sync');
+      const gsParentOnlyWs = path.join(h34Root, 'ws-parent-git-only');
+      const gsBoardRemote = path.join(h34Root, 'board-remote.git');
+      const gsWikiRemote = path.join(h34Root, 'wiki-remote.git');
+      const gsPeerBoard = path.join(h34Root, 'peer-board');
+      fs.mkdirSync(gsWs, { recursive: true });
+      fs.mkdirSync(path.join(gsParentOnlyWs, 'omagy_board'), { recursive: true });
+      fs.mkdirSync(gsBoardRemote, { recursive: true });
+      fs.mkdirSync(gsWikiRemote, { recursive: true });
+      const gitSyncRun = (cwd, args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' });
+      // Parent-only git repo (NO omagy_board/.git) must NOT activate dedicated git sync
+      gitSyncRun(gsParentOnlyWs, ['init', '-q', '-b', 'main']);
+      gitSyncRun(gsParentOnlyWs, ['config', 'user.email', 'gs@example.com']);
+      gitSyncRun(gsParentOnlyWs, ['config', 'user.name', 'GS Test']);
+      fs.writeFileSync(path.join(gsParentOnlyWs, 'omagy_board', '20261223-aabbcc-parent.md'), '---\nid: b-20261223-aabbcc\ntitle: Parent\nstatus: todo\nkind: note\n---\n', 'utf8');
+      // Dedicated board & wiki repos backed by local bare remotes
+      gitSyncRun(gsBoardRemote, ['init', '--bare', '-q', '-b', 'main']);
+      gitSyncRun(gsWikiRemote, ['init', '--bare', '-q', '-b', 'main']);
+      const gsBoardDir = path.join(gsWs, 'omagy_board');
+      const gsWikiDir = path.join(gsWs, 'omagy_wiki');
+      fs.mkdirSync(gsBoardDir, { recursive: true });
+      fs.mkdirSync(gsWikiDir, { recursive: true });
+      for (const [dir, remote, initFile, initBody] of [
+        [gsBoardDir, gsBoardRemote, '20261223-100001-seed.md', '---\nid: b-20261223-100001\ntitle: Seed\nstatus: todo\nkind: note\n---\nSeed\n'],
+        [gsWikiDir, gsWikiRemote, 'index.md', '# Wiki Index\n'],
+      ]) {
+        gitSyncRun(dir, ['init', '-q', '-b', 'main']);
+        gitSyncRun(dir, ['config', 'user.email', 'gs@example.com']);
+        gitSyncRun(dir, ['config', 'user.name', 'GS Test']);
+        gitSyncRun(dir, ['config', 'commit.gpgsign', 'false']);
+        fs.writeFileSync(path.join(dir, initFile), initBody, 'utf8');
+        gitSyncRun(dir, ['add', '.']);
+        gitSyncRun(dir, ['commit', '-qm', 'init']);
+        gitSyncRun(dir, ['remote', 'add', 'origin', remote]);
+        gitSyncRun(dir, ['push', '-qu', 'origin', 'main']);
+      }
+      const gsTok = 'h34-git-sync-tok';
+      const gsSrv = createHudServer(gsTok, { allowFileProtocol: true });
+      const gsWsQuery = encodeURIComponent(JSON.stringify([gsWs, gsParentOnlyWs]));
+      const gsPostHdrs = { 'X-Sidecar-Token': gsTok, 'Content-Type': 'application/json' };
+      const gsColdPost = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'board', action: 'pull' }, gsSrv);
+      const gsQTokPost = await invokeHttp('POST', `/api/folder-git-sync?token=${gsTok}`, { 'Content-Type': 'application/json' }, { target: 'board', action: 'pull' }, gsSrv);
+      // Vet both workspaces via GET /api/status
+      const gsParentStatus = await invokeHttp('GET', `/api/status?workspaces=${gsWsQuery}&activeRoot=${encodeURIComponent(gsParentOnlyWs)}`, { 'X-Sidecar-Token': gsTok }, undefined, gsSrv);
+      const gsParentDeny = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsParentOnlyWs)}`, gsPostHdrs, { target: 'board', action: 'commit-push', confirm: true, message: 'nope' }, gsSrv);
+      // Create dirty board note + test missing confirm (400) + secret gate (422) + commit-push (200)
+      fs.writeFileSync(path.join(gsBoardDir, '20261223-200002-new.md'), '---\nid: b-20261223-200002\ntitle: New Note\nstatus: todo\nkind: task\n---\nBody\n', 'utf8');
+      const gsDirtyStatus = await invokeHttp('GET', `/api/status?workspaces=${gsWsQuery}&activeRoot=${encodeURIComponent(gsWs)}`, { 'X-Sidecar-Token': gsTok }, undefined, gsSrv);
+      const gsNoConfirm = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'board', action: 'commit-push', message: 'no confirm' }, gsSrv);
+      const gsDirtyPull = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'board', action: 'pull' }, gsSrv);
+      const secretNotePath = path.join(gsBoardDir, '20261223-200003-secret.md');
+      fs.writeFileSync(secretNotePath, 'AWS key: AKIA' + 'IOSFODNN7EXAMPLE\n', 'utf8');
+      const gsSecretBlocked = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'board', action: 'commit-push', confirm: true, message: 'leak' }, gsSrv);
+      fs.unlinkSync(secretNotePath);
+      const gsCommitPush = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'board', action: 'commit-push', confirm: true, message: 'chore(board): sync test note' }, gsSrv);
+      // Peer clone pushes a new note to remote; then HUD Pull fetches + fast-forwards cleanly
+      gitSyncRun(h34Root, ['clone', '-q', '--branch', 'main', gsBoardRemote, gsPeerBoard]);
+      gitSyncRun(gsPeerBoard, ['config', 'user.email', 'peer@example.com']);
+      gitSyncRun(gsPeerBoard, ['config', 'user.name', 'Peer']);
+      fs.writeFileSync(path.join(gsPeerBoard, '20261223-300003-peer.md'), '---\nid: b-20261223-300003\ntitle: From Peer\nstatus: idea\nkind: idea\n---\nHello\n', 'utf8');
+      gitSyncRun(gsPeerBoard, ['add', '.']);
+      gitSyncRun(gsPeerBoard, ['commit', '-qm', 'peer note']);
+      gitSyncRun(gsPeerBoard, ['push', '-q', 'origin', 'main']);
+      const gsPullRes = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'board', action: 'pull' }, gsSrv);
+      // Wiki dedicated repo commit-push parity
+      fs.writeFileSync(path.join(gsWikiDir, 'guide.md'), '---\ncategory: reference\n---\n# Guide\n', 'utf8');
+      const gsWikiCommitPush = await invokeHttp('POST', `/api/folder-git-sync?activeRoot=${encodeURIComponent(gsWs)}`, gsPostHdrs, { target: 'wiki', action: 'commit-push', confirm: true, message: 'docs(wiki): add guide' }, gsSrv);
+      const h34GitSyncOk = gsColdPost.status === 403 && gsColdPost.json?.error === 'forbidden_workspace'
+        && gsQTokPost.status === 401 && gsQTokPost.json?.error === 'unauthorized'
+        && gsParentStatus.json?.board?.gitSync?.isDedicatedRepo === false
+        && gsParentDeny.status === 409 && gsParentDeny.json?.error === 'not_dedicated_repo'
+        && gsDirtyStatus.json?.board?.gitSync?.isDedicatedRepo === true
+        && gsDirtyStatus.json?.board?.gitSync?.changedCount === 1
+        && gsDirtyStatus.json?.wiki?.gitSync?.isDedicatedRepo === true
+        && gsNoConfirm.status === 400 && gsNoConfirm.json?.error === 'confirmation_required'
+        && gsDirtyPull.status === 409 && gsDirtyPull.json?.error === 'dirty_worktree'
+        && gsSecretBlocked.status === 422 && gsSecretBlocked.json?.error === 'secret_detected'
+        && gsCommitPush.status === 200 && gsCommitPush.json?.ok === true && gsCommitPush.json?.committed === true && gsCommitPush.json?.pushed === true
+        && gsPullRes.status === 200 && gsPullRes.json?.ok === true && gsPullRes.json?.pulled === true && gsPullRes.json?.updated === true
+        && fs.existsSync(path.join(gsBoardDir, '20261223-300003-peer.md'))
+        && gsWikiCommitPush.status === 200 && gsWikiCommitPush.json?.ok === true && gsWikiCommitPush.json?.pushed === true;
+      h34VmOk = h34VmOk && h34GitSyncOk;
     } finally {
       h34SseSrv?.closeAllSseClients?.();
       if (prevOmagyWorkspaceH34 === undefined) delete process.env.OMAGY_WORKSPACE;
@@ -4464,7 +4657,7 @@ export async function runSelftest() {
       fs.mkdirSync(path.join(h35ClaudeCfg, 'plugins', 'oh-my-agy'), { recursive: true });
 
       const gitRun = (cwd, args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' });
-      gitRun(h35Remote, ['init', '--bare', '-q']);
+      gitRun(h35Remote, ['init', '--bare', '-q', '-b', 'main']);
       gitRun(h35Seed, ['init', '-q', '-b', 'main']);
       gitRun(h35Seed, ['config', 'user.email', 'h35@example.com']);
       gitRun(h35Seed, ['config', 'user.name', 'H35 Test']);

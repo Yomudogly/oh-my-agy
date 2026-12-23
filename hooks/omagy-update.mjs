@@ -16,6 +16,7 @@ import {
   checkHostBundleDrift,
   cleanGitEnv,
   defaultPluginDataDir,
+  execGitSafe,
   resolveGitBin,
   writeFileAtomicWithMode,
 } from './omagy-host.mjs';
@@ -2387,4 +2388,555 @@ export async function runUpdateCli(event, rawArgs = []) {
   }
 
   return emitUpdateCli(opts.json, { ok: false, exitCode: 2, error: `unknown_update_command:${event}` }, `UPDATE: unknown command ${event}`, 2);
+}
+
+// ---------- Dedicated Folder Git Sync (omagy_board/ & omagy_wiki/) ----------
+
+export const FOLDER_GIT_SYNC_TARGETS = Object.freeze({
+  board: 'omagy_board',
+  wiki: 'omagy_wiki',
+});
+const FOLDER_GIT_SYNC_CACHE = new Map();
+const MAX_FOLDER_GIT_SYNC_CACHE = 32;
+const FOLDER_GIT_SYNC_TTL_MS = 3_000;
+const IN_FLIGHT_FOLDER_SYNCS = new Set();
+const SAFE_GIT_REMOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const MAX_SECRET_SCAN_BYTES = 256 * 1024;
+
+function isSafeBranchName(branch) {
+  if (typeof branch !== 'string' || !SAFE_GIT_BRANCH_RE.test(branch)) return false;
+  if (branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock') || branch.includes('@{')) return false;
+  return true;
+}
+
+function emptyFolderGitSync(target) {
+  return {
+    isDedicatedRepo: false,
+    target: target === 'wiki' ? 'wiki' : 'board',
+    branch: '',
+    detached: false,
+    changedCount: 0,
+    stagedCount: 0,
+    unstagedCount: 0,
+    untrackedCount: 0,
+    aheadCount: 0,
+    behindCount: 0,
+    hasRemote: false,
+    remoteName: '',
+    hasUpstream: false,
+    canCommit: false,
+    canPush: false,
+    canPull: false,
+    defaultMessage: '',
+  };
+}
+
+function resolveDedicatedFolderRepo(workspaceRoot, target) {
+  const subdir = Object.prototype.hasOwnProperty.call(FOLDER_GIT_SYNC_TARGETS, target)
+    ? FOLDER_GIT_SYNC_TARGETS[target]
+    : '';
+  if (!subdir || !workspaceRoot || typeof workspaceRoot !== 'string') {
+    return { ok: false, error: 'invalid_target' };
+  }
+  const wsAbs = path.resolve(workspaceRoot);
+  const wsCanon = canonicalizePath(wsAbs);
+  const folderDir = path.join(wsAbs, subdir);
+  const folderSt = lstatSafe(folderDir);
+  if (!folderSt || folderSt.isSymbolicLink() || !folderSt.isDirectory()) {
+    return { ok: false, error: 'folder_missing' };
+  }
+  const folderCanon = canonicalizePath(folderDir);
+  if (!folderCanon || !wsCanon || !isSameOrInsideCanon(folderCanon, wsCanon) || sameCanonicalPath(folderCanon, wsCanon)) {
+    return { ok: false, error: 'folder_outside_workspace' };
+  }
+  const gitEntry = path.join(folderDir, '.git');
+  const gitSt = lstatSafe(gitEntry);
+  if (!gitSt || gitSt.isSymbolicLink() || (!gitSt.isDirectory() && !gitSt.isFile())) {
+    return { ok: false, error: 'not_dedicated_repo' };
+  }
+  return { ok: true, target, subdir, wsCanon, folderDir, folderCanon, gitEntry, gitIsDir: gitSt.isDirectory() };
+}
+
+function folderGitStatSignature(info) {
+  const tok = (p) => {
+    const st = lstatSafe(p);
+    return st ? `${st.mtimeMs}:${st.size}` : '-';
+  };
+  const parts = [tok(info.folderDir), tok(info.gitEntry)];
+  if (info.gitIsDir) {
+    parts.push(
+      tok(path.join(info.gitEntry, 'HEAD')),
+      tok(path.join(info.gitEntry, 'index')),
+      tok(path.join(info.gitEntry, 'config')),
+      tok(path.join(info.gitEntry, 'packed-refs')),
+    );
+  }
+  return parts.join('|');
+}
+
+function parsePorcelainV2Status(stdout) {
+  let branch = '';
+  let hasCommits = true;
+  let detached = false;
+  let hasUpstream = false;
+  let upstreamRemote = '';
+  let aheadCount = 0;
+  let behindCount = 0;
+  let stagedCount = 0;
+  let unstagedCount = 0;
+  let untrackedCount = 0;
+  let changedCount = 0;
+  for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+    if (!rawLine) continue;
+    if (rawLine.startsWith('# branch.oid ')) {
+      if (rawLine.slice(13).trim() === '(initial)') hasCommits = false;
+    } else if (rawLine.startsWith('# branch.head ')) {
+      const h = rawLine.slice(14).trim();
+      if (h === '(detached)') {
+        detached = true;
+        branch = '';
+      } else {
+        branch = h;
+      }
+    } else if (rawLine.startsWith('# branch.upstream ')) {
+      const up = rawLine.slice(18).trim();
+      if (up) {
+        hasUpstream = true;
+        const slash = up.indexOf('/');
+        if (slash > 0) upstreamRemote = up.slice(0, slash);
+      }
+    } else if (rawLine.startsWith('# branch.ab ')) {
+      const m = /\+(\d+)\s+-(\d+)/.exec(rawLine.slice(12));
+      if (m) {
+        aheadCount = Number(m[1]) || 0;
+        behindCount = Number(m[2]) || 0;
+      }
+    } else if (rawLine.startsWith('? ')) {
+      untrackedCount += 1;
+      changedCount += 1;
+    } else if (rawLine.startsWith('1 ') || rawLine.startsWith('2 ') || rawLine.startsWith('u ')) {
+      const xy = rawLine.slice(2, 4);
+      if (xy[0] && xy[0] !== '.') stagedCount += 1;
+      if (xy[1] && xy[1] !== '.') unstagedCount += 1;
+      changedCount += 1;
+    }
+  }
+  return {
+    branch,
+    hasCommits,
+    detached,
+    hasUpstream,
+    upstreamRemote,
+    aheadCount,
+    behindCount,
+    stagedCount,
+    unstagedCount,
+    untrackedCount,
+    changedCount,
+  };
+}
+
+function defaultFolderCommitMessage(target, changedCount) {
+  const n = Math.max(1, Number(changedCount) || 1);
+  if (target === 'wiki') return `docs(wiki): update ${n === 1 ? '1 page' : `${n} pages`}`;
+  return `chore(board): update ${n === 1 ? '1 note' : `${n} notes`}`;
+}
+
+function buildFolderGitSyncObject(target, parsed, remotes) {
+  let remoteName = '';
+  if (parsed.upstreamRemote && SAFE_GIT_REMOTE_RE.test(parsed.upstreamRemote)) {
+    remoteName = parsed.upstreamRemote;
+  } else if (remotes.includes('origin')) {
+    remoteName = 'origin';
+  } else {
+    remoteName = remotes.find((r) => SAFE_GIT_REMOTE_RE.test(r)) || '';
+  }
+  const hasRemote = Boolean(remoteName);
+  const validBranch = !parsed.detached && isSafeBranchName(parsed.branch);
+  const unpushedNoUpstream = Boolean(validBranch && hasRemote && !parsed.hasUpstream && parsed.hasCommits);
+  return {
+    isDedicatedRepo: true,
+    target,
+    branch: parsed.branch,
+    detached: parsed.detached,
+    changedCount: parsed.changedCount,
+    stagedCount: parsed.stagedCount,
+    unstagedCount: parsed.unstagedCount,
+    untrackedCount: parsed.untrackedCount,
+    aheadCount: parsed.aheadCount,
+    behindCount: parsed.behindCount,
+    hasRemote,
+    remoteName,
+    hasUpstream: parsed.hasUpstream,
+    unpushedNoUpstream,
+    canCommit: parsed.changedCount > 0,
+    canPush: validBranch && hasRemote && (parsed.changedCount > 0 || parsed.aheadCount > 0 || unpushedNoUpstream),
+    canPull: validBranch && hasRemote,
+    defaultMessage: parsed.changedCount > 0 ? defaultFolderCommitMessage(target, parsed.changedCount) : '',
+  };
+}
+
+/** Clear cached folder git sync status for a workspace/target (or all entries when omitted). */
+export function invalidateFolderGitSyncCache(workspaceRoot = '', target = '') {
+  if (!workspaceRoot) {
+    FOLDER_GIT_SYNC_CACHE.clear();
+    return;
+  }
+  const wsCanon = canonicalizePath(path.resolve(workspaceRoot));
+  const prefix = target ? `${wsCanon}|${target}` : `${wsCanon}|`;
+  for (const k of [...FOLDER_GIT_SYNC_CACHE.keys()]) {
+    if (target ? k === prefix : k.startsWith(prefix)) FOLDER_GIT_SYNC_CACHE.delete(k);
+  }
+}
+
+/** Read-only, zero-network synchronous probe for dedicated omagy_board/.git or omagy_wiki/.git repos. */
+export function inspectFolderGitSync(workspaceRoot, target, opts = {}) {
+  const cleanTarget = target === 'wiki' ? 'wiki' : (target === 'board' ? 'board' : '');
+  if (!cleanTarget) return emptyFolderGitSync('board');
+  const info = resolveDedicatedFolderRepo(workspaceRoot, cleanTarget);
+  if (!info.ok) return emptyFolderGitSync(cleanTarget);
+
+  const cacheKey = `${info.wsCanon}|${cleanTarget}`;
+  const sig = folderGitStatSignature(info);
+  const nowMs = Number(opts?.nowMs || Date.now());
+  if (!opts?.noCache) {
+    const cached = FOLDER_GIT_SYNC_CACHE.get(cacheKey);
+    if (cached && cached.sig === sig && (nowMs - cached.at) < FOLDER_GIT_SYNC_TTL_MS) {
+      return { ...cached.value };
+    }
+  }
+
+  const runRead = (args) => execGitSafe(args, {
+    cwd: info.folderDir,
+    readOnly: true,
+    env: opts?.env || process.env,
+    extraEnv: { GIT_TERMINAL_PROMPT: '0' },
+    timeout: 3_000,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    const topOut = String(runRead(['rev-parse', '--show-toplevel']) || '').trim();
+    if (!topOut || !sameCanonicalPath(canonicalizePath(topOut), info.folderCanon)) {
+      return emptyFolderGitSync(cleanTarget);
+    }
+    const statusOut = String(runRead(['status', '--porcelain=v2', '--branch', '-uall']) || '');
+    const parsed = parsePorcelainV2Status(statusOut);
+    let remotes = [];
+    try {
+      remotes = String(runRead(['remote']) || '')
+        .split(/\r?\n/)
+        .map((r) => r.trim())
+        .filter(Boolean);
+    } catch { /* fail open: repo may have no remotes */ }
+    const value = buildFolderGitSyncObject(cleanTarget, parsed, remotes);
+    if (FOLDER_GIT_SYNC_CACHE.size >= MAX_FOLDER_GIT_SYNC_CACHE && !FOLDER_GIT_SYNC_CACHE.has(cacheKey)) {
+      const oldest = FOLDER_GIT_SYNC_CACHE.keys().next().value;
+      if (oldest !== undefined) FOLDER_GIT_SYNC_CACHE.delete(oldest);
+    }
+    FOLDER_GIT_SYNC_CACHE.set(cacheKey, { sig, at: nowMs, value });
+    return { ...value };
+  } catch { /* fail open: corrupt or inaccessible nested .git */
+    return emptyFolderGitSync(cleanTarget);
+  }
+}
+
+async function scanDedicatedRepoSecrets(folderDir, gitRunner) {
+  const stRes = await gitRunner(['status', '--porcelain=v1', '-z', '-uall'], { readOnly: true });
+  if (!stRes.ok) return { ok: true, files: [] };
+  const raw = String(stRes.stdout || '');
+  const tokens = raw.split('\0');
+  const flagged = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const rel = entry.slice(3);
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i += 1;
+    if (!rel || (x === 'D' && y === ' ') || y === 'D') continue;
+    const full = path.resolve(folderDir, rel);
+    if (!isSameOrInsideCanon(canonicalizePath(full), canonicalizePath(folderDir))) continue;
+    const st = lstatSafe(full);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_SECRET_SCAN_BYTES) continue;
+    try {
+      const buf = fs.readFileSync(full);
+      if (buf.includes(0)) continue;
+      const text = buf.toString('utf8');
+      if (redactSecrets(text) !== text) flagged.push(rel);
+    } catch { /* fail open: unreadable file */ }
+  }
+  return { ok: flagged.length === 0, files: flagged };
+}
+
+/** Execute fail-closed pull, commit-push, or push strictly inside a dedicated omagy_board/.git or omagy_wiki/.git repo. */
+export async function executeFolderGitSync(opts = {}) {
+  const target = opts?.target === 'wiki' ? 'wiki' : (opts?.target === 'board' ? 'board' : '');
+  const action = String(opts?.action || '').trim();
+  if (!target) return { ok: false, status: 400, error: 'invalid_target', message: 'Target must be board or wiki.' };
+  if (action !== 'pull' && action !== 'commit-push' && action !== 'push') {
+    return { ok: false, status: 400, error: 'invalid_action', message: 'Action must be pull, commit-push, or push.' };
+  }
+  if ((action === 'commit-push' || action === 'push') && opts?.confirm !== true) {
+    return { ok: false, status: 400, error: 'confirmation_required', message: 'Explicit confirmation is required before committing or pushing.' };
+  }
+
+  const info = resolveDedicatedFolderRepo(opts?.workspaceRoot, target);
+  if (!info.ok) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'not_dedicated_repo',
+      message: `Initialize a git repository directly inside ${FOLDER_GIT_SYNC_TARGETS[target]}/ first.`,
+    };
+  }
+
+  const lockKey = info.folderCanon;
+  if (IN_FLIGHT_FOLDER_SYNCS.has(lockKey)) {
+    return { ok: false, status: 409, error: 'sync_in_progress', message: 'Another git sync operation is already running for this folder.' };
+  }
+  IN_FLIGHT_FOLDER_SYNCS.add(lockKey);
+
+  const allowFileProtocol = opts?.allowFileProtocol === true;
+  const env = opts?.env || process.env;
+  const gitRunner = (args, extra = {}) => (
+    typeof opts?.execGitAsync === 'function'
+      ? opts.execGitAsync(args, { cwd: info.folderDir, env, allowFileProtocol, ...extra })
+      : execGitSafeAsync(args, { cwd: info.folderDir, env, allowFileProtocol, ...extra })
+  );
+
+  try {
+    const topRes = await gitRunner(['rev-parse', '--show-toplevel'], { readOnly: true });
+    const topOut = String(topRes.stdout || '').trim();
+    if (!topRes.ok || !topOut || !sameCanonicalPath(canonicalizePath(topOut), info.folderCanon)) {
+      return { ok: false, status: 409, error: 'not_dedicated_repo', message: `Folder ${info.subdir}/ is not its own git repository root.` };
+    }
+
+    const stRes = await gitRunner(['status', '--porcelain=v2', '--branch', '-uall'], { readOnly: true });
+    if (!stRes.ok) {
+      return { ok: false, status: 500, error: 'git_status_failed', message: redactSecrets(String(stRes.stderr || 'git status failed').trim()) };
+    }
+    const parsed = parsePorcelainV2Status(stRes.stdout);
+    const remRes = await gitRunner(['remote'], { readOnly: true });
+    const remotes = remRes.ok
+      ? String(remRes.stdout || '').split(/\r?\n/).map((r) => r.trim()).filter(Boolean)
+      : [];
+    const syncBefore = buildFolderGitSyncObject(target, parsed, remotes);
+
+    const refreshState = () => {
+      invalidateFolderGitSyncCache(opts?.workspaceRoot, target);
+      return inspectFolderGitSync(opts?.workspaceRoot, target, { noCache: true, env });
+    };
+
+    if (action === 'pull') {
+      if (syncBefore.detached) {
+        return { ok: false, status: 409, error: 'detached_head', message: 'Detached HEAD: switch to a branch before pulling.' };
+      }
+      if (!syncBefore.hasRemote) {
+        return { ok: false, status: 409, error: 'no_remote', message: 'No git remote configured for this folder repository.' };
+      }
+      if (!isSafeBranchName(syncBefore.branch)) {
+        return { ok: false, status: 409, error: 'invalid_branch', message: 'Active branch name is invalid or unborn.' };
+      }
+      if (syncBefore.changedCount > 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'dirty_worktree',
+          message: `Commit or discard ${syncBefore.changedCount} local change(s) before pulling.`,
+          gitSync: syncBefore,
+        };
+      }
+      const prevHeadRes = await gitRunner(['rev-parse', 'HEAD'], { readOnly: true });
+      const previousSha = prevHeadRes.ok ? String(prevHeadRes.stdout || '').trim() : '';
+      const pullArgs = syncBefore.hasUpstream
+        ? ['pull', '--ff-only']
+        : ['pull', '--ff-only', syncBefore.remoteName, syncBefore.branch];
+      const pullRes = await gitRunner(pullArgs, { timeout: DEFAULT_GIT_MUTATE_TIMEOUT_MS });
+      const gitSync = refreshState();
+      if (!pullRes.ok) {
+        const errTxt = redactSecrets(String(pullRes.stderr || pullRes.stdout || 'git pull failed').trim());
+        const isNonFf = /not possible to fast-forward|diverging|non-fast-forward|fatal: Need to specify how to reconcile/i.test(errTxt);
+        return {
+          ok: false,
+          status: isNonFf ? 409 : 502,
+          error: isNonFf ? 'non_fast_forward' : 'pull_failed',
+          pulled: false,
+          message: isNonFf
+            ? 'Branch diverged from remote (non-fast-forward). Reconcile manually via git.'
+            : (errTxt || 'Pull failed.'),
+          gitSync,
+        };
+      }
+      const nextHeadRes = await gitRunner(['rev-parse', 'HEAD'], { readOnly: true });
+      const newSha = nextHeadRes.ok ? String(nextHeadRes.stdout || '').trim() : '';
+      const updated = Boolean(newSha && previousSha !== newSha);
+      return {
+        ok: true,
+        status: 200,
+        action: 'pull',
+        pulled: true,
+        updated,
+        previousSha,
+        newSha,
+        message: updated
+          ? (previousSha ? `Pulled latest updates (${previousSha.slice(0, 7)}..${newSha.slice(0, 7)}).` : `Pulled initial history (${newSha.slice(0, 7)}).`)
+          : 'Already up to date with remote.',
+        gitSync,
+      };
+    }
+
+    if (action === 'push') {
+      if (syncBefore.detached) {
+        return { ok: false, status: 409, error: 'detached_head', message: 'Detached HEAD: switch to a branch before pushing.' };
+      }
+      if (!syncBefore.hasRemote) {
+        return { ok: false, status: 409, error: 'no_remote', message: 'No git remote configured for this folder repository.' };
+      }
+      if (syncBefore.aheadCount <= 0 && syncBefore.hasUpstream) {
+        return { ok: false, status: 409, error: 'nothing_to_push', message: 'No unpushed commits to push.', gitSync: syncBefore };
+      }
+      const pushArgs = syncBefore.hasUpstream
+        ? ['push']
+        : ['push', '-u', syncBefore.remoteName, 'HEAD'];
+      const pushRes = await gitRunner(pushArgs, { timeout: DEFAULT_GIT_MUTATE_TIMEOUT_MS });
+      const gitSync = refreshState();
+      if (!pushRes.ok) {
+        const errTxt = redactSecrets(String(pushRes.stderr || pushRes.stdout || 'git push failed').trim());
+        return { ok: false, status: 502, error: 'push_failed', committed: false, pushed: false, message: errTxt || 'Push failed.', gitSync };
+      }
+      return {
+        ok: true,
+        status: 200,
+        action: 'push',
+        committed: false,
+        pushed: true,
+        message: `Pushed to ${syncBefore.remoteName}/${syncBefore.branch || 'HEAD'}.`,
+        gitSync,
+      };
+    }
+
+    // action === 'commit-push'
+    const rawMsg = typeof opts?.message === 'string' ? opts.message.trim() : '';
+    const commitMsg = rawMsg || syncBefore.defaultMessage || defaultFolderCommitMessage(target, syncBefore.changedCount);
+    if (!commitMsg || commitMsg.length > 200 || /[\r\n\0]/.test(commitMsg)) {
+      return { ok: false, status: 400, error: 'invalid_commit_message', message: 'Commit message must be a single line (1–200 characters).' };
+    }
+    if (syncBefore.changedCount === 0) {
+      return { ok: false, status: 409, error: 'nothing_to_commit', message: 'No modified or untracked files to commit.', gitSync: syncBefore };
+    }
+
+    const secCheck = await scanDedicatedRepoSecrets(info.folderDir, gitRunner);
+    if (!secCheck.ok) {
+      return {
+        ok: false,
+        status: 422,
+        error: 'secret_detected',
+        files: secCheck.files.slice(0, 10),
+        message: `Blocked: potential secret detected in ${secCheck.files.slice(0, 5).join(', ')}. Remove credentials before committing.`,
+        gitSync: syncBefore,
+      };
+    }
+
+    const addRes = await gitRunner(['add', '-A', '--', '.'], { timeout: DEFAULT_GIT_MUTATE_TIMEOUT_MS });
+    if (!addRes.ok) {
+      return { ok: false, status: 500, error: 'git_add_failed', message: redactSecrets(String(addRes.stderr || 'git add failed').trim()) };
+    }
+    const commitRes = await gitRunner(['commit', '-m', commitMsg], { timeout: DEFAULT_GIT_MUTATE_TIMEOUT_MS });
+    if (!commitRes.ok) {
+      const errTxt = redactSecrets(String(commitRes.stderr || commitRes.stdout || 'git commit failed').trim());
+      const missingId = /Author identity unknown|Please tell me who you are/i.test(errTxt);
+      return {
+        ok: false,
+        status: missingId ? 400 : 500,
+        error: missingId ? 'git_identity_missing' : 'git_commit_failed',
+        committed: false,
+        pushed: false,
+        message: missingId
+          ? 'Git author identity is not configured. Set git config user.name and user.email.'
+          : (errTxt || 'Commit failed.'),
+        gitSync: refreshState(),
+      };
+    }
+    const headAfterCommit = await gitRunner(['rev-parse', 'HEAD'], { readOnly: true });
+    const commitSha = headAfterCommit.ok ? String(headAfterCommit.stdout || '').trim() : '';
+
+    if (!syncBefore.hasRemote || syncBefore.detached) {
+      const gitSync = refreshState();
+      return {
+        ok: true,
+        status: 200,
+        action: 'commit-push',
+        committed: true,
+        pushed: false,
+        commitSha,
+        message: syncBefore.detached
+          ? `Committed (${commitSha.slice(0, 7)}) locally; switch to a branch to push.`
+          : `Committed (${commitSha.slice(0, 7)}) locally (no remote configured).`,
+        gitSync,
+      };
+    }
+
+    const pushArgs = syncBefore.hasUpstream
+      ? ['push']
+      : ['push', '-u', syncBefore.remoteName, 'HEAD'];
+    const pushRes = await gitRunner(pushArgs, { timeout: DEFAULT_GIT_MUTATE_TIMEOUT_MS });
+    const gitSync = refreshState();
+    if (!pushRes.ok) {
+      const errTxt = redactSecrets(String(pushRes.stderr || pushRes.stdout || 'git push failed').trim());
+      return {
+        ok: false,
+        status: 502,
+        error: 'push_failed',
+        committed: true,
+        pushed: false,
+        commitSha,
+        message: `Committed (${commitSha.slice(0, 7)}), but push failed: ${errTxt || 'remote rejected push'}.`,
+        gitSync,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      action: 'commit-push',
+      committed: true,
+      pushed: true,
+      commitSha,
+      message: `Committed (${commitSha.slice(0, 7)}) and pushed to ${syncBefore.remoteName}/${syncBefore.branch || 'HEAD'}.`,
+      gitSync,
+    };
+  } finally {
+    IN_FLIGHT_FOLDER_SYNCS.delete(lockKey);
+  }
+}
+
+/** HTTP route handler for POST /api/folder-git-sync enforcing strict vetted workspace containment. */
+export async function handleFolderGitSyncHttpAction(reqUrl, payload, opts = {}) {
+  const vettedRaw = Array.isArray(opts?.vettedRoots) ? opts.vettedRoots : [];
+  const vettedCanon = vettedRaw
+    .map((r) => canonicalizePath(path.resolve(uriToFsPath(r) || String(r || ''))))
+    .filter(Boolean);
+  if (vettedCanon.length === 0) {
+    return { ok: false, status: 403, error: 'forbidden_workspace', message: 'Workspace not vetted.' };
+  }
+  const reqActive = (reqUrl?.searchParams?.get('activeRoot') || '').trim();
+  const reqWs = typeof payload?.workspace === 'string' ? payload.workspace.trim() : '';
+  const candidateRaw = reqWs || reqActive || String(opts?.defaultWorkspace || vettedRaw[0] || '');
+  const candidateFs = uriToFsPath(candidateRaw) || candidateRaw;
+  const candidateCanon = candidateFs ? canonicalizePath(path.resolve(candidateFs)) : '';
+  if (!candidateCanon || !vettedCanon.some((v) => sameCanonicalPath(v, candidateCanon))) {
+    return { ok: false, status: 403, error: 'forbidden_workspace', message: 'Target workspace is outside vetted roots.' };
+  }
+  return executeFolderGitSync({
+    workspaceRoot: candidateCanon,
+    target: payload?.target,
+    action: payload?.action,
+    message: payload?.message,
+    confirm: payload?.confirm === true,
+    allowFileProtocol: opts?.allowFileProtocol === true,
+    env: opts?.env || process.env,
+    execGitAsync: opts?.execGitAsync,
+  });
 }

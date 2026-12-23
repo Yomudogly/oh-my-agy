@@ -150,6 +150,12 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     let boardBusy = false;
     let boardShowArchived = false;
     let boardPendingArchiveId = '';
+    let dragBoardCard = null;
+    let boardJustDraggedAt = 0;
+    const folderGitSyncUi = {
+      board: { busy: false, mode: '', draftMsg: '', feedback: null },
+      wiki: { busy: false, mode: '', draftMsg: '', feedback: null },
+    };
     let activeHudDd = null;
     let drawerTriggerEl = null;
     let drawerReturnSelector = '';
@@ -3474,98 +3480,8 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
           \${debtItemsHtml}
         </div>\`;
 
-      const ds = data.designSystem;
-      let designSystemHtml = '';
-      if (ds && ds.exists) {
-        const dsChecks = Array.isArray(ds.contrastChecks) ? ds.contrastChecks : [];
-        const dsErrors = Array.isArray(ds.errors) ? ds.errors : [];
-        const dsWarnings = Array.isArray(ds.warnings) ? ds.warnings : [];
-        const dsBadgeCls = ds.ok ? 'badge badge-live' : 'badge badge-danger';
-        designSystemHtml = \`
-          <div class="card">
-            <div class="mb-sm">
-              <div class="row-between">
-                <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('layers', 13)}</span><span>Design System Governance (<code>\${esc(ds.file || 'DESIGN.md')}</code>)</span></div>
-                <span class="\${dsBadgeCls}">\${ds.ok ? 'PASS' : 'FAIL'}</span>
-              </div>
-              <div class="muted fs-12 mt-xxs tabular">\${(ds.sectionsFound || []).length}/8 sections &middot; \${Number(ds.tokenCount || 0)} token(s) &middot; \${(ds.categoriesFound || []).length} categories</div>
-            </div>
-            \${(ds.categoriesFound || []).length ? \`<div class="row-wrap-sm mb-sm">\${ds.categoriesFound.map((cat) => \`<span class="badge">\${esc(cat)}</span>\`).join('')}</div>\` : ''}
-            \${dsChecks.length ? \`
-              <div class="health-section-title">WCAG Contrast Checks</div>
-              \${dsChecks.map((cc) => \`
-                <div class="health-item fs-12">
-                  <div class="row-between-top">
-                    <span><code>\${esc(cc.pair)}</code> <span class="muted">(\${esc(cc.fg)} / \${esc(cc.bg)})</span></span>
-                    <span class="badge \${cc.pass ? 'badge-live' : 'badge-danger'} tabular">\${Number(cc.ratio || 0).toFixed(2)}:1 (min \${Number(cc.minRequired || 4.5)}:1) \${cc.pass ? 'PASS' : 'FAIL'}</span>
-                  </div>
-                </div>\`).join('')}\` : '<div class="muted fs-12">No automatic foreground/background contrast pairs detected.</div>'}
-            \${dsErrors.length ? \`<ul class="ul-compact mt-sm">\${dsErrors.map((e) => \`<li>\${esc(e)}</li>\`).join('')}</ul>\` : ''}
-            \${dsWarnings.length ? \`<div class="muted fs-12 mt-xs">\${dsWarnings.map((w) => esc(w)).join(' &middot; ')}</div>\` : ''}
-          </div>\`;
-      }
-
-      const fx = data.forensics || {};
-      const notif = data.notifications || {};
-      const notifChannels = [
-        ['slack', 'Slack'],
-        ['discord', 'Discord'],
-        ['telegram', 'Telegram'],
-        ['webhook', 'Webhook'],
-        ['command', 'Command'],
-      ];
-      const fxClusters = Array.isArray(fx.topFailureClusters) ? fx.topFailureClusters : [];
-      const fxClustersOpen = Boolean(persistedDetailsState['ov-failure-clusters']);
-      const forensicsNotifHtml = \`
-        <div class="card">
-          <div class="mb-sm">
-            <div class="row-between">
-              <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">\${renderHudIcon('pulse', 13)}</span><span>Session Forensics &amp; Notification Channels</span></div>
-              <span class="badge \${fx.available ? 'badge-active' : ''}">\${fx.available ? 'TRANSCRIPT SCANNED' : 'NO TRANSCRIPT'}</span>
-            </div>
-            <div class="muted fs-12 mt-xxs">Transcript compaction/failure health and boolean channel readiness (no secrets surfaced)</div>
-          </div>
-          <div class="health-grid mb-sm">
-            <div class="health-stat">
-              <div class="health-stat-label">Steps Scanned</div>
-              <div class="health-stat-val tabular">\${Number(fx.totalSteps || 0)}</div>
-              <div class="health-stat-sub tabular">\${Number(fx.filesScanned || 0)} file(s)</div>
-            </div>
-            <div class="health-stat">
-              <div class="health-stat-label">Compactions</div>
-              <div class="health-stat-val tabular">\${Number(fx.compactions || 0)}</div>
-              <div class="health-stat-sub">context resets</div>
-            </div>
-            <div class="health-stat">
-              <div class="health-stat-label">Orphan Tool Calls</div>
-              <div class="health-stat-val tabular">\${Number(fx.orphanToolCalls || 0)}</div>
-              <div class="health-stat-sub">unmatched calls</div>
-            </div>
-            <div class="health-stat">
-              <div class="health-stat-label">Failed Tool Calls</div>
-              <div class="health-stat-val tabular">\${Number(fx.failedToolCalls || 0)}</div>
-              <div class="health-stat-sub">error responses</div>
-            </div>
-          </div>
-          \${fxClusters.length ? \`
-            <details class="hud-details" data-hud-key="ov-failure-clusters" \${fxClustersOpen ? 'open' : ''}>
-              <summary class="tabular">
-                <span class="summary-label">Top Failure Clusters</span>
-                <span class="badge tabular">\${fxClusters.length}</span>
-              </summary>
-              <div class="mt-xs">
-                \${fxClusters.map((c) => \`
-                  <div class="health-item fs-12">
-                    <div class="row-wrap-sm"><code>\${esc(c.tool)}</code><span class="badge tabular">\${Number(c.count || 0)}x</span></div>
-                    <div class="muted mt-xxs">\${esc(c.signature)}</div>
-                  </div>\`).join('')}
-              </div>
-            </details>\` : ''}
-          <div class="row-wrap-sm mt-sm">
-            <span class="muted fs-12">Notifications:</span>
-            \${notifChannels.map(([key, label]) => \`<span class="badge \${notif[key] ? 'badge-live' : ''}">\${label}: \${notif[key] ? 'ON' : 'OFF'}</span>\`).join('')}
-          </div>
-        </div>\`;
+      const designSystemHtml = renderDesignSystemCardHtml(data.designSystem);
+      const forensicsNotifHtml = renderForensicsNotifCardHtml(data.forensics, data.notifications, Boolean(persistedDetailsState['ov-failure-clusters']));
 
       const doc = data.doctor || {};
       const se = doc.skillEval;
@@ -4064,6 +3980,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
             <div class="card" id="wiki-agreements-card"></div>
             <div class="card" id="wiki-explorer-card">
               <div id="wiki-explorer-header" class="row-between mb-md"></div>
+              <div id="wiki-git-sync-slot"></div>
               <div id="wiki-health-strip" class="wiki-health-strip"></div>
               <div id="wiki-cat-bar" class="wiki-cat-bar" role="group" aria-label="Wiki category distribution" hidden></div>
               <input type="search" id="wiki-query-box" class="search-input" placeholder="Full-text search across omagy_wiki/*.md&hellip;" value="\${esc(wikiQueryText)}" oninput="onWikiQueryInput(this.value)" />
@@ -4090,6 +4007,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         \`;
         initWikiMindMapStage();
       }
+      syncWikiGitSyncSlot(data);
       const agOpen = Boolean(persistedDetailsState['wiki-agreements']);
       const agCard = document.getElementById('wiki-agreements-card');
       if (agCard) {
@@ -4267,8 +4185,63 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         errorState: boardErrorState,
         boardBusy,
         pendingArchiveId: boardPendingArchiveId,
+        gitSyncUi: folderGitSyncUi.board,
         detailsState: persistedDetailsState,
       };
+    }
+
+    function syncWikiGitSyncSlot(data) {
+      const slot = document.getElementById('wiki-git-sync-slot');
+      if (slot) slot.innerHTML = renderFolderGitSyncHtml('wiki', data?.wiki?.gitSync, folderGitSyncUi.wiki);
+    }
+
+    function refreshFolderGitSyncUi(target) {
+      if (target === 'wiki') {
+        syncWikiGitSyncSlot(latestData);
+      } else if (activeView === 'board' && latestData) {
+        renderBoardPreservingFocus('#git-sync-msg-board');
+      }
+    }
+
+    async function runFolderGitSync(target, action, extra = {}) {
+      const ui = folderGitSyncUi[target];
+      if (!ui || ui.busy) return;
+      ui.busy = true;
+      if (action === 'pull') ui.mode = 'pull';
+      ui.feedback = null;
+      refreshFolderGitSyncUi(target);
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['X-Sidecar-Token'] = token;
+        const wsRoot = activeRoot || latestData?.workspace || workspaceUris[0] || '';
+        const qs = new URLSearchParams();
+        if (activeRoot) qs.set('activeRoot', activeRoot);
+        const res = await hudFetch('/api/folder-git-sync' + (qs.toString() ? '?' + qs.toString() : ''), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ target, action, ...(wsRoot ? { workspace: wsRoot } : {}), ...extra }),
+        });
+        const data = await res.json().catch(() => ({}));
+        ui.busy = false;
+        if (res.ok && data.ok) {
+          ui.mode = '';
+          ui.draftMsg = '';
+          ui.feedback = { tone: 'ok', message: String(data.message || 'Git sync completed.') };
+          announceLive(ui.feedback.message);
+          await loadSnapshot(true);
+        } else {
+          if (action === 'pull' || data.committed) ui.mode = '';
+          ui.feedback = { tone: res.status === 409 ? 'warn' : 'danger', message: String(data.message || data.error || ('Git sync failed (HTTP ' + res.status + ').')) };
+          announceLive(ui.feedback.message, true);
+          if (data.committed || data.gitSync) await loadSnapshot(true);
+        }
+      } catch (err) {
+        ui.busy = false;
+        if (action === 'pull') ui.mode = '';
+        ui.feedback = { tone: 'danger', message: String(err?.message || 'Git sync request failed.') };
+        announceLive(ui.feedback.message, true);
+      }
+      refreshFolderGitSyncUi(target);
     }
 
     function renderBoardItemsOnly(data) {
@@ -4441,7 +4414,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         const cardEl = event.target && typeof event.target.closest === 'function'
           ? event.target.closest('.board-card[data-board-card-open]')
           : null;
-        if (cardEl && cardEl.dataset?.boardCardOpen) {
+        if (cardEl && cardEl.dataset?.boardCardOpen && (Date.now() - boardJustDraggedAt) > 250) {
           const interactive = event.target.closest('.board-card-actions, button, select, input, textarea, a, .hud-dd-btn, [role="combobox"]');
           if (!interactive) window.openBoardNoteDrawer(cardEl.dataset.boardCardOpen);
         }
@@ -4779,7 +4752,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         return true;
       }
       if (viewName === 'wiki') {
-        if (allowEditDefer && isEditingInContainer('view-wiki')) return false;
+        if (allowEditDefer && (isEditingInContainer('view-wiki') || folderGitSyncUi.wiki.mode)) return false;
         renderWiki(data);
         dirtyViews.delete('wiki');
         return true;
@@ -4790,7 +4763,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
           const compEl = boardEl && typeof boardEl.querySelector === 'function' ? boardEl.querySelector('.board-composer-panel') : null;
           const active = document.activeElement;
           const inComposer = Boolean(boardComposerOpen && compEl && active && typeof compEl.contains === 'function' && compEl.contains(active));
-          if (isEditingInContainer('view-board') || inComposer || boardPendingArchiveId) return false;
+          if (isEditingInContainer('view-board') || inComposer || boardPendingArchiveId || folderGitSyncUi.board.mode) return false;
         }
         renderBoard(data);
         dirtyViews.delete('board');
@@ -4855,7 +4828,146 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
       if (skillHit && skillHit.dataset?.skillPreview) {
         if (target.closest('.cmd-box, .skill-flags-row, a, input, select, textarea, button:not(.card-title-btn)')) return;
         window.openSkillMarkdownDrawer(skillHit.dataset.skillPreview, '', skillHit.dataset.skillName || skillHit.dataset.skillPreview);
+        return;
       }
+      const syncBtn = target.closest('[data-git-sync-action]');
+      if (syncBtn && syncBtn.dataset?.gitSyncTarget) {
+        const t = syncBtn.dataset.gitSyncTarget === 'wiki' ? 'wiki' : 'board';
+        const act = syncBtn.dataset.gitSyncAction;
+        const ui = folderGitSyncUi[t];
+        const g = t === 'wiki' ? latestData?.wiki?.gitSync : latestData?.board?.gitSync;
+        if (act === 'pull') {
+          if (g && g.changedCount > 0) {
+            ui.feedback = { tone: 'warn', message: 'Commit or discard ' + g.changedCount + ' local change(s) before pulling.' };
+            refreshFolderGitSyncUi(t);
+          } else {
+            runFolderGitSync(t, 'pull');
+          }
+        } else if (act === 'arm-commit-push') {
+          ui.mode = ui.mode === 'commit-push' ? '' : 'commit-push';
+          if (ui.mode === 'commit-push' && !ui.draftMsg) ui.draftMsg = String(g?.defaultMessage || '');
+          ui.feedback = null;
+          refreshFolderGitSyncUi(t);
+          if (ui.mode === 'commit-push') focusById('git-sync-msg-' + t);
+        } else if (act === 'arm-push') {
+          ui.mode = ui.mode === 'push' ? '' : 'push';
+          ui.feedback = null;
+          refreshFolderGitSyncUi(t);
+        } else if (act === 'cancel-sync') {
+          ui.mode = '';
+          refreshFolderGitSyncUi(t);
+        } else if (act === 'dismiss-feedback') {
+          ui.feedback = null;
+          refreshFolderGitSyncUi(t);
+        } else if (act === 'confirm-commit-push') {
+          const inp = document.getElementById('git-sync-msg-' + t);
+          const msg = String(inp ? inp.value : ui.draftMsg || g?.defaultMessage || '').trim();
+          ui.draftMsg = msg;
+          runFolderGitSync(t, 'commit-push', { confirm: true, message: msg });
+        } else if (act === 'confirm-push') {
+          runFolderGitSync(t, 'push', { confirm: true });
+        }
+      }
+    });
+
+    document.addEventListener('input', (event) => {
+      const t = event?.target?.dataset?.gitSyncMsg;
+      if (t && folderGitSyncUi[t]) folderGitSyncUi[t].draftMsg = String(event.target.value || '');
+    });
+
+    document.addEventListener('keydown', (event) => {
+      const t = event?.target?.dataset?.gitSyncMsg;
+      if (!t || !folderGitSyncUi[t]) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        const msg = String(event.target.value || '').trim();
+        folderGitSyncUi[t].draftMsg = msg;
+        runFolderGitSync(t, 'commit-push', { confirm: true, message: msg });
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        folderGitSyncUi[t].mode = '';
+        refreshFolderGitSyncUi(t);
+      }
+    });
+
+    function clearBoardDragVisuals() {
+      if (typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('.board-col.is-drop-target').forEach((c) => c.classList?.remove('is-drop-target'));
+        document.querySelectorAll('.board-card.is-dragging').forEach((c) => c.classList?.remove('is-dragging'));
+      }
+    }
+
+    document.addEventListener('dragstart', (event) => {
+      const card = event?.target && typeof event.target.closest === 'function'
+        ? event.target.closest('.board-card.board-card-draggable[draggable="true"]')
+        : null;
+      if (!card || boardBusy) return;
+      if (event.target.closest && event.target.closest('.board-card-actions, button, select, input, textarea, a, .hud-dd-btn')) {
+        event.preventDefault();
+        return;
+      }
+      dragBoardCard = {
+        id: String(card.dataset?.noteId || ''),
+        hash: String(card.dataset?.noteHash || ''),
+        status: String(card.dataset?.noteStatus || ''),
+      };
+      if (!dragBoardCard.id) { dragBoardCard = null; return; }
+      card.classList?.add('is-dragging');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        try { event.dataTransfer.setData('text/plain', dragBoardCard.id); } catch { /* fail open */ }
+      }
+    });
+
+    document.addEventListener('dragover', (event) => {
+      if (!dragBoardCard) return;
+      const col = event?.target && typeof event.target.closest === 'function'
+        ? event.target.closest('.board-col[data-board-col-status]')
+        : null;
+      if (!col) return;
+      const st = String(col.dataset?.boardColStatus || '');
+      if (!st || st === dragBoardCard.status) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      if (!col.classList?.contains('is-drop-target')) {
+        if (typeof document.querySelectorAll === 'function') {
+          document.querySelectorAll('.board-col.is-drop-target').forEach((c) => c.classList?.remove('is-drop-target'));
+        }
+        col.classList?.add('is-drop-target');
+      }
+    });
+
+    document.addEventListener('dragleave', (event) => {
+      const col = event?.target && typeof event.target.closest === 'function'
+        ? event.target.closest('.board-col[data-board-col-status]')
+        : null;
+      if (!col) return;
+      const rel = event.relatedTarget;
+      if (rel && typeof col.contains === 'function' && col.contains(rel)) return;
+      col.classList?.remove('is-drop-target');
+    });
+
+    document.addEventListener('drop', (event) => {
+      if (!dragBoardCard) return;
+      const col = event?.target && typeof event.target.closest === 'function'
+        ? event.target.closest('.board-col[data-board-col-status]')
+        : null;
+      const dragged = dragBoardCard;
+      dragBoardCard = null;
+      boardJustDraggedAt = Date.now();
+      clearBoardDragVisuals();
+      if (!col) return;
+      const targetStatus = String(col.dataset?.boardColStatus || '');
+      if (!targetStatus || targetStatus === dragged.status) return;
+      event.preventDefault();
+      handleBoardMoveStatus(dragged.id, dragged.hash, targetStatus, false);
+    });
+
+    document.addEventListener('dragend', () => {
+      if (!dragBoardCard) return;
+      dragBoardCard = null;
+      boardJustDraggedAt = Date.now();
+      clearBoardDragVisuals();
     });
 
     syncShortcutsToggleEl();

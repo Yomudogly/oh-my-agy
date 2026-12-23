@@ -1225,6 +1225,9 @@ export function renderHudIcon(name, size = 14, extraClass = '') {
     layers: '<path d="m8 2.25 5.5 3-5.5 3-5.5-3 5.5-3Z"/><path d="m2.5 8.1 5.5 3 5.5-3"/><path d="m2.5 10.9 5.5 3 5.5-3"/>',
     folder: '<path d="M2 4.3A1.4 1.4 0 0 1 3.4 2.9h2.7l1.5 1.6h5A1.4 1.4 0 0 1 14 5.9v5.8a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.7V4.3Z"/>',
     activity: '<path d="M2.5 12.5h11"/><path d="M4.2 10.2V7.2M8 10.2V4.2M11.8 10.2V6"/>',
+    branch: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7v1a2.5 2.5 0 0 1-2.5 2.5H4.5"/>',
+    pull: '<path d="M8 2.5v7.5M5 7.5 8 10.5l3-3"/><path d="M3 13h10"/>',
+    push: '<path d="M8 10.5V3M5 5.5 8 2.5l3 3"/><path d="M3 13h10"/>',
   };
   const body = Object.prototype.hasOwnProperty.call(paths, key) ? paths[key] : '<circle cx="8" cy="8" r="5"/>';
   const cls = extraClass ? ('hud-icon ' + String(extraClass).replace(/[^a-zA-Z0-9 _-]/g, '').trim()) : 'hud-icon';
@@ -1484,8 +1487,12 @@ export function renderBoardCardHtml(note, opts = {}) {
   } else {
     archiveOrRestoreControl = `<button type="button" class="action-btn" data-board-action="archive-note" data-note-id="${idEsc}" data-note-hash="${hashEsc}" aria-label="Archive ${titleEsc}"${dis}>Archive</button>`;
   }
+  const canDrag = Boolean(opts?.draggable && note.status !== 'archived' && !busy);
+  const dragAttrs = canDrag
+    ? ` draggable="true" data-note-status="${escapeHudHtml(note.status || '')}" data-note-hash="${hashEsc}"`
+    : '';
   return `
-    <article class="board-card board-card-clickable" data-note-id="${idEsc}" data-board-card-open="${idEsc}">
+    <article class="board-card board-card-clickable${canDrag ? ' board-card-draggable' : ''}" data-note-id="${idEsc}" data-board-card-open="${idEsc}"${dragAttrs}>
       <div class="board-card-head">
         <div class="row-wrap-sm">
           ${formatBoardKindBadge(note.kind)}
@@ -1827,6 +1834,174 @@ export function renderBoardDrawerControlsHtml(note, opts = {}) {
     </div>`;
 }
 
+export function renderDesignSystemCardHtml(ds) {
+  if (!ds || !ds.exists) return '';
+  const dsChecks = Array.isArray(ds.contrastChecks) ? ds.contrastChecks : [];
+  const dsErrors = Array.isArray(ds.errors) ? ds.errors : [];
+  const dsWarnings = Array.isArray(ds.warnings) ? ds.warnings : [];
+  const dsBadgeCls = ds.ok ? 'badge badge-live' : 'badge badge-danger';
+  return `
+    <div class="card">
+      <div class="mb-sm">
+        <div class="row-between">
+          <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">${renderHudIcon('layers', 13)}</span><span>Design System Governance (<code>${escapeHudHtml(ds.file || 'DESIGN.md')}</code>)</span></div>
+          <span class="${dsBadgeCls}">${ds.ok ? 'PASS' : 'FAIL'}</span>
+        </div>
+        <div class="muted fs-12 mt-xxs tabular">${(ds.sectionsFound || []).length}/8 sections &middot; ${Number(ds.tokenCount || 0)} token(s) &middot; ${(ds.categoriesFound || []).length} categories</div>
+      </div>
+      ${(ds.categoriesFound || []).length ? `<div class="row-wrap-sm mb-sm">${ds.categoriesFound.map((cat) => `<span class="badge">${escapeHudHtml(cat)}</span>`).join('')}</div>` : ''}
+      ${dsChecks.length ? `
+        <div class="health-section-title">WCAG Contrast Checks</div>
+        ${dsChecks.map((cc) => `
+          <div class="health-item fs-12">
+            <div class="row-between-top">
+              <span><code>${escapeHudHtml(cc.pair)}</code> <span class="muted">(${escapeHudHtml(cc.fg)} / ${escapeHudHtml(cc.bg)})</span></span>
+              <span class="badge ${cc.pass ? 'badge-live' : 'badge-danger'} tabular">${Number(cc.ratio || 0).toFixed(2)}:1 (min ${Number(cc.minRequired || 4.5)}:1) ${cc.pass ? 'PASS' : 'FAIL'}</span>
+            </div>
+          </div>`).join('')}` : '<div class="muted fs-12">No automatic foreground/background contrast pairs detected.</div>'}
+      ${dsErrors.length ? `<ul class="ul-compact mt-sm">${dsErrors.map((e) => `<li>${escapeHudHtml(e)}</li>`).join('')}</ul>` : ''}
+      ${dsWarnings.length ? `<div class="muted fs-12 mt-xs">${dsWarnings.map((w) => escapeHudHtml(w)).join(' &middot; ')}</div>` : ''}
+    </div>`;
+}
+
+export function renderForensicsNotifCardHtml(fxRaw, notifRaw, fxClustersOpen = false) {
+  const fx = fxRaw && typeof fxRaw === 'object' ? fxRaw : {};
+  const notif = notifRaw && typeof notifRaw === 'object' ? notifRaw : {};
+  const notifChannels = [
+    ['slack', 'Slack'],
+    ['discord', 'Discord'],
+    ['telegram', 'Telegram'],
+    ['webhook', 'Webhook'],
+    ['command', 'Command'],
+  ];
+  const fxClusters = Array.isArray(fx.topFailureClusters) ? fx.topFailureClusters : [];
+  return `
+    <div class="card">
+      <div class="mb-sm">
+        <div class="row-between">
+          <div class="section-heading-row fw-600"><span class="section-icon-chip" aria-hidden="true">${renderHudIcon('pulse', 13)}</span><span>Session Forensics &amp; Notification Channels</span></div>
+          <span class="badge ${fx.available ? 'badge-active' : ''}">${fx.available ? 'TRANSCRIPT SCANNED' : 'NO TRANSCRIPT'}</span>
+        </div>
+        <div class="muted fs-12 mt-xxs">Transcript compaction/failure health and boolean channel readiness (no secrets surfaced)</div>
+      </div>
+      <div class="health-grid mb-sm">
+        <div class="health-stat">
+          <div class="health-stat-label">Steps Scanned</div>
+          <div class="health-stat-val tabular">${Number(fx.totalSteps || 0)}</div>
+          <div class="health-stat-sub tabular">${Number(fx.filesScanned || 0)} file(s)</div>
+        </div>
+        <div class="health-stat">
+          <div class="health-stat-label">Compactions</div>
+          <div class="health-stat-val tabular">${Number(fx.compactions || 0)}</div>
+          <div class="health-stat-sub">context resets</div>
+        </div>
+        <div class="health-stat">
+          <div class="health-stat-label">Orphan Tool Calls</div>
+          <div class="health-stat-val tabular">${Number(fx.orphanToolCalls || 0)}</div>
+          <div class="health-stat-sub">unmatched calls</div>
+        </div>
+        <div class="health-stat">
+          <div class="health-stat-label">Failed Tool Calls</div>
+          <div class="health-stat-val tabular">${Number(fx.failedToolCalls || 0)}</div>
+          <div class="health-stat-sub">error responses</div>
+        </div>
+      </div>
+      ${fxClusters.length ? `
+        <details class="hud-details" data-hud-key="ov-failure-clusters" ${fxClustersOpen ? 'open' : ''}>
+          <summary class="tabular">
+            <span class="summary-label">Top Failure Clusters</span>
+            <span class="badge tabular">${fxClusters.length}</span>
+          </summary>
+          <div class="mt-xs">
+            ${fxClusters.map((c) => `
+              <div class="health-item fs-12">
+                <div class="row-wrap-sm"><code>${escapeHudHtml(c.tool)}</code><span class="badge tabular">${Number(c.count || 0)}x</span></div>
+                <div class="muted mt-xxs">${escapeHudHtml(c.signature)}</div>
+              </div>`).join('')}
+          </div>
+        </details>` : ''}
+      <div class="row-wrap-sm mt-sm">
+        <span class="muted fs-12">Notifications:</span>
+        ${notifChannels.map(([key, label]) => `<span class="badge ${notif[key] ? 'badge-live' : ''}">${label}: ${notif[key] ? 'ON' : 'OFF'}</span>`).join('')}
+      </div>
+    </div>`;
+}
+
+export function renderFolderGitSyncHtml(target, gitSync, uiState = {}) {
+  const g = gitSync && typeof gitSync === 'object' ? gitSync : null;
+  if (!g || !g.isDedicatedRepo) return '';
+  const t = target === 'wiki' ? 'wiki' : 'board';
+  const ui = uiState && typeof uiState === 'object' ? uiState : {};
+  const busy = Boolean(ui.busy);
+  const mode = String(ui.mode || '');
+  const dis = busy ? ' disabled' : '';
+  const changed = Number(g.changedCount || 0);
+  const ahead = Number(g.aheadCount || 0);
+  const behind = Number(g.behindCount || 0);
+  const hasRemote = Boolean(g.hasRemote);
+  const remoteLabel = escapeHudHtml(g.remoteName || 'origin');
+  const branchLabel = g.detached ? 'detached HEAD' : escapeHudHtml(g.branch || 'HEAD');
+  const pills = [
+    `<span class="badge">${renderHudIcon('branch', 12)}<span>${branchLabel}</span></span>`,
+  ];
+  if (changed > 0) pills.push(`<span class="badge badge-warn tabular">${changed} changed</span>`);
+  if (ahead > 0) pills.push(`<span class="badge badge-active tabular">&uarr;${ahead} ahead</span>`);
+  else if (g.unpushedNoUpstream && changed === 0) pills.push('<span class="badge badge-active">Unpushed</span>');
+  if (behind > 0) pills.push(`<span class="badge badge-warn tabular">&darr;${behind} behind</span>`);
+  if (changed === 0 && ahead === 0 && behind === 0 && !g.unpushedNoUpstream) {
+    pills.push('<span class="badge badge-live">Synced</span>');
+  }
+  const pullBtn = g.canPull
+    ? `<button type="button" class="action-btn" data-git-sync-action="pull" data-git-sync-target="${t}" title="Pull fast-forward updates from ${remoteLabel}"${dis}>${renderHudIcon('pull', 12)}<span>${busy && mode === 'pull' ? 'Pulling&hellip;' : (behind > 0 ? ('Pull (&darr;' + behind + ')') : 'Pull')}</span></button>`
+    : '';
+  let commitPushBtn = '';
+  if (changed > 0) {
+    const label = hasRemote && !g.detached ? `Commit &amp; Push (${changed})` : `Commit (${changed})`;
+    commitPushBtn = `<button type="button" class="action-btn action-btn-primary" data-git-sync-action="arm-commit-push" data-git-sync-target="${t}" aria-expanded="${mode === 'commit-push' ? 'true' : 'false'}"${dis}>${renderHudIcon('push', 12)}<span>${label}</span></button>`;
+  } else if (g.canPush && (ahead > 0 || g.unpushedNoUpstream)) {
+    const label = ahead > 0 ? `Push (${ahead})` : 'Push';
+    commitPushBtn = `<button type="button" class="action-btn action-btn-primary" data-git-sync-action="arm-push" data-git-sync-target="${t}" aria-expanded="${mode === 'push' ? 'true' : 'false'}"${dis}>${renderHudIcon('push', 12)}<span>${label}</span></button>`;
+  }
+  let confirmHtml = '';
+  if (mode === 'commit-push') {
+    const draft = typeof ui.draftMsg === 'string' && ui.draftMsg ? ui.draftMsg : String(g.defaultMessage || '');
+    const confirmLabel = hasRemote && !g.detached ? (busy ? 'Pushing&hellip;' : 'Confirm &amp; Push') : (busy ? 'Committing&hellip;' : 'Confirm Commit');
+    confirmHtml = `<div class="folder-git-sync-confirm">
+      <input id="git-sync-msg-${t}" type="text" class="board-input git-sync-msg-input" maxlength="200" data-git-sync-msg="${t}" value="${escapeHudHtml(draft)}" placeholder="Commit message&hellip;" aria-label="Commit message for ${t}"${dis} />
+      <div class="row-wrap-sm">
+        <button type="button" class="action-btn action-btn-primary" data-git-sync-action="confirm-commit-push" data-git-sync-target="${t}"${dis}>${confirmLabel}</button>
+        <button type="button" class="action-btn" data-git-sync-action="cancel-sync" data-git-sync-target="${t}"${dis}>Cancel</button>
+      </div>
+    </div>`;
+  } else if (mode === 'push') {
+    const pushCountTxt = ahead > 0 ? `${ahead} commit${ahead === 1 ? '' : 's'}` : 'local branch';
+    confirmHtml = `<div class="folder-git-sync-confirm">
+      <span class="fs-12">Push ${pushCountTxt} to <code>${remoteLabel}/${branchLabel}</code>?</span>
+      <div class="row-wrap-sm">
+        <button type="button" class="action-btn action-btn-primary" data-git-sync-action="confirm-push" data-git-sync-target="${t}"${dis}>${busy ? 'Pushing&hellip;' : 'Confirm Push'}</button>
+        <button type="button" class="action-btn" data-git-sync-action="cancel-sync" data-git-sync-target="${t}"${dis}>Cancel</button>
+      </div>
+    </div>`;
+  }
+  let fbHtml = '';
+  if (ui.feedback && ui.feedback.message) {
+    const isDanger = ui.feedback.tone === 'danger';
+    const cls = isDanger ? 'board-alert-danger' : (ui.feedback.tone === 'warn' ? 'board-alert-warn' : '');
+    fbHtml = `<div class="board-alert ${cls} mt-sm mb-0" role="${isDanger ? 'alert' : 'status'}">
+      <span>${escapeHudHtml(ui.feedback.message)}</span>
+      <button type="button" class="action-btn" data-git-sync-action="dismiss-feedback" data-git-sync-target="${t}" aria-label="Dismiss git sync notice">Dismiss</button>
+    </div>`;
+  }
+  return `<div class="folder-git-sync-bar" data-git-sync-bar="${t}">
+    <div class="folder-git-sync-row">
+      <div class="row-wrap-sm min0">${pills.join('')}</div>
+      <div class="row-wrap-sm">${pullBtn}${commitPushBtn}</div>
+    </div>
+    ${confirmHtml}
+    ${fbHtml}
+  </div>`;
+}
+
 export function renderBoardHeaderHtml(board, opts = {}) {
   const activeStatuses = ['idea', 'todo', 'in-progress', 'blocked', 'done'];
   const allNotes = Array.isArray(board?.notes) ? board.notes : [];
@@ -1855,6 +2030,7 @@ export function renderBoardHeaderHtml(board, opts = {}) {
           <button type="button" class="action-btn action-btn-primary" data-board-action="open-composer" aria-expanded="${opts?.composerOpen ? 'true' : 'false'}">+ New Note</button>
         </div>
       </div>
+      ${renderFolderGitSyncHtml('board', board?.gitSync, opts?.gitSyncUi)}
       ${renderBoardAlertHtml(opts?.errorState || null, false)}
       ${composerHtml}
       ${board?.exists || allNotes.length > 0 || archivedCount > 0 ? `
@@ -1932,22 +2108,23 @@ export function renderBoardItemsHtml(board, effectiveLayout, opts = {}) {
   }
   const detailsState = opts?.detailsState && typeof opts.detailsState === 'object' ? opts.detailsState : {};
   if (effectiveLayout === 'kanban') {
+    const kanbanCardOpts = { ...cardOpts, draggable: true };
     const cols = activeStatuses.map((st) => {
       const colNotes = filtered.filter((n) => n.status === st);
       const label = formatBoardStatusLabel(st);
       return `
-        <section class="board-col" aria-label="${escapeHudHtml(label)} column">
+        <section class="board-col" data-board-col-status="${st}" aria-label="${escapeHudHtml(label)} column">
           <div class="board-col-head">
             <h3 class="board-col-title">${escapeHudHtml(label)}</h3>
             <span class="badge tabular">${colNotes.length}</span>
           </div>
-          ${colNotes.length ? `<div class="board-card-stack">${colNotes.map((n) => renderBoardCardHtml(n, cardOpts)).join('')}</div>` : '<div class="muted fs-12">Empty</div>'}
+          ${colNotes.length ? `<div class="board-card-stack">${colNotes.map((n) => renderBoardCardHtml(n, kanbanCardOpts)).join('')}</div>` : '<div class="muted fs-12">Drop here</div>'}
         </section>`;
     }).join('');
     return `
       <div class="board-kanban-wrap">
         <div class="board-kanban-toolbar">
-          <span class="muted fs-12">Scroll columns</span>
+          <span class="muted fs-12">Drag cards to move &middot; Scroll columns</span>
           <div class="row-wrap-sm">
             <button type="button" class="action-btn board-scroll-btn" id="board-kanban-left" data-board-action="kanban-scroll-left" aria-label="Scroll kanban columns left">&larr; Prev</button>
             <button type="button" class="action-btn board-scroll-btn" id="board-kanban-right" data-board-action="kanban-scroll-right" aria-label="Scroll kanban columns right">Next &rarr;</button>
@@ -2020,6 +2197,9 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
     buildBoardErrorState.toString(),
     formatUpdateErrorMsg.toString(),
     renderBoardDrawerControlsHtml.toString(),
+    renderDesignSystemCardHtml.toString(),
+    renderForensicsNotifCardHtml.toString(),
+    renderFolderGitSyncHtml.toString(),
     renderBoardHeaderHtml.toString(),
     renderBoardItemsHtml.toString(),
   ].join('\n\n');
@@ -5580,6 +5760,54 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       display: flex;
       flex-direction: column;
       gap: 8px;
+      transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+    }
+    .board-col.is-drop-target {
+      border-color: var(--hud-primary-border);
+      background: var(--hud-primary-tint);
+    }
+    .board-card-draggable {
+      cursor: grab;
+    }
+    .board-card-draggable.is-dragging {
+      opacity: 0.45;
+      cursor: grabbing;
+    }
+    .folder-git-sync-bar {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: var(--radius-inner);
+      border: 1px solid var(--hud-border);
+      background: var(--hud-sidebar);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #wiki-git-sync-slot .folder-git-sync-bar {
+      margin-top: 0;
+      margin-bottom: 10px;
+    }
+    .folder-git-sync-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .folder-git-sync-confirm {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--hud-border);
+    }
+    .git-sync-msg-input {
+      flex: 1 1 200px;
+      min-width: 0;
+      height: 30px;
+      padding: 0 9px;
     }
     .board-col-head {
       display: flex;
@@ -6115,6 +6343,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .board-view-btn,
       .board-card,
       .board-col,
+      .folder-git-sync-bar,
       .board-composer-panel,
       .board-kind-badge,
       .board-status-select,
@@ -6173,6 +6402,10 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       }
       .update-toggle-label input[type="checkbox"]:disabled::after {
         background: GrayText;
+      }
+      .board-col.is-drop-target {
+        forced-color-adjust: none;
+        border: 2px solid Highlight;
       }
       button:disabled {
         color: GrayText;

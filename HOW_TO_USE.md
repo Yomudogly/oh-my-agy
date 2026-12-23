@@ -1,6 +1,6 @@
 # How to Use `oh-my-agy`
 
-This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.15.2`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
+This guide covers every workflow skill, role subagent, live HUD sidecar tab, read-only MCP tool, hook, state file, CLI utility, and practical recipe in **`oh-my-agy` (`v0.16.0`)** for Google Antigravity (and experimental adapters for Anthropic Claude Code / Claude Desktop and OpenAI Codex / Codex Desktop).
 
 ---
 
@@ -8,7 +8,7 @@ This guide covers every workflow skill, role subagent, live HUD sidecar tab, rea
 
 1. [How Invocations Work (`/` vs `$` vs Natural Language)](#1-how-invocations-work--vs--vs-natural-language)
 2. [Choosing the Right Workflow Lane](#2-choosing-the-right-workflow-lane)
-3. [All 24 Workflow Skills (With Flags & Examples)](#3-all-24-workflow-skills-with-flags--examples)
+3. [All 25 Workflow Skills (With Flags & Examples)](#3-all-25-workflow-skills-with-flags--examples)
    - [3.1 Discovery, Analysis & Prototyping](#31-discovery-analysis--prototyping)
    - [3.2 Planning & Consensus](#32-planning--consensus)
    - [3.3 Autonomous, Parallel & Visual Execution](#33-autonomous-parallel--visual-execution)
@@ -16,9 +16,9 @@ This guide covers every workflow skill, role subagent, live HUD sidecar tab, rea
    - [3.5 Knowledge, Continuity & Plugin Operations](#35-knowledge-continuity--plugin-operations)
 4. [All 21 Role Subagents & How Delegation Works](#4-all-21-role-subagents--how-delegation-works)
 5. [Durable State (`.omagy/`), Ledgers & Resuming Work](#5-durable-state-omagy-ledgers--resuming-work)
-6. [Project Wiki (`omagy_wiki/`) & Subdirectory `AGENTS.md`](#6-project-wiki-omagy_wiki--subdirectory-agentsmd)
+6. [Project Wiki (`omagy_wiki/`), Contributor Board (`omagy_board/`) & Subdirectory `AGENTS.md`](#6-project-wiki-omagy_wiki-contributor-board-omagy_board--subdirectory-agentsmd)
 7. [Live Auxiliary Pane HUD (`sidecars/hud/`)](#7-live-auxiliary-pane-hud-sidecarshud)
-8. [Lifecycle Hooks & CLI Utilities (47 Total)](#8-lifecycle-hooks--cli-utilities-47-total)
+8. [Lifecycle Hooks & CLI Utilities (56 Total)](#8-lifecycle-hooks--cli-utilities-56-total)
 9. [End-to-End Recipes](#9-end-to-end-recipes)
 
 ---
@@ -81,7 +81,7 @@ Is the task small, clear, and local?
 
 ---
 
-## 3. All 24 Workflow Skills (With Flags & Examples)
+## 3. All 25 Workflow Skills (With Flags & Examples)
 
 ### 3.1 Discovery, Analysis & Prototyping
 
@@ -320,7 +320,7 @@ Runs pre-release quality gates (`selftest`, `skill-validate --strict`, `docs-dri
   - `--blue-green`: Operator-gated two-color preflight (`build_commit`, `schema.pending`), explicit `Operator runs:` cutover/rollback handoff commands, and post-swap health verification (`references/blue-green-deploy.md`).
 - **Example**:
   ```text
-  /release Prepare v0.15.2 release notes, manifest sync, and dry-run bundle validation
+  /release Prepare v0.16.0 release notes, manifest sync, and dry-run bundle validation
   ```
 
 #### `/ci` — CI/CD Pipeline Lifecycle (Scaffold, Run, Triage & Harden)
@@ -354,11 +354,33 @@ Maintains durable project knowledge under `omagy_wiki/` (`index.md`, `agreements
   /wiki lint
   ```
 
+#### `/board` — Git-Tracked Shared Contributor Board (`omagy_board/`)
+Maintains shared bug reports, ideas, tasks, and kanban triage items as flat, immutable-filename Markdown files (`omagy_board/<YYYYMMDD>-<6hex>-<slug>.md`) so contributors and agents can add notes on parallel branches without merge conflicts. Unlike `omagy_wiki/`, `omagy_board/` never commits an `index.md` (flagged as `forbidden_index_md` by `board-lint`) and never injects board notes at `SessionStart`.
+- **2-Axis Frontmatter**: `status` (`idea|todo|in-progress|blocked|done|archived`) + persistent `kind` (`note|idea|bug-report|task`), `priority` (`low|medium|high|critical`), up to `20` single-line `tags`, and `author`, with strict single-line YAML escaping (rejecting `\r`/`\n`/`\0` with `400 invalid_field`), `0o644` atomic writes, compare-and-swap `--expected-hash` (`409` on concurrent edits), pre-write `redactSecrets` blocking (`422 secret_detected`), and `<= 128 KB` / symlink-skip read bounds.
+- **Subcommands**:
+  - `add`: create a note using presets `--bug` (`bug-report`/`todo`), `--idea` (`idea`/`idea`), `--todo` (`task`/`todo`), or `--note` (`note`/`todo`) via `hooks/run.sh board-add`
+  - `list`: list active notes (pass `--include-archived` for archived items) via `hooks/run.sh board-list`
+  - `query`: prefer read-only `omagy_board_query` MCP tool when available, or fall back to `hooks/run.sh board-query` (weighted lexical + CJK/Korean Hangul bi-gram search)
+  - `view`: read the matching `omagy_board/<file>.md` by ID or filename
+  - `move` / `update`: update metadata or move status while preserving `kind` and filename via `hooks/run.sh board-update`
+  - `archive`: transition `status` to `archived` via `hooks/run.sh board-archive`
+  - `lint`: validate schemas, duplicate IDs, secrets, `<= 128 KB` limits, symlinks, `[[wiki-slug]]` refs, and forbidden `omagy_board/index.md` via `hooks/run.sh board-lint`
+  - `promote`: graduate an item into `$ralplan` / `$ultragoal` (moving the note to `in-progress`) or `$wiki` (`omagy_wiki/` with `[[wiki-slug]]` cross-link)
+  - `delete`: safe 2-step confirmation in both HUD (cards & drawer, `action: 'delete'`) and CLI (`hooks/run.sh board-delete <id> --confirm [--expected-hash <sha256>]`) enforcing CAS `expectedHash` and single-file non-symlink unlink
+- **Examples**:
+  ```text
+  /board add --bug Fix narrow-pane tab overflow on 360px screens
+  /board list --status todo
+  /board query hangul
+  /board move b-20261223-a4f91c in-progress
+  /board lint
+  ```
+
 #### `/hud` — Workflow Status Board, Live Aux Pane UI (`sidecar://oh-my-agy/hud/`) & `--handoff`
-Prints a compact read-only dashboard of active `.omagy/state/*-state.json` modes, `/ultragoal` goal progress, `/team` task counts, and `omagy_wiki/` agreements, and surfaces `[oh-my-agy HUD](sidecar://oh-my-agy/hud/)` to toggle the live 5-tab Auxiliary Pane UI ([Section 7](#7-live-auxiliary-pane-hud-sidecarshud)):
-- **Live SSE & Multi-Workspace Workbench (`sidecars/hud/{main,ui,client}.mjs`)**: Streams `.omagy/` and `omagy_wiki/` changes over `GET /api/events` (`150 ms` debounce + duplicate-digest suppression + `15 s` fallback poll), preserving open `<details>`, input focus/selection, scroll positions, and `#artifact-drawer`. Includes `?activeRoot=` multi-workspace switching, inner-folder scope chips, header `Handoff`, and a `Cmd/Ctrl+K` Command Palette.
-- **Slide-Over `#artifact-drawer`**: Previews symlink-safe `.omagy/{artifacts,plans,specs,evidence,ultragoal,goals}` files + JSON `Receipt` payloads (`redactSecrets()` on `.md`/`.txt`/`.json`) via a 3-mode Visual Ralph comparator (`side-by-side`, `split-slider`, `onion-skin`), an opaque-origin `srcdoc` Loft `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (local `.js`/`.mjs`/`.css` & relative ES module bundling, HUD theme token injection, `--arena` variant switcher), and an XSS-safe Markdown reader, plus `GET /api/skill-doc` **Skill `Preview`** buttons for inspecting `SKILL.md` and `references/*.md` playbooks.
-- **5 Tabs**: `Overview` (mode spotlight + 2×2 workflow launcher tiles + single-row quick actions, Ultragoal & Team DAG wave progress, Reviews/Research, Artifacts, 2×2 Code Health & `floor-guard`, Stitch `DESIGN.md` WCAG audit, 2×2 Session Forensics & Notification readiness, Doctor health), `Workflows` (scrollable animated stage pipelines), `Skills` (`--flag` composer chips, `Preview`, `<mark>` highlights), `Subagents` (`Model` tier selector), and `Wiki` (`Atlas` Arc Map + Connections / `List` switch, `/api/wiki-search`, TOC chips, computed `[[slug]]` backlinks, Working Agreements).
+Prints a compact read-only dashboard of active `.omagy/state/*-state.json` modes, `/ultragoal` goal progress, `/team` task counts, and `omagy_wiki/` agreements, and surfaces `[oh-my-agy HUD](sidecar://oh-my-agy/hud/)` to toggle the live 6-tab Auxiliary Pane UI ([Section 7](#7-live-auxiliary-pane-hud-sidecarshud)):
+- **Live SSE & Multi-Workspace Workbench (`sidecars/hud/{main,ui,client}.mjs`)**: Streams `.omagy/`, `omagy_wiki/`, and `omagy_board/` changes over `GET /api/events` (`150 ms` debounce + duplicate-digest suppression + `15 s` fallback poll), preserving open `<details>`, input focus/selection, scroll positions, and `#artifact-drawer`. Includes `?activeRoot=` multi-workspace switching, inner-folder scope chips, header `Handoff`, and a `Cmd/Ctrl+K` Command Palette.
+- **Slide-Over `#artifact-drawer`**: Previews symlink-safe `.omagy/{artifacts,plans,specs,evidence,ultragoal,goals}` files + JSON `Receipt` payloads (`redactSecrets()` on `.md`/`.txt`/`.json`) via a 3-mode Visual Ralph comparator (`side-by-side`, `split-slider`, `onion-skin`), an opaque-origin `srcdoc` Loft `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (local `.js`/`.mjs`/`.css` & relative ES module bundling, HUD theme token injection, `--arena` variant switcher), and an XSS-safe Markdown reader, plus `GET /api/skill-doc` clickable **Skill card previews** for inspecting `SKILL.md` and `references/*.md` playbooks and on-demand Release Notes previews (`GET /api/plugin-release-notes`).
+- **6 Tabs**: `Overview` (mode spotlight + 2×2 workflow launcher tiles + single-row quick actions, Ultragoal & Team DAG wave progress, Reviews/Research, Artifacts, 2×2 Code Health & `floor-guard`, Stitch `DESIGN.md` WCAG audit, 2×2 Session Forensics & Notification readiness, Diagnostics, and footer **`Plugin & Updates`** card with humanized install topology labels, `updateAvailable === true` manual guidance gate, and collapsed `<details class="update-drift-details">` host-bundle drift disclosure), `Board` (unified `+ New Note` header action beside `List`/`Kanban`, `< 580px` List-first / `>= 580px` Kanban+List layout with `440px` max card width List grid and `#board-kanban-track` `← Prev` / `Next →` horizontal scroll, whole-card click-to-preview, inline `Archived (N)` view toggle `toggle-archived-view`, `Archive`/`Restore` + `Autopilot` fenced prompt via `fenceUntrustedContext` on cards, CAS `409` + secret `422` editing, and 2-step `Delete` confirmation inside the preview drawer), `Wiki` (`Atlas` Arc Map + Connections / `List` switch, `/api/wiki-search`, TOC chips, computed `[[slug]]` backlinks, Working Agreements), `Workflows` (scrollable animated stage pipelines), `Skills` (height-matched search + inline `#skill-category-filter` dropdown, clickable cards opening `SKILL.md` preview, `--flag` composer chips, `<mark>` highlights), and `Subagents` (height-matched search + inline `#subagent-lane-filter` dropdown, `Model` tier selector), with live `.tab-count` badges beside nav tabs, auto-hiding 6px rounded pill scrollbars, universal `#hud-dd-portal` (`upgradeHudSelects`) dropdowns across `#workspace-root-select`, catalog filters, Board forms/filters/cards/drawer, and Visual Ralph compare, plus `Single-key shortcuts (1–6, /)` toggle in the `#cmd-palette` footer.
 - **Flags**:
   - `--handoff [slug]`: Runs `hooks/run.sh handoff` to generate secret-redacted `.omagy/artifacts/handoff-<slug>-<UTC>.md` and `.omagy/artifacts/handoff-latest.md` (with active modes, ultragoal progress & `notepad.md`, dirty worktree summary, verification status, and copy-paste **Resume Prompt**) before `/compact` or switching sessions.
 - **Examples**:
@@ -377,7 +399,7 @@ Cleanly terminates active workflow modes (`autopilot`, `deep-interview`, `ralpla
 
 #### `/doctor` — Diagnostics, Setup, Notifications, Deep Init & Session Forensics
 All-in-one operational health, setup, notification, and transcript forensics toolkit:
-- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 24 · agents 21`), `hooks/run.sh selftest` (`123/123`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`24` skills, `100%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `co-change`, `guidance-inspect`, `evidence-sweep --dry-run`, `quality-audit`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H32`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 87.5 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 21-agent `tools:` YAML frontmatter, `plugin.json` `v0.15.2` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
+- **Default (`/doctor`)**: Verifies plugin placement, `agy plugin validate --strict` (`hooks 4 · mcpServers 1 · skills 25 · agents 21`), `hooks/run.sh selftest` (`125/125`), `hooks/run.sh skill-validate skills --strict` (supporting `disable-slash-command`), `hooks/run.sh skill-eval --min-rank1 95` (`25` skills, `100%` rank-1, `100%` negative survival), `hooks/run.sh floor-guard`, `docs-drift [--git-staleness]`, `wiki-lint`, `board-lint`, `update-check`, `dep-license-diff`, `mcp-audit` (scanning `mcp_config.json`), `ci-audit`, `ci-triage`, `co-change`, `guidance-inspect`, `evidence-sweep --dry-run`, `quality-audit`, `tmpdir-audit`, `sidecars/hud/run.sh selftest` (`H1`–`H35`, sandbox-aware `H25`), module byte ceilings (`omagy-hook.mjs < 170 KB`, `omagy-cli.mjs < 87.5 KB`, `sidecars/hud/main.mjs < 175 KB` with lazy `selftest.mjs`, `sidecars/hud/{ui,client}.mjs each < 256 KB`, `AGENTS.md <= 14.5 KB`, `SKILL.md <= 19 KB` strict / `< 20 KB`), 21-agent `tools:` YAML frontmatter, `plugin.json` `v0.16.0` parity, cross-host bundle drift (`host-validate`, including `.claude/settings.local.json` conflict checks, experimental), and stale/waiting `.omagy/state/` files.
 - **Flags**:
   - `--setup`: Verifies user/project plugin installation, safely bootstraps project `AGENTS.md`, and updates `.gitignore` (`references/setup-and-init-deep.md`).
   - `--guidance`: Audits `AGENTS.md` / `AGENTS.override.md` shadowing, symlink safety, and managed-block integrity via `hooks/run.sh guidance-inspect`.
@@ -400,7 +422,7 @@ All-in-one operational health, setup, notification, and transcript forensics too
   ```
 
 #### `/skill` — Author, Scaffold (`init`), Validate (`validate`), Share, Evaluate (`>=95%`), Test & Extract Skills
-Self-contained skill authoring, SDO governance, supply-chain hardening (blocking Trojan Unicode bidi, un-fenced HTML-comment injections, unpinned `curl|sh`/`npx -y @latest`, broken JS scripts, corrupt PNGs, and `> 5 MB` assets; supporting boolean `disable-slash-command: true|false` in frontmatter), team sharing (`.agents/skills.json`), routing evaluation (`99.1%` rank-1 across 24 skills, `100%` negative survival), pressure-testing, and extraction suite (`skills/skill/SKILL.md` + `references/testing-and-sdo.md`), enforcing 3-level progressive disclosure, degrees-of-freedom calibration, anti-clutter hygiene, and **"Write the Procedure, Not the Workaround"**.
+Self-contained skill authoring, SDO governance, supply-chain hardening (blocking Trojan Unicode bidi, un-fenced HTML-comment injections, unpinned `curl|sh`/`npx -y @latest`, broken JS scripts, corrupt PNGs, and `> 5 MB` assets; supporting boolean `disable-slash-command: true|false` in frontmatter), team sharing (`.agents/skills.json`), routing evaluation (`100%` rank-1 across 25 skills, `100%` negative survival), pressure-testing, and extraction suite (`skills/skill/SKILL.md` + `references/testing-and-sdo.md`), enforcing 3-level progressive disclosure, degrees-of-freedom calibration, anti-clutter hygiene, and **"Write the Procedure, Not the Workaround"**.
 - **Subcommands**: `list`, `info`, `search`, `init <name> [--scope project|shared|user] [--dir <path>] [--resources references,scripts,assets,resources]` (`hooks/run.sh skill-init`), `add`, `edit`, `remove`, `validate [target] [--strict]` (`hooks/run.sh skill-validate`, including `.agents/skills.json` `entries`/`inherits`), `sync` (materialize `.agents/skills.json` into `.agents/skills/`), `eval` (`hooks/run.sh skill-eval --min-rank1 95`), `test <name>` (3-pressure `RED -> GREEN -> REFACTOR` subagent testing), `scan`, `extract` (requires `>= 2` concrete validations, genericized repo-independent paths, and `skill-validate --strict` compliance).
 - **Examples**:
   ```text
@@ -483,15 +505,17 @@ All runtime state lives in your workspace under `.omagy/` (add `.omagy/` to `.gi
 
 ---
 
-## 6. Project Wiki (`omagy_wiki/`) & Subdirectory `AGENTS.md`
+## 6. Project Wiki (`omagy_wiki/`), Contributor Board (`omagy_board/`) & Subdirectory `AGENTS.md`
 
-Unlike `.omagy/` (transient workflow state), **`omagy_wiki/`** is designed to be **committed to git**:
+Unlike `.omagy/` (transient workflow state), **`omagy_wiki/`** and **`omagy_board/`** are designed to be **committed to git**:
 
 1. **`omagy_wiki/agreements.md` (Working-Agreement Ledger)**:
    Stores user preferences and architectural guardrails (`[v1]`–`[v10]`), injected ahead of `index.md` on `SessionStart`, `PreInvocation`, and post-compaction recovery. Protected by `PreToolUse` `agreements-guard` (`[by:human]`) and `floor-guard` (`rule-removed` / `threshold-loosened`), with automatic `expires: <ISO 8601>` filtering and secret redaction.
 2. **`omagy_wiki/index.md`, `<slug>.md` & Append-Only `log.md`**:
    Searchable via `hooks/run.sh wiki-query` (weighted `tags*3 + title*2 + body*1` + CJK bi-grams) and verified via `hooks/run.sh wiki-lint` (zero broken `[[slug]]` links or dead `file:line` references). `omagy_wiki/log.md` is protected against full-file overwrites by `PreToolUse` `append-only-guard`.
-3. **Hierarchical Subdirectory `AGENTS.md` & Child-Project `omagy_wiki/`**:
+3. **`omagy_board/<YYYYMMDD>-<6hex>-<slug>.md` (Shared Contributor Board)**:
+   Stores bug reports, ideas, tasks, and kanban triage items as flat immutable-filename Markdown files with 2-axis `status`/`kind` YAML frontmatter, `0o644` atomic writes, CAS `expectedHash` (`409`), pre-write `redactSecrets` gate (`422`), and `lstatSync` symlink skip + `<= 128 KB` read bounds. Unlike `omagy_wiki/`, `omagy_board/` **never commits an `index.md`** (flagged as `forbidden_index_md` by `board-lint`) and incurs **zero `SessionStart` or `PreInvocation` injection overhead**, with 12 guard/exclusion/watcher mirrors keeping board writes outside `floor-guard`, `codebase-map`, `verificationFreshness`, and planning-guard restrictions.
+4. **Hierarchical Subdirectory `AGENTS.md` & Child-Project `omagy_wiki/`**:
    Bootstrap candidate subdirectories via `/doctor --init-deep` (`init-deep-scan`); `PreInvocation` injects nested `AGENTS.md` and child `omagy_wiki/` files automatically when prompts reference those paths.
 
 ---
@@ -502,48 +526,53 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
 
 ### 7.1 Opening & Top-Bar Controls
 - **How to open**: Click `[oh-my-agy HUD](sidecar://oh-my-agy/hud/)` in chat (returned by `/hud` and active workflow notices), or toggle **Oh My Agy** in Antigravity's Extensions Aux Pane menu.
-- **Workspace Root Switcher (`?activeRoot=`)**: When multiple repositories are open in Antigravity, the header dropdown switches the active primary workspace and reconnects `GET /api/events` cleanly to that root.
-- **Status Pill (`LIVE` / `POLL`)**: Shows live Server-Sent Events connection status (`150 ms` `.omagy/` & `omagy_wiki/` watcher debounce + duplicate SHA-256 `digest` suppression + `15 s` poll fallback).
-- **Top-Bar Actions**: One-click **Handoff** (`/hud --handoff` + confirmation badge), **Search / Command** (`Cmd/Ctrl+K` Command Palette), and **Refresh**.
+- **Workspace Root Switcher (`?activeRoot=`)**: When multiple repositories are open in Antigravity, the header dropdown (`#workspace-root-select`, upgraded via `upgradeHudSelects` into the shared `#hud-dd-portal` menu alongside Board and Visual Ralph compare selects) switches the active primary workspace and reconnects `GET /api/events` cleanly to that root.
+- **Status Pill (`LIVE` / `POLL`)**: Shows live Server-Sent Events connection status (`150 ms` `.omagy/`, `omagy_wiki/`, and `omagy_board/` watcher debounce + duplicate SHA-256 `digest` suppression + `15 s` poll fallback).
+- **Top-Bar Actions**: One-click **Handoff** (`/hud --handoff` + confirmation badge), **Search / Command** (`Cmd/Ctrl+K` Command Palette, whose footer also hosts the **`Single-key shortcuts (1–6, /)`** toggle), and **Refresh**.
 
 ### 7.2 Tabs & Slide-Over `#artifact-drawer`
 1. **Overview**:
-   - **Scope Filter Chips & Mode Spotlight**: Filter panels by parent workspace or inner `<subfolder>/.omagy/` scope (`discoverOmagyScopes`); inspect the active mode highlight with contextual one-click remediations (`Continue`, two-step `Cancel Mode`, `/doctor`, `/wiki lint`).
+   - **Scope Filter Chips & Mode Spotlight**: Filter panels by parent workspace or inner `<subfolder>/.omagy/` scope (`discoverOmagyScopes`), while live item counts (`Board`, `Wiki`, `Workflows`, `Skills`, `Subagents`) sit directly beside the top navigation tabs; inspect the active mode highlight with contextual one-click remediations (`Continue`, two-step `Cancel Mode`, `/doctor`, `/wiki lint`).
    - **Ultragoal & Team Task DAG Waves**: Track structured goal status counts and recent `ledger.jsonl` events alongside topological DAG wave completion bars (`buildTaskDagWaves`) and **`Receipt`** buttons that open `.omagy/evidence/*.json` or `.omagy/plans/ralplan-review-*.json` directly in `#artifact-drawer`.
    - **Deep Interview, Reviews & Deep Research**: Inspect interview ambiguity convergence and `specs/` docs, open Code Review / Hyperplan summaries, and inspect verified claim counts & self-audit scores.
-   - **Visual Ralph & Loft Prototypes**: Launch the **3-mode image comparator** (`side-by-side`, `split-slider`, `onion-skin`) or open **Loft** prototypes inside an opaque-origin `srcdoc` `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` with local ES module bundling, `omagy-loft-error` runtime error reporting banner, active HUD theme variables, and `--arena` `variant-a..c` + `arena-verdict.md` switching.
-   - **Governance & Diagnostics Cards**: View `Code Health & Technical Debt` (symbol reuse, orphaned callers, `shortcut:` ledger, cached `floor-guard` counters, `verificationFreshness`), Google Stitch `DESIGN.md` WCAG audit, `Session Forensics & Notification Readiness` (default-collapsed collapsible `Top Failure Clusters`, `slack`, `discord`, `telegram`, `webhook`, `command`), and `Diagnostics & Runtime Health` (`Skill Eval` score, configured quality gates, recent hook errors).
-2. **Workflows**: Interactive blueprints for all **12** `oh-my-agy` workflows with live active-phase highlights, horizontally scrollable single-line step pipelines, state/artifact paths, and inline editable prompt boxes (`Run in Chat`, `Copy`).
-3. **Skills**: Live-searchable catalog of all **24 skills** with category tabs, `<mark>` search highlights, mutually exclusive or toggleable **`--flag` composer chips**, inline editable command launcher (`Run in Chat`, `Copy`), and a **`Preview`** button on every card (`GET /api/skill-doc`) that opens that skill's `SKILL.md` in `#artifact-drawer`—with top drawer chip tabs to switch between `SKILL.md` and any bundled `references/*.md` playbooks.
-4. **Subagents**: Lane-filtered cards for all **21 role subagents** with **`Model` tier pills** (`inherit` | `flash_lite` | `flash` | `pro`), editable task prompts, `invoke_subagent(...)` preview, **`Dispatch into Active Chat`**, and **`Copy Snippet`**.
-5. **Wiki**: Switch mutually between the interactive **Wiki Atlas** (`Atlas`: category-grouped **Arc Map** with pixel-aligned right-side SVG Bézier link arcs and a 1-hop `Referenced by` / `Links to` **Connections** navigator, plus `All` / `Focus` scope filters) and the filtered **`List`** view; search across pages via server-indexed `GET /api/wiki-search`; navigate headings with fence-stripped **TOC jump chips**; jump through `[[slug]]` wikilinks and computed **Backlinks**; review **Working Agreements** (`omagy_wiki/agreements.md`), recent `omagy_wiki/log.md` entries, and `wiki-lint` issues.
+   - **Visual Ralph & Loft Prototypes**: Launch the **3-mode image comparator** (`side-by-side`, `split-slider`, `onion-skin`, styled via `#hud-dd-portal`) or open **Loft** prototypes inside an opaque-origin `srcdoc` `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` with local ES module bundling, `omagy-loft-error` runtime error reporting banner, active HUD theme variables, and `--arena` `variant-a..c` + `arena-verdict.md` switching.
+   - **Governance, Diagnostics & `Plugin & Updates` Footer Card**: View `Code Health & Technical Debt` (symbol reuse, orphaned callers, `shortcut:` ledger, cached `floor-guard` counters, `verificationFreshness`), Google Stitch `DESIGN.md` WCAG audit, `Session Forensics & Notification Readiness` (default-collapsed collapsible `Top Failure Clusters`, `slack`, `discord`, `telegram`, `webhook`, `command`), `Diagnostics & Runtime Health` (`Skill Eval` score, configured quality gates, recent hook errors), and the **`Plugin & Updates`** card (`POST /api/plugin-update-check`, `POST /api/plugin-update`, `POST /api/plugin-update-settings`, `GET /api/plugin-release-notes`) with `60 s` stale-while-revalidate async topology caching, `isMainModule`-only default-ON `autoCheckUpdates`, humanized install topology labels (`Git clone`, `Local edits`, `Plugin repo open`, `Dev symlink`, `Host bundle`, `Managed install`), manual update guidance/`git fetch` box shown only when `updateAvailable === true`, Release Notes preview in `#artifact-drawer`, 1-click `--ff-only`/detached tag updates on clean official checkouts, deduplicated sibling Claude/Codex host bundle drift (`collectSiblingHostBundleDrift`, 1 entry per host preferring primary non-cache bundle) inside a collapsed-by-default `<details class="update-drift-details">` disclosure, and a diff-derived `Reload Required` banner linking `customization://oh-my-agy`.
+2. **Board**: Manage `omagy_board/` items with a unified `+ New Note` button (`open-composer`) beside the `List`/`Kanban` switcher, height-matched search + status filter row, responsive `< 580px` List-first (`440px` max card width responsive grid on wide screens) / `>= 580px` Kanban+List layout (`#board-kanban-track` with `← Prev` / `Next →` horizontal scroll buttons at narrow widths, drag-and-drop card moves across Kanban status columns; `>= 12px` 6-tab compaction `<= 420px`), dedicated-repo Git Sync bar (`Pull` `--ff-only`, `Commit & Push` with editable commit message confirm bar & pre-commit secret scan, and `Push` when ahead — rendered on both `Board` and `Wiki` only when `omagy_board/.git` or `omagy_wiki/.git` is its own dedicated git repository), clickable cards opening the slide-over preview drawer (keeping card actions streamlined to status dropdown, `Archive`/`Restore`, and `Autopilot` `/autopilot` fenced prompt via `fenceUntrustedContext`, with safe 2-step `Delete` confirmation inside the preview drawer via `action: 'delete'`, `confirm: true`, CAS `expectedHash`, single-file non-symlink unlink), inline `Archived (N)` view toggle (`toggle-archived-view`), universal `#hud-dd-portal` form/filter/card/drawer selects, Markdown preview/editor (`renderSafeMarkdown`, guarded by `isEditingInContainer` on `INPUT`/`TEXTAREA`/`SELECT`), `expectedHash` CAS `409` conflict protection, `422 secret_detected` blocking, and Command Palette indexing.
+3. **Wiki**: Switch mutually between the interactive **Wiki Atlas** (`Atlas`: category-grouped **Arc Map** with pixel-aligned right-side SVG Bézier link arcs and a 1-hop `Referenced by` / `Links to` **Connections** navigator, plus `All` / `Focus` scope filters) and the filtered **`List`** view; search across pages via server-indexed `GET /api/wiki-search`; navigate headings with fence-stripped **TOC jump chips**; jump through `[[slug]]` wikilinks and computed **Backlinks**; review **Working Agreements** (`omagy_wiki/agreements.md`), recent `omagy_wiki/log.md` entries, and `wiki-lint` issues.
+4. **Workflows**: Interactive blueprints for all **12** `oh-my-agy` workflows with live active-phase highlights, horizontally scrollable single-line step pipelines, state/artifact paths, and inline editable prompt boxes (`Run in Chat`, `Copy`).
+5. **Skills**: Live-searchable catalog of all **25 skills** with an inline custom category dropdown (`#skill-category-filter`, defaulting to `All`) beside the search input, `<mark>` search highlights, mutually exclusive or toggleable **`--flag` composer chips**, inline editable command launcher (`Run in Chat`, `Copy`), and a **`Preview`** button on every card (`GET /api/skill-doc`) that opens that skill's `SKILL.md` in `#artifact-drawer`—with top drawer chip tabs to switch between `SKILL.md` and any bundled `references/*.md` playbooks.
+6. **Subagents**: Live-searchable cards for all **21 role subagents** with an inline custom lane dropdown (`#subagent-lane-filter`, defaulting to `All`) beside the search input, **`Model` tier pills** (`inherit` | `flash_lite` | `flash` | `pro`), editable task prompts, `invoke_subagent(...)` preview, **`Dispatch into Active Chat`**, and **`Copy Snippet`**.
 
 ### 7.3 Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `Cmd/Ctrl + K` | Toggle the **Command Palette** (`Views`, `Skills`, `Subagents`, `Artifacts`, `Wiki`) |
-| `1` – `5` | Switch between `Overview`, `Workflows`, `Skills`, `Subagents`, and `Wiki` tabs (when not typing in an input) |
-| `/` | Focus search inside `Skills`, `Subagents`, or `Wiki` (when not typing in an input) |
+| `Cmd/Ctrl + K` | Toggle the **Command Palette** (`Views`, `Skills`, `Subagents`, `Artifacts`, `Wiki`, `Board`) and `Single-key shortcuts (1–6, /)` footer toggle |
+| `1` – `6` | Switch between `Overview`, `Board`, `Wiki`, `Workflows`, `Skills`, and `Subagents` tabs (when single-key shortcuts are enabled and not typing in an input; `Alt+1`–`6` always active) |
+| `/` | Focus search inside `Skills`, `Subagents`, `Wiki`, or `Board` (when not typing in an input) |
 | `ArrowLeft` / `ArrowRight` / `Home` / `End` | Roving focus navigation across `[role="tablist"]` tabs |
 | `Escape` | Close the open Command Palette or `#artifact-drawer` and restore focus |
 
 ### 7.4 Security Boundaries, Desktop-Only Preview & Sidecar Selftest
 - **Desktop-Exclusive Preview (Experimental on Claude/Codex Desktop)**: In addition to Antigravity's Aux Pane (`sidecar://oh-my-agy/hud/`), `SessionStart` auto-manages `sidecars/hud/main.mjs desktop-serve` **only inside Desktop apps**: Claude Desktop via `.claude/launch.json` (`oh-my-agy-hud` on loopback `48800..49799`) or daemon `47800..48799`, and Codex Desktop Web Preview (`47800..48799`). Plain CLI, VS Code, Cursor, JetBrains, and CI never spawn the daemon (`OMAGY_DESKTOP_HUD=1|0` overrides; `OMAGY_HUD_IDLE_TIMEOUT_MS` configures idle reaper).
 - **Host Isolation & Dispatch (`sidecars/hud/dispatch.mjs`)**: Interactive prompt buttons on Antigravity read `window.sidecar?.conversationId`, isolate `.routing.json` records by host and workspace, verify targets synchronously via `agentapi get-conversation-metadata` (unwrapping `metadata.rootConversationId` and falling back cleanly to `agentapi new-conversation`), and support loopback RFC 6455 Codex `app-server` JSON-RPC (`OMAGY_CODEX_APP_SERVER_URL`, rejecting non-loopback `ws://` URLs with `403`), `claude -p --agent` / `codex exec`, or `clipboard-handoff`. In Codex Desktop (`data.host === 'codex'`), the HUD switches to Codex `#212121` surface colors and Copy-only prompt buttons (with ready-to-paste `spawn_agent` prompts on `Subagents`).
-- `desktop-serve` validates loopback HTTP `Host` headers (`403` otherwise) before injecting `<meta name="omagy-hud-token">` on `GET /`, keeps the registry `0o600` under `runtimeDir()`, and omits `?token=` from `SessionStart`.
-- All read/write endpoints validate `X-Sidecar-Token` / `X-Omagy-Token` with constant-time comparison; `GET /api/status` and `GET /api/events` perform zero disk writes.
+- **4-Layer Localhost HTTP Hardening (Antigravity & `desktop-serve`)**:
+  1. Unconditional `LOOPBACK_HOST_HEADER_RE` validation on all `GET` and `POST` requests (`403 forbidden_host` otherwise).
+  2. Cross-site `Origin` / `Sec-Fetch-Site` rejection on all `POST` endpoints.
+  3. `allowQueryToken: false` + strict `maxBodyBytes` caps on mutating endpoints (`/api/board/note`, `/api/plugin-update`), with constant-time `X-Sidecar-Token` / `X-Omagy-Token` comparison (`<meta name="omagy-hud-token">` on `GET /`, `0o600` registry under `runtimeDir()`, `?token=` omitted from `SessionStart`).
+  4. Strict vetted workspace gate with zero cold-start self-vetting, plus per-server `createLiveHudHtmlLoader` freezing HTML hot-reload when `diskVersion !== bootVersion` and per-server SSE registries (`closeWatchersForPath` + `broadcastSnapshot`) before git update mutations.
+- `GET /api/status` and `GET /api/events` perform zero disk writes (and never auto-create `omagy_board/`).
 - `GET /api/artifact` (`resolveSafeArtifactFile`) and `GET /api/skill-doc` (`resolveSafeSkillDoc`) reject symlinks, traversal, and disallowed files, enforce `X-Content-Type-Options: nosniff` + `Content-Security-Policy: sandbox`, and apply `redactSecrets()` to Markdown, plain-text, and JSON payloads.
-- Run the 32-suite HUD unit & HTTP/SSE/DOM selftest anytime:
+- Run the 35-suite HUD unit & HTTP/SSE/DOM selftest anytime (`H1`–`H35`):
   ```bash
   sh ~/.gemini/config/plugins/oh-my-agy/sidecars/hud/run.sh selftest
   ```
 
 ---
 
-## 8. Lifecycle Hooks & CLI Utilities (47 Total)
+## 8. Lifecycle Hooks & CLI Utilities (56 Total)
 
-`oh-my-agy` wires its 4 hooks through [`hooks.json`](hooks.json) -> [`hooks/run.sh`](hooks/run.sh) (pure POSIX Node `>= 18` numeric nvm/mise/asdf/nodenv locator) -> [`hooks/omagy-hook.mjs`](hooks/omagy-hook.mjs) (`~155.7 KB < 170 KB`), dynamically importing [`hooks/omagy-skill.mjs`](hooks/omagy-skill.mjs) for non-lifecycle CLI dispatch + `skill-validate`/`skill-init`, [`hooks/omagy-host-setup.mjs`](hooks/omagy-host-setup.mjs) for `host-setup`/`host-validate`, [`hooks/omagy-cli.mjs`](hooks/omagy-cli.mjs) (`< 93.7 KB`) for `COLD_CLI_EVENTS`, [`hooks/omagy-audit.mjs`](hooks/omagy-audit.mjs) for static, supply-chain, CI & quality audit commands (`docs-drift`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`, `ci-audit`, `ci-triage`, `co-change`, `session-turns`, `guidance-inspect`, `evidence-sweep`, `quality-audit`, `pr-program`), and [`hooks/omagy-selftest.mjs`](hooks/omagy-selftest.mjs) for `selftest`, alongside the zero-dep strictly read-only stdio MCP server in [`mcp_config.json`](mcp_config.json) -> [`mcp/run.sh`](mcp/run.sh) -> [`mcp/server.mjs`](mcp/server.mjs):
+`oh-my-agy` wires its 4 hooks through [`hooks.json`](hooks.json) -> [`hooks/run.sh`](hooks/run.sh) (pure POSIX Node `>= 18` numeric nvm/mise/asdf/nodenv locator) -> [`hooks/omagy-hook.mjs`](hooks/omagy-hook.mjs) (`~161.7 KB < 170 KB`), dynamically importing [`hooks/omagy-skill.mjs`](hooks/omagy-skill.mjs) for non-lifecycle CLI dispatch + `skill-validate`/`skill-init`, [`hooks/omagy-host-setup.mjs`](hooks/omagy-host-setup.mjs) for `host-setup`/`host-validate`, [`hooks/omagy-cli.mjs`](hooks/omagy-cli.mjs) (`~85.7 KB < 87.5 KB`) for `COLD_CLI_EVENTS`, [`hooks/omagy-audit.mjs`](hooks/omagy-audit.mjs) for static, supply-chain, CI & quality audit commands (`docs-drift`, `coverage-map`, `dep-license-diff`, `mcp-audit`, `tmpdir-audit`, `ci-audit`, `ci-triage`, `co-change`, `session-turns`, `guidance-inspect`, `evidence-sweep`, `quality-audit`, `pr-program`), [`hooks/omagy-board.mjs`](hooks/omagy-board.mjs) for shared contributor board operations (`board-add`, `board-list`, `board-query`, `board-update`, `board-archive`, `board-delete`, `board-lint`), [`hooks/omagy-update.mjs`](hooks/omagy-update.mjs) for release checking & self-updating (`update-check`, `plugin-update`), and [`hooks/omagy-selftest.mjs`](hooks/omagy-selftest.mjs) for `selftest`, alongside the zero-dep strictly read-only stdio MCP server in [`mcp_config.json`](mcp_config.json) -> [`mcp/run.sh`](mcp/run.sh) -> [`mcp/server.mjs`](mcp/server.mjs):
 
 - **`SessionStart` & `PreInvocation` (`oh-my-agy-routing`, Enabled by default)**:
   - Emits `{ systemMessage: { systemMessage, metadata? } }` steps (with `metadata.user_markdown` on user-facing notices; zero deprecated `ephemeralMessage`), strips UTF-8 BOMs (`stripUtf8Bom`), and sanitizes relayed `[Message ...]` / `<SYSTEM_MESSAGE>` / `<CONTEXT_SUMMARY>` blocks (`sanitizeRelayedText`), fenced/inline code, comments, blockquotes, URLs, quotes, negations, and help queries before `/skill` / `$skill` detection.
@@ -554,17 +583,17 @@ The `oh-my-agy` Auxiliary Pane HUD ([`sidecars/hud/main.mjs`](sidecars/hud/main.
   - Runs **`checkVerificationFreshness`** (`<= 512 KB` transcript tail scan, isolated on `runtimeFile(conv, 'freshness')` and exempting `.omagy/**`, `omagy_wiki/**`, and `<appDataDir>/brain/**`) to nudge once when source files changed after the last passing test (`stale`) or when the last test failed (`fail`), alongside **`scanDiffBlockers`** (`runtimeFile(conv, 'drift')`).
 - **`PreToolUse` (`oh-my-agy-write-guards` Enabled by default + `oh-my-agy-planning-guard` Opt-in)**:
   - **`oh-my-agy-write-guards`** (`enabled: true`, write-only matcher, `--guard-scope=write`): zero `read_file`/`view_file` hot-path overhead; lazily scans `transcriptPath` via `extractTranscriptReadPaths` and enforces `notifications-guard` (including `PLUGIN_DATA/notifications.json`), `append-only-guard` (blocking `Overwrite: true` on non-empty `.omagy/ultragoal/ledger.jsonl` and `omagy_wiki/log.md`), `agreements-guard` (`[by:human]`), `generated-file-guard` (`decision: "force_ask"` on `.pb.go`, `_pb2.py`, `.g.dart`, `.freezed.dart`, `.generated.*`, `.gen.go`, or `DO NOT EDIT` / `@generated` headers), `protected-block-guard`, and `write-existing-file-guard`.
-  - **`oh-my-agy-planning-guard`** (`enabled: false` opt-in, write-only matcher, `--guard-scope=planning`): enforces planning-phase and `ralplan_gate` write boundaries cleanly without double-prompting write guards.
+  - **`oh-my-agy-planning-guard`** (`enabled: false` opt-in, write-only matcher, `--guard-scope=planning`): enforces planning-phase and `ralplan_gate` write boundaries cleanly (permitting writes under `omagy_board/` and `.omagy/`) without double-prompting write guards.
 - **Read-Only MCP Server (`oh-my-agy_state` in `mcp_config.json`)**:
-  - Exposes **6 strictly read-only, zero-shell, zero-mutation tools** over stdio JSON-RPC 2.0 (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) wrapping existing hook/CLI read-only exports with canonical workspace & symlink containment; `sh <plugin>/hooks/run.sh` remains available as the universal CLI fallback.
+  - Exposes **7 strictly read-only, zero-shell, zero-mutation tools** over stdio JSON-RPC 2.0 (`omagy_status`, `omagy_wiki_query`, `omagy_wiki_lint`, `omagy_board_query`, `omagy_plan_hash`, `omagy_codebase_map`, `omagy_verify_evidence`) wrapping existing hook/CLI/board read-only exports with canonical workspace & symlink containment; `sh <plugin>/hooks/run.sh` remains available as the universal CLI fallback.
 
-### Built-In Hook CLI Commands (47 Total)
+### Built-In Hook CLI Commands (56 Total)
 
 ```bash
-# 1. Run the 123-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
+# 1. Run the 125-check offline hook, runtime, MCP, asset, and static repository selftest (hooks/omagy-selftest.mjs)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh selftest
 
-# 2. Evaluate TF-IDF skill routing accuracy, owner-negative survival, and cosine collisions across all 24 skills (>=95% default)
+# 2. Evaluate TF-IDF skill routing accuracy, owner-negative survival, and cosine collisions across all 25 skills (>=95% default)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh skill-eval --min-rank1 95
 
 # 3. Run 10-category anti-tampering floor guard (including secret-in-diff) across working tree + staged + untracked against HEAD or <baseRef> (exit 0|1|2)
@@ -703,6 +732,33 @@ sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh quality-audit . --comments --
 
 # 47. Diff a normalized PR/MR portfolio snapshot across providers with truncation locking (/pr --program)
 sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh pr-program --snapshot prs.json --provider auto --id default --json
+
+# 48. Create a git-tracked shared contributor board note under omagy_board/ with 2-axis status/kind frontmatter and secret redaction (/board add)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-add "Fix narrow-pane tab overflow" --bug --priority high --tags hud,layout --json
+
+# 49. List active omagy_board/ notes (excluding archived unless --include-archived) filtered by status, kind, tag, priority, or author (/board list)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-list --status todo --json
+
+# 50. Query omagy_board/ notes with weighted lexical + CJK/Korean Hangul bi-gram ranking (/board query)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-query "tab overflow" --limit 20 --json
+
+# 51. Update metadata or move a board note status while preserving filename and kind, with optional --expected-hash CAS 409 check (/board update)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-update b-20261223-a4f91c --status in-progress --json
+
+# 52. Archive a board note to status: archived without deleting git history (/board archive)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-archive b-20261223-a4f91c --json
+
+# 53. Permanently delete a board note with explicit --confirm, optional --expected-hash CAS guard, and single-file non-symlink unlink (/board delete)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-delete b-20261223-a4f91c --confirm --json
+
+# 54. Lint omagy_board/ schemas, duplicate IDs, secrets, 128 KB bounds, symlinks, [[wiki-slug]] refs, and forbidden index.md (/board lint)
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh board-lint . --json
+
+# 55. Check GitHub releases (zero-quota HEAD 302 + git ls-remote fallback), topology, and sibling host bundle drift
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh update-check --json
+
+# 56. Execute a fail-closed SemVer tag --ff-only/detached plugin update with explicit --confirm and rollback protection
+sh ~/.gemini/config/plugins/oh-my-agy/hooks/run.sh plugin-update --version 0.16.0 --confirm --dry-run --json
 ```
 
 ---

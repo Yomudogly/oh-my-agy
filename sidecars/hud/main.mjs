@@ -89,6 +89,9 @@ import {
   buildUpdateSnapshotSection,
   createHudUpdateController,
   createPluginLiveHtmlLoader,
+  handleFolderGitSyncHttpAction,
+  inspectFolderGitSync,
+  invalidateFolderGitSyncCache,
 } from '../../hooks/omagy-update.mjs';
 
 const ALLOWED_HUD_HOSTS = new Set(['antigravity', 'claude', 'codex']);
@@ -2578,6 +2581,8 @@ export function buildHudSnapshot(rawWorkspaces = [], nowMs = Date.now(), preferr
   } catch { /* fail open: omagy_wiki/log.md unavailable */ }
 
   const board = buildBoardSnapshotSection(primaryRoot, boardNoteCache);
+  board.gitSync = inspectFolderGitSync(primaryRoot, 'board', { nowMs, env: extraOpts?.env });
+  wiki.gitSync = inspectFolderGitSync(primaryRoot, 'wiki', { nowMs, env: extraOpts?.env });
 
   // 9. Quality gates & Doctor / Hook Diagnostics
   const qg = validateQualityGates(primaryRoot);
@@ -3386,10 +3391,30 @@ export function createHudServer(token, options = {}) {
         });
         if (result?.ok) {
           boardNoteCache.clear();
+          invalidateFolderGitSyncCache();
           server.broadcastSnapshot(true);
         }
         return result;
       }, { allowQueryToken: false, maxBodyBytes: 64 * 1024 });
+      return;
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/folder-git-sync') {
+      handleAuthenticatedJsonPost(async (payload) => {
+        const result = await handleFolderGitSyncHttpAction(reqUrl, payload, {
+          vettedRoots: resolveStrictBoardVettedRoots(),
+          defaultWorkspace: pinnedWorkspaceRoot || options.workspaceRoot || rawActiveRootParam,
+          allowFileProtocol: options?.allowFileProtocol === true,
+          env: options?.env || process.env,
+          execGitAsync: options?.execFolderGitAsync,
+        });
+        if (result?.ok || result?.committed || result?.pulled) {
+          if (payload?.target === 'wiki') wikiPageCache.clear();
+          else boardNoteCache.clear();
+          invalidateFolderGitSyncCache();
+          server.broadcastSnapshot(true);
+        }
+        return result;
+      }, { allowQueryToken: false, maxBodyBytes: 16 * 1024 });
       return;
     }
     if (
