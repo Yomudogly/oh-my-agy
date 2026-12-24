@@ -29,9 +29,11 @@ const KIND_SET = new Set(BOARD_KINDS);
 const PRIORITY_SET = new Set(BOARD_PRIORITIES);
 const MAX_TITLE_CHARS = 200;
 const MAX_AUTHOR_CHARS = 64;
+const MAX_ASSIGNEE_CHARS = 64;
 const MAX_TAGS = 20;
 const MAX_TAG_CHARS = 40;
-const MAX_PREVIEW_CHARS = 240;
+const MAX_PREVIEW_CHARS = 420;
+const MAX_PREVIEW_LINES = 8;
 const MAX_BOARD_CACHE_ENTRIES = 256;
 const FORBIDDEN_SCALAR_RE = /[\r\n\0]/;
 const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -84,11 +86,37 @@ function formatUtcIso(date) {
 }
 
 function makeBodyPreview(body, maxChars = MAX_PREVIEW_CHARS) {
-  return redactSecrets(String(body || ''))
-    .replace(/\r?\n/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxChars);
+  const safe = redactSecrets(String(body || ''))
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!safe) return '';
+  const allLines = safe.split('\n');
+  let out = '';
+  let truncated = false;
+  for (let i = 0; i < allLines.length; i += 1) {
+    if (i >= MAX_PREVIEW_LINES) { truncated = true; break; }
+    const next = out ? `${out}\n${allLines[i]}` : allLines[i];
+    if (next.length > maxChars) {
+      if (!out) {
+        const cut = allLines[i].slice(0, maxChars);
+        const sp = cut.lastIndexOf(' ');
+        out = (sp > Math.floor(maxChars * 0.6) ? cut.slice(0, sp) : cut).trimEnd();
+      }
+      truncated = true;
+      break;
+    }
+    out = next;
+  }
+  const fenceCount = (out.match(/^```/gm) || []).length;
+  if (fenceCount % 2 === 1) {
+    out = `${out}\n\`\`\``;
+  }
+  if (truncated && !out.endsWith('```') && !out.endsWith('\u2026')) {
+    out = `${out}\u2026`;
+  }
+  return out;
 }
 
 // ---------- Strict round-trip YAML frontmatter parser & serializer ----------
@@ -369,6 +397,10 @@ function validateBoardMeta(meta) {
   if (typeof author !== 'string' || FORBIDDEN_SCALAR_RE.test(author) || author.length > MAX_AUTHOR_CHARS) {
     return invalidField('author', `Author must be a single-line string of at most ${MAX_AUTHOR_CHARS} chars without newlines`);
   }
+  const assignee = (meta.assignee === undefined || meta.assignee === null) ? '' : meta.assignee;
+  if (typeof assignee !== 'string' || FORBIDDEN_SCALAR_RE.test(assignee) || assignee.length > MAX_ASSIGNEE_CHARS) {
+    return invalidField('assignee', `Assignee must be a single-line string of at most ${MAX_ASSIGNEE_CHARS} chars without newlines`);
+  }
   if (typeof meta.created !== 'string' || FORBIDDEN_SCALAR_RE.test(meta.created) || !meta.created.trim() || !Number.isFinite(Date.parse(meta.created))) {
     return invalidField('created', 'Created must be a valid ISO-8601 timestamp');
   }
@@ -385,6 +417,7 @@ function validateBoardMeta(meta) {
       priority,
       tags,
       author,
+      assignee,
       created: meta.created,
       updated: meta.updated,
     },
@@ -410,6 +443,7 @@ export function serializeBoardNote(meta, body = '') {
     `priority: ${q(m.priority)}`,
     `tags: [${m.tags.map((t) => q(t)).join(', ')}]`,
     `author: ${q(m.author)}`,
+    `assignee: ${q(m.assignee)}`,
     `created: ${q(m.created)}`,
     `updated: ${q(m.updated)}`,
     '---',
@@ -557,6 +591,7 @@ function normalizeLoadedNote(entry, parsed, fileHash, { redact = true } = {}) {
     priority: m.priority,
     tags: m.tags.map((t) => red(t)),
     author: red(m.author),
+    assignee: red(m.assignee),
     created: m.created,
     updated: m.updated,
     body,
@@ -575,6 +610,7 @@ function stripBodyFromNote(note) {
     priority: note.priority,
     tags: note.tags,
     author: note.author,
+    assignee: note.assignee,
     created: note.created,
     updated: note.updated,
     bodyPreview: note.bodyPreview,
@@ -601,6 +637,10 @@ function matchesBoardFilters(note, opts = {}) {
   if (opts.author) {
     const want = String(opts.author).trim().toLowerCase();
     if (String(note.author || '').trim().toLowerCase() !== want) return false;
+  }
+  if (opts.assignee) {
+    const want = String(opts.assignee).trim().toLowerCase();
+    if (String(note.assignee || '').trim().toLowerCase() !== want) return false;
   }
   return true;
 }
@@ -864,7 +904,11 @@ export function queryBoardNotes(workspaceRoot, query = '', opts = {}) {
     if (rawQ) {
       if (!qTokens.length) continue;
       const tagSet = new Set(note.tags.flatMap((t) => [t.toLowerCase(), ...tokenizeBoardText(t)]));
-      const titleSet = new Set([...tokenizeBoardText(note.title), note.id.toLowerCase()]);
+      const titleSet = new Set([
+        ...tokenizeBoardText(note.title),
+        note.id.toLowerCase(),
+        ...(note.assignee ? [note.assignee.toLowerCase(), ...tokenizeBoardText(note.assignee)] : []),
+      ]);
       const bodySet = new Set(tokenizeBoardText(note.body));
       for (const qt of qTokens) {
         score += (tagSet.has(qt) ? 3 : 0) + (titleSet.has(qt) ? 2 : 0) + (bodySet.has(qt) ? 1 : 0);
@@ -880,6 +924,7 @@ export function queryBoardNotes(workspaceRoot, query = '', opts = {}) {
       priority: note.priority,
       tags: note.tags,
       author: note.author,
+      assignee: note.assignee,
       created: note.created,
       updated: note.updated,
       score,
@@ -1060,6 +1105,9 @@ export function lintBoardNotes(workspaceRoot) {
     if (m.author !== undefined && (typeof m.author !== 'string' || FORBIDDEN_SCALAR_RE.test(m.author) || m.author.length > MAX_AUTHOR_CHARS)) {
       errors.push({ code: 'invalid_author', file: entry, message: `Invalid author in ${entry}` });
     }
+    if (m.assignee !== undefined && (typeof m.assignee !== 'string' || FORBIDDEN_SCALAR_RE.test(m.assignee) || m.assignee.length > MAX_ASSIGNEE_CHARS)) {
+      errors.push({ code: 'invalid_assignee', file: entry, message: `Invalid assignee in ${entry}` });
+    }
     if (typeof m.created !== 'string' || !Number.isFinite(Date.parse(m.created))) {
       errors.push({ code: 'invalid_created', file: entry, message: `Missing or invalid created timestamp in ${entry}` });
     }
@@ -1110,6 +1158,7 @@ function detectSecretsInNote(meta, body, serialized) {
   const fields = [];
   if (typeof meta.title === 'string' && redactSecrets(meta.title) !== meta.title) fields.push('title');
   if (typeof meta.author === 'string' && meta.author && redactSecrets(meta.author) !== meta.author) fields.push('author');
+  if (typeof meta.assignee === 'string' && meta.assignee && redactSecrets(meta.assignee) !== meta.assignee) fields.push('assignee');
   if (Array.isArray(meta.tags) && meta.tags.some((t) => redactSecrets(t) !== t)) fields.push('tags');
   if (typeof body === 'string' && body && redactSecrets(body) !== body) fields.push('body');
   if (fields.length === 0 && typeof serialized === 'string' && redactSecrets(serialized) !== serialized) {
@@ -1151,6 +1200,7 @@ export function createBoardNote(workspaceRoot, input = {}, opts = {}) {
     : input.priority;
   const tags = (input.tags === undefined || input.tags === null) ? [] : input.tags;
   const author = (input.author === undefined || input.author === null) ? '' : input.author;
+  const assignee = (input.assignee === undefined || input.assignee === null) ? '' : input.assignee;
   const body = (input.body === undefined || input.body === null) ? '' : input.body;
 
   // Validate title early before generating filename slug
@@ -1167,6 +1217,7 @@ export function createBoardNote(workspaceRoot, input = {}, opts = {}) {
     priority,
     tags,
     author,
+    assignee,
     created: nowIso,
     updated: nowIso,
   };
@@ -1296,6 +1347,7 @@ export function updateBoardNote(workspaceRoot, id, patch, opts = {}) {
     priority: patch.priority !== undefined ? patch.priority : (existing.priority || 'medium'),
     tags: patch.tags !== undefined ? patch.tags : (Array.isArray(existing.tags) ? existing.tags : []),
     author: patch.author !== undefined ? patch.author : (existing.author ?? ''),
+    assignee: patch.assignee !== undefined ? patch.assignee : (existing.assignee ?? ''),
     created,
     updated,
   };
@@ -1522,6 +1574,7 @@ export function handleBoardHttpAction(method, reqUrl, payload = {}, opts = {}) {
         priority: payload.priority,
         tags: payload.tags,
         author: payload.author,
+        assignee: payload.assignee,
         body: payload.body,
       });
       if (!res.ok) return res;
@@ -1589,10 +1642,10 @@ export function handleBoardHttpAction(method, reqUrl, payload = {}, opts = {}) {
 
 function boardUsageText(event) {
   const map = {
-    'board-add': 'Usage: sh hooks/run.sh board-add "<title>" [--bug|--idea|--todo|--note] [--status <s>] [--kind <k>] [--priority <p>] [--tags a,b] [--author <a>] [--body <text>] [-C <dir>] [--json]',
-    'board-list': 'Usage: sh hooks/run.sh board-list [--status <s>] [--kind <k>] [--tag <t>] [--priority <p>] [--author <a>] [--include-archived] [-C <dir>] [--json]',
-    'board-query': 'Usage: sh hooks/run.sh board-query "<query>" [--status <s>] [--kind <k>] [--tag <t>] [--priority <p>] [--author <a>] [--include-archived] [--limit <n>] [-C <dir>] [--json]',
-    'board-update': 'Usage: sh hooks/run.sh board-update <id> [--title <t>] [--status <s>] [--kind <k>] [--priority <p>] [--tags a,b] [--author <a>] [--body <text>|--append <text>] [--expected-hash <sha256>] [-C <dir>] [--json]',
+    'board-add': 'Usage: sh hooks/run.sh board-add "<title>" [--bug|--idea|--todo|--note] [--status <s>] [--kind <k>] [--priority <p>] [--tags a,b] [--author <a>] [--assignee <a>] [--body <text>] [-C <dir>] [--json]',
+    'board-list': 'Usage: sh hooks/run.sh board-list [--status <s>] [--kind <k>] [--tag <t>] [--priority <p>] [--author <a>] [--assignee <a>] [--include-archived] [-C <dir>] [--json]',
+    'board-query': 'Usage: sh hooks/run.sh board-query "<query>" [--status <s>] [--kind <k>] [--tag <t>] [--priority <p>] [--author <a>] [--assignee <a>] [--include-archived] [--limit <n>] [-C <dir>] [--json]',
+    'board-update': 'Usage: sh hooks/run.sh board-update <id> [--title <t>] [--status <s>] [--kind <k>] [--priority <p>] [--tags a,b] [--author <a>] [--assignee <a>] [--body <text>|--append <text>] [--expected-hash <sha256>] [-C <dir>] [--json]',
     'board-archive': 'Usage: sh hooks/run.sh board-archive <id> [--expected-hash <sha256>] [-C <dir>] [--json]',
     'board-delete': 'Usage: sh hooks/run.sh board-delete <id> --confirm [--expected-hash <sha256>] [-C <dir>] [--json]',
     'board-lint': 'Usage: sh hooks/run.sh board-lint [-C <dir>] [--json]',
@@ -1613,6 +1666,7 @@ function parseBoardCliArgs(rawArgs = []) {
     tags: undefined,
     tag: undefined,
     author: undefined,
+    assignee: undefined,
     title: undefined,
     body: undefined,
     append: undefined,
@@ -1678,6 +1732,10 @@ function parseBoardCliArgs(rawArgs = []) {
       } else if (flag === '--author') {
         const t = takeValue(rawArgs, i, '--author', inlineVal);
         if (t.val !== undefined) opts.author = t.val;
+        i = t.nextIdx;
+      } else if (flag === '--assignee') {
+        const t = takeValue(rawArgs, i, '--assignee', inlineVal);
+        if (t.val !== undefined) opts.assignee = t.val;
         i = t.nextIdx;
       } else if (flag === '--title') {
         const t = takeValue(rawArgs, i, '--title', inlineVal);
@@ -1748,6 +1806,7 @@ export function runBoardCli(event, rawArgs = []) {
       priority: opts.priority,
       tags: opts.tags,
       author: opts.author,
+      assignee: opts.assignee,
       body: opts.body,
     });
     const code = res.ok ? 0 : 1;
@@ -1764,13 +1823,14 @@ export function runBoardCli(event, rawArgs = []) {
       tag: opts.tag,
       priority: opts.priority,
       author: opts.author,
+      assignee: opts.assignee,
       includeArchived: opts.includeArchived,
     });
     const code = res.ok ? 0 : 1;
     const lines = res.ok
       ? [
           `BOARD-LIST: ${res.notes.length} shown (${res.counts.active} active, ${res.counts.archived} archived)`,
-          ...res.notes.map((n) => `  ${n.id} [${n.status}] [${n.kind}] [${n.priority}] ${n.title}${n.tags.length ? ` (${n.tags.join(', ')})` : ''}`),
+          ...res.notes.map((n) => `  ${n.id} [${n.status}] [${n.kind}] [${n.priority}]${n.assignee ? ` [assignee:${n.assignee}]` : ''} ${n.title}${n.tags.length ? ` (${n.tags.join(', ')})` : ''}`),
         ]
       : [`BOARD-LIST: FAIL (${res.error})`];
     return emitBoardCli(opts.json, { ...res, exitCode: code }, lines, code);
@@ -1784,6 +1844,7 @@ export function runBoardCli(event, rawArgs = []) {
       tag: opts.tag,
       priority: opts.priority,
       author: opts.author,
+      assignee: opts.assignee,
       includeArchived: opts.includeArchived,
       limit: opts.limit,
     });
@@ -1812,6 +1873,7 @@ export function runBoardCli(event, rawArgs = []) {
     if (opts.priority !== undefined) patch.priority = opts.priority;
     if (opts.tags !== undefined) patch.tags = opts.tags;
     if (opts.author !== undefined) patch.author = opts.author;
+    if (opts.assignee !== undefined) patch.assignee = opts.assignee;
     if (opts.body !== undefined) patch.body = opts.body;
     if (opts.append !== undefined) patch.append = opts.append;
     if (Object.keys(patch).length === 0) {

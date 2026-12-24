@@ -4416,6 +4416,69 @@ export async function runSelftest() {
           && gitSyncPayloadsH34[0].confirm === true
           && gitSyncPayloadsH34[0].message === 'docs(wiki): sync architecture';
 
+        // Assignee field (optional free input, card/drawer badge, search) & rendered Markdown card preview (XSS-safe, non-interactive)
+        const asgMdCheck = vm.runInContext(`(() => {
+          const mdSample = '## Repro\\n- [x] **Bold** \`code\` ~~old~~\\n- [ ] Check [[wiki-page]] & [Docs](https://example.com) <script>alert(1)</script>\\n\`\`\`js\\nconst a = 1;\\n\`\`\`';
+          const cardAssigned = renderBoardCardHtml({
+            id: 'b-20261223-aa11bb',
+            title: 'Markdown & Assignee Card',
+            kind: 'bug-report',
+            status: 'todo',
+            priority: 'high',
+            assignee: '@alex',
+            tags: ['hud'],
+            bodyPreview: mdSample,
+            fileHash: 'h-asg-1',
+            updated: '2026-12-23T05:00:00Z',
+          }, { draggable: true });
+          const cardUnassigned = renderBoardCardHtml({
+            id: 'b-20261223-aa11cc',
+            title: 'No Assignee Card',
+            kind: 'note',
+            status: 'todo',
+            priority: 'medium',
+            assignee: '',
+            tags: [],
+            bodyPreview: 'Simple **bold** text',
+            fileHash: 'h-asg-2',
+            updated: '2026-12-23T05:00:00Z',
+          }, {});
+          const compHtml = renderBoardComposerHtml({ title: '', kind: 'note', status: 'todo', priority: 'medium', assignee: '@sam', tags: '', body: '' }, {});
+          const editHtml = renderBoardDrawerEditHtml({ id: 'b-20261223-aa11bb' }, { title: 'T', kind: 'note', status: 'todo', priority: 'medium', assignee: '@alex', tags: '', body: '' }, {});
+          const readHtml = renderBoardDrawerReadHtml({ id: 'b-20261223-aa11bb', title: 'T', kind: 'note', status: 'todo', priority: 'medium', assignee: '@alex', tags: [], body: '- [x] Done' }, {});
+          const filteredByAsg = renderBoardItemsHtml({
+            exists: true,
+            notes: [
+              { id: 'b-20261223-aa11bb', title: 'One', kind: 'task', status: 'todo', priority: 'medium', assignee: 'Morgan Lee', tags: [], bodyPreview: '', fileHash: 'h1' },
+              { id: 'b-20261223-aa11cc', title: 'Two', kind: 'task', status: 'todo', priority: 'medium', assignee: '', tags: [], bodyPreview: '', fileHash: 'h2' },
+            ],
+            archivedNotes: [],
+          }, 'list', { search: 'morgan' });
+          return { cardAssigned, cardUnassigned, compHtml, editHtml, readHtml, filteredByAsg };
+        })()`, vmCtxH34);
+        const regAssigneeAndMdPreviewOk = asgMdCheck.cardAssigned.includes('board-assignee-badge')
+          && asgMdCheck.cardAssigned.includes('>@alex<')
+          && !asgMdCheck.cardUnassigned.includes('board-assignee-badge')
+          && asgMdCheck.cardAssigned.includes('<h2 class="md-h2">Repro</h2>')
+          && asgMdCheck.cardAssigned.includes('<strong>Bold</strong>')
+          && asgMdCheck.cardAssigned.includes('<code class="md-inline-code">code</code>')
+          && asgMdCheck.cardAssigned.includes('<del>old</del>')
+          && asgMdCheck.cardAssigned.includes('md-task-box is-checked')
+          && asgMdCheck.cardAssigned.includes('<span class="wiki-link-chip">[[wiki-page]]</span>')
+          && asgMdCheck.cardAssigned.includes('<span class="md-link-preview">Docs</span>')
+          && asgMdCheck.cardAssigned.includes('md-pre-preview')
+          && !asgMdCheck.cardAssigned.includes('md-copy-btn')
+          && !asgMdCheck.cardAssigned.includes('<a class="md-link"')
+          && !asgMdCheck.cardAssigned.includes('## Repro')
+          && !/<script\b/i.test(asgMdCheck.cardAssigned)
+          && asgMdCheck.cardAssigned.includes('&lt;script&gt;alert(1)&lt;/script&gt;')
+          && asgMdCheck.compHtml.includes('id="board-new-assignee"')
+          && !/id="board-new-assignee"[^>]*\brequired\b/.test(asgMdCheck.compHtml)
+          && asgMdCheck.editHtml.includes('id="board-drawer-assignee-input"')
+          && asgMdCheck.readHtml.includes('board-assignee-badge')
+          && asgMdCheck.filteredByAsg.includes('b-20261223-aa11bb')
+          && !asgMdCheck.filteredByAsg.includes('b-20261223-aa11cc');
+
         h34VmOk = !vmCheck.threwWithoutBoard
           && regFilterFocusOk
           && regLightBorderContrastOk
@@ -4428,6 +4491,7 @@ export async function runSelftest() {
           && regNarrowKanbanOk
           && regKanbanDndOk
           && regGitSyncVmOk
+          && regAssigneeAndMdPreviewOk
           && !vmCheck.minOvHtml.includes('kpi-strip')
           && vmCheck.kpiTileCount === 0
           && vmCheck.boardTabCountText === '2'

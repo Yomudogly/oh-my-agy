@@ -145,7 +145,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
     let boardStatusFilter = 'all';
     let boardSearch = '';
     let boardComposerOpen = false;
-    let boardComposerDraft = { title: '', kind: 'note', status: 'todo', priority: 'medium', tags: '', body: '' };
+    let boardComposerDraft = { title: '', kind: 'note', status: 'todo', priority: 'medium', assignee: '', tags: '', body: '' };
     let boardErrorState = null;
     let boardBusy = false;
     let boardShowArchived = false;
@@ -4117,6 +4117,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
           kind: note.kind || 'note',
           status: note.status || 'todo',
           priority: note.priority || 'medium',
+          assignee: note.assignee || '',
           tags: Array.isArray(note.tags) ? note.tags.join(', ') : '',
           body: note.body || '',
         };
@@ -4277,6 +4278,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         ['kind', 'board-new-kind'],
         ['status', 'board-new-status'],
         ['priority', 'board-new-priority'],
+        ['assignee', 'board-new-assignee'],
         ['tags', 'board-new-tags'],
         ['body', 'board-new-body'],
       ];
@@ -4430,6 +4432,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
             kind: 'note',
             status: 'todo',
             priority: 'medium',
+            assignee: '',
             tags: '',
             body: '',
           };
@@ -4560,6 +4563,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
         kind: gf('kind') || fb.kind || 'note',
         status: gf('status') || fb.status || 'todo',
         priority: gf('priority') || fb.priority || 'medium',
+        assignee: gf('assignee').trim(),
         tags: gf('tags'),
         body: gf('body'),
       });
@@ -4585,7 +4589,7 @@ export function renderHudClientScript(sharedHelpersSource, allowedViews = ['over
           }
           boardComposerOpen = false;
           boardErrorState = null;
-          boardComposerDraft = { title: '', kind: 'note', status: 'todo', priority: 'medium', tags: '', body: '' };
+          boardComposerDraft = { title: '', kind: 'note', status: 'todo', priority: 'medium', assignee: '', tags: '', body: '' };
           announceLive('Created board note: ' + draft.title + '.');
           await refreshBoardAfterMutation();
         } catch {

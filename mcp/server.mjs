@@ -36,7 +36,7 @@ console.info = (...args) => console.error(...args);
 
 const SERVER_INFO = Object.freeze({
   name: 'oh-my-agy-state',
-  version: '0.16.0',
+  version: '0.16.1',
 });
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -220,6 +220,13 @@ function handleBoardQuery(args) {
     }
     tag = args.tag.trim();
   }
+  let assignee;
+  if (args.assignee !== undefined) {
+    if (typeof args.assignee !== 'string' || args.assignee.includes('\0')) {
+      throw new RpcError(-32602, 'assignee must be a valid string');
+    }
+    assignee = args.assignee.trim();
+  }
   let includeArchived = false;
   if (args.includeArchived !== undefined) {
     if (typeof args.includeArchived !== 'boolean') {
@@ -250,6 +257,7 @@ function handleBoardQuery(args) {
     status,
     kind,
     tag,
+    assignee,
     includeArchived,
     limit,
   });
@@ -510,6 +518,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
         status: { type: 'string', enum: ['idea', 'todo', 'in-progress', 'blocked', 'done', 'archived'] },
         kind: { type: 'string', enum: ['note', 'idea', 'bug-report', 'task'] },
         tag: { type: 'string', description: 'Optional tag filter.' },
+        assignee: { type: 'string', description: 'Optional assignee filter.' },
         includeArchived: { type: 'boolean', description: 'Include archived notes (default false).' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
       },

@@ -4812,7 +4812,7 @@ export async function runSelftest() {
     }
     check('T82: accessibility-auditor contract, rules/AGENTS.md <=14.5KB & 100% skill-eval rank-1 pass', t82Ok, t82Detail);
 
-    // T83: v0.16.0 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 25/21 parity
+    // T83: v0.16.1 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 25/21 parity
     let t83Ok = false;
     let t83Detail = '';
     try {
@@ -4826,7 +4826,7 @@ export async function runSelftest() {
       const hookSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-hook.mjs')).size;
       const cliSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-cli.mjs')).size;
       const { SKILL_GUIDE_META: sgm83, SUBAGENT_GUIDE_META: agm83 } = await import('../sidecars/hud/catalog-meta.mjs');
-      const verOk = pkg83.version === '0.16.0'
+      const verOk = pkg83.version === '0.16.1'
         && mcp83.includes(`version: '${pkg83.version}'`)
         && new RegExp(`^##\\s+${String(pkg83.version).replace(/\./g, '\\.')}\\b`, 'm').test(cl83)
         && ag83Ok;
@@ -4837,7 +4837,7 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T83 error detail */
       t83Detail = e instanceof Error ? e.message : String(e);
     }
-    check('T83: v0.16.0 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 25/21 catalog pass', t83Ok, t83Detail);
+    check('T83: v0.16.1 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 25/21 catalog pass', t83Ok, t83Detail);
 
     // T84-T87: runtime-speed-10x regression suites (M1 UDS daemon & run.sh E2E, M2/M3/M4 differential parity, M5 merge-safe docs-drift, static ceilings)
     reserveLaneCheck('T84: M1 UDS hook daemon, dispatchLifecycleHook isolation, ensureDesktopHudDaemon fast exit, cross-host bundle parity & POSIX run.sh E2E pass', 't84', 't84');
@@ -6990,6 +6990,8 @@ async function runT88Check({ ws, pluginRoot, conv, initTestGit }) {
     const crTitle = serializeBoardNote({ ...baseMeta, title: 'ok\rstatus: done' }, '');
     const nulTitle = serializeBoardNote({ ...baseMeta, title: 'ok\0bad' }, '');
     const crAuthor = serializeBoardNote({ ...baseMeta, title: 'Valid', author: 'a\rb' }, '');
+    const nlAssignee = serializeBoardNote({ ...baseMeta, title: 'Valid', assignee: 'alice\nstatus: done' }, '');
+    const longAssignee = serializeBoardNote({ ...baseMeta, title: 'Valid', assignee: 'a'.repeat(65) }, '');
     const nlTag = serializeBoardNote({ ...baseMeta, title: 'Valid', tags: ['ok\ninject'] }, '');
     const t88aGuardsOk = Boolean(
       !badTagCount.ok && badTagCount.status === 400 && badTagCount.error === 'invalid_field' && badTagCount.field === 'tags'
@@ -7000,6 +7002,8 @@ async function runT88Check({ ws, pluginRoot, conv, initTestGit }) {
       && !crTitle.ok && crTitle.status === 400 && crTitle.field === 'title'
       && !nulTitle.ok && nulTitle.status === 400 && nulTitle.field === 'title'
       && !crAuthor.ok && crAuthor.status === 400 && crAuthor.field === 'author'
+      && !nlAssignee.ok && nlAssignee.status === 400 && nlAssignee.field === 'assignee'
+      && !longAssignee.ok && longAssignee.status === 400 && longAssignee.field === 'assignee'
       && !nlTag.ok && nlTag.status === 400 && nlTag.field === 'tags',
     );
     const zeroIndentYaml = [
@@ -7344,8 +7348,30 @@ async function runT88Check({ ws, pluginRoot, conv, initTestGit }) {
     const lintFourTicks = lintBoardNotes(t88dFenceWs);
     const fourTickFenceOk = lintFourTicks.ok === true
       && !(lintFourTicks.warnings || []).some((w) => w.target === 'not-dangling-inside-4ticks');
+
+    // Optional assignee lifecycle (blank create, CLI --assignee create/list/query/update/clear, secret gate, preserved Markdown preview)
+    const t88dAsgWs = path.join(ws, 't88d-assignee-ws');
+    fs.mkdirSync(t88dAsgWs, { recursive: true });
+    const asgBlank = createBoardNote(t88dAsgWs, { title: 'Unassigned card', body: '## Heading\n- **Bold** `code`\n```js\nconst x = 1;\n' + 'line\n'.repeat(10) });
+    const asgCliAdd = runBoardSh(['board-add', 'Assigned card', '--todo', '--assignee', '@dana', '--body', '- [x] Done\n- [ ] Pending', '-C', t88dAsgWs, '--json']);
+    const asgCliList = runBoardSh(['board-list', '--assignee', '@dana', '-C', t88dAsgWs, '--json']);
+    const asgCliQuery = runBoardSh(['board-query', 'dana', '-C', t88dAsgWs, '--json']);
+    const asgCliUpd = runBoardSh(['board-update', asgCliAdd.json?.note?.id || '', '--assignee', '', '-C', t88dAsgWs, '--json']);
+    const asgSecret = createBoardNote(t88dAsgWs, { title: 'Secret assignee', assignee: `${'ghp_'}${'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8'}` });
+    const asgPreview = String(asgBlank.note?.bodyPreview || '');
+    const asgFenceClosed = ((asgPreview.match(/^```/gm) || []).length % 2) === 0;
+    const assigneeAndPreviewOk = Boolean(
+      asgBlank.ok && asgBlank.note?.assignee === ''
+      && asgPreview.includes('## Heading\n- **Bold** `code`') && asgFenceClosed
+      && asgCliAdd.status === 0 && asgCliAdd.json?.note?.assignee === '@dana'
+      && asgCliList.status === 0 && asgCliList.json?.notes?.length === 1 && asgCliList.json.notes[0].assignee === '@dana'
+      && asgCliQuery.status === 0 && asgCliQuery.json?.results?.some((r) => r.id === asgCliAdd.json?.note?.id && r.assignee === '@dana')
+      && asgCliUpd.status === 0 && asgCliUpd.json?.note?.assignee === ''
+      && !asgSecret.ok && asgSecret.status === 422 && asgSecret.error === 'secret_detected' && asgSecret.fields?.includes('assignee'),
+    );
+
     const coldOk = COLD_CLI_EVENTS.size === 13;
-    const t88dOk = cliOk && hudHelpersOk && coldOk && fourTickFenceOk;
+    const t88dOk = cliOk && hudHelpersOk && coldOk && fourTickFenceOk && assigneeAndPreviewOk;
 
     // T88e: All 11 non-SSE omagy_board/ guard & exclusion mirrors
     // Mirror #1: IGNORED_SCAN_DIRS

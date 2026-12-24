@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.1 — 2026-12-23
+### Board Card Optional `assignee` Field & Rendered Markdown Previews (`hooks/omagy-board.mjs`, `mcp/server.mjs`, `sidecars/hud/{ui,client,selftest}.mjs`, `T88`, `H34`)
+- **Optional `assignee` Free-Text Field**:
+  - Added optional single-line `assignee` (`<= 64` chars, rejecting `\r`/`\n`/`\0` with `400 invalid_field`, scanned by `redactSecrets` `422 secret_detected`, and lint-validated via `invalid_assignee`) across YAML frontmatter serialization/parsing, CRUD APIs, CLI flags (`--assignee` on `board-add`, `board-list`, `board-query`, `board-update`), lexical search, and read-only MCP `omagy_board_query` filtering (`hooks/omagy-board.mjs`, `mcp/server.mjs`).
+  - Added an accessible optional `Assignee` free-text input beside `Tags` in both the `+ New Note` composer and the slide-over drawer editor, rendered a compact assignee badge (`user` icon) on Board cards and the preview drawer when assigned (omitted when blank), and indexed `assignee` in Board search and the Command Palette (`sidecars/hud/{ui,client}.mjs`).
+- **Rendered Markdown on Kanban & List Card Previews**:
+  - Updated `makeBodyPreview` in `hooks/omagy-board.mjs` to preserve Markdown line breaks (`<= 420` chars / `<= 8` lines) and auto-close truncated fenced code blocks instead of flattening newlines into raw text.
+  - Extended `renderSafeMarkdown(md, { preview: true })` in `sidecars/hud/ui.mjs` to render headings, bold/italic, strikethrough (`~~...~~`), GFM task checklists (`- [x]` / `- [ ]`), inline code, wrapped preview code blocks (preventing narrow `264px` Kanban column overflow), lists, blockquotes, non-interactive `[[wiki]]` chips, and link text cleanly with full XSS escaping and `>= 12px` typography floor.
+- **Repository Hygiene & Verification**:
+  - Added `omagy_board/` to `.gitignore` alongside `omagy_wiki/` so local test board records inside the plugin repository stay untracked, synced `skills/board/SKILL.md`, `skills/hud/SKILL.md`, `README.md`, `HOW_TO_USE.md`, `plugin.json`, and `mcp/server.mjs` to `v0.16.1`, and verified `125/125` core selftests (`T88` assignee & preview coverage), HUD `H1`–`H35` (`regAssigneeAndMdPreviewOk`), `skill-validate --strict`, `skill-eval`, `docs-drift`, and Claude/Codex `host-validate --strict`.
+
 ## 0.16.0 — 2026-12-23
 ### Shared Contributor Board (`omagy_board/`, `$board` 25th Skill, `omagy_board_query` 7th MCP Tool, HUD `Board` Tab) & Plugin Release Checker / Self-Updater (`hooks/omagy-update.mjs`, Overview `Plugin & Updates` Card, 4-Layer HTTP Hardening) (`125/125` Selftest, HUD `H1`–`H35`)
 - **Shared Git-Tracked Contributor Board (`hooks/omagy-board.mjs`, `skills/board/SKILL.md`, `mcp/server.mjs`, `T88`)**:

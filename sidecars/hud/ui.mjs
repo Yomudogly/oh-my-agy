@@ -51,7 +51,8 @@ export function buildSubagentInvokeSnippet(agentName, model = 'inherit', prompt 
   return `invoke_subagent({ TypeName: ${JSON.stringify(agent)}, Model: ${JSON.stringify(tier)}, Prompt: ${JSON.stringify(taskText)} })`;
 }
 
-export function renderSafeMarkdown(md) {
+export function renderSafeMarkdown(md, opts = {}) {
+  const isPreview = Boolean(opts && opts.preview);
   const escHtml = (val) => String(val ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -86,9 +87,13 @@ export function renderSafeMarkdown(md) {
   const codeBlocks = [];
   const withCodePlaceholders = bodySrc.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
     const idx = codeBlocks.length;
-    const langText = lang ? escHtml(lang) : 'code';
-    const langBar = `<div class="md-code-lang"><span>${langText}</span><button type="button" class="md-copy-btn" onclick="copyMdCodeBlock(this)">Copy</button></div>`;
-    codeBlocks.push(`<div class="md-code-wrap">${langBar}<pre class="md-pre"><code>${escHtml(code.replace(/\n$/, ''))}</code></pre></div>`);
+    if (isPreview) {
+      codeBlocks.push(`<pre class="md-pre md-pre-preview"><code>${escHtml(code.replace(/\n$/, ''))}</code></pre>`);
+    } else {
+      const langText = lang ? escHtml(lang) : 'code';
+      const langBar = `<div class="md-code-lang"><span>${langText}</span><button type="button" class="md-copy-btn" onclick="copyMdCodeBlock(this)">Copy</button></div>`;
+      codeBlocks.push(`<div class="md-code-wrap">${langBar}<pre class="md-pre"><code>${escHtml(code.replace(/\n$/, ''))}</code></pre></div>`);
+    }
     return `\n\u0000CODEBLOCK_${idx}\u0000\n`;
   });
 
@@ -104,12 +109,14 @@ export function renderSafeMarkdown(md) {
 
     safe = safe.replace(/\[\[([a-zA-Z0-9_-]+)(?:\|([^\]]+))?\]\]/g, (_m, slug, label) => {
       const display = label ? label.trim() : slug;
+      if (isPreview) return `<span class="wiki-link-chip">[[${display}]]</span>`;
       return `<button type="button" class="wiki-link-pill" data-wiki-slug="${slug}" onclick="navigateToWikiSlug(this.dataset.wikiSlug)">[[${display}]]</button>`;
     });
 
     safe = safe.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, rawHref) => {
       const decodedHref = rawHref.replace(/&amp;/g, '&');
       if (/^(?:https?:\/\/[^\s"'<>\u0000]+|customization:\/\/oh-my-agy\/?)$/i.test(decodedHref)) {
+        if (isPreview) return `<span class="md-link-preview">${label}</span>`;
         const hrefAttr = escHtml(decodedHref);
         const extAttrs = /^https?:\/\//i.test(decodedHref) ? ' target="_blank" rel="noopener noreferrer"' : '';
         return `<a class="md-link" href="${hrefAttr}"${extAttrs}>${label}</a>`;
@@ -118,6 +125,7 @@ export function renderSafeMarkdown(md) {
     });
 
     safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    safe = safe.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
     safe = safe.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
 
     return safe.replace(/\u0000INLINECODE_(\d+)\u0000/g, (_m, idx) => inlineCodes[Number(idx)] || '');
@@ -222,15 +230,25 @@ export function renderSafeMarkdown(md) {
 
     if (/^[-*+]\s+/.test(trimmed)) {
       const items = [];
+      let hasTask = false;
       while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
         const rawL = lines[i];
         const indentMatch = /^( +|\t+)/.exec(rawL);
         const indentCols = indentMatch ? indentMatch[1].replace(/\t/g, '  ').length : 0;
-        const subCls = indentCols >= 2 ? ' class="md-subitem"' : '';
-        items.push(`<li${subCls}>${formatInline(rawL.trim().replace(/^[-*+]\s+/, ''))}</li>`);
+        const itemBody = rawL.trim().replace(/^[-*+]\s+/, '');
+        const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(itemBody);
+        if (taskMatch) {
+          hasTask = true;
+          const checked = taskMatch[1].toLowerCase() === 'x';
+          const cls = [indentCols >= 2 ? 'md-subitem' : '', 'md-task-item', checked ? 'md-task-done' : ''].filter(Boolean).join(' ');
+          items.push(`<li class="${cls}"><span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true">${checked ? '&#x2713;' : ''}</span><span>${formatInline(taskMatch[2])}</span></li>`);
+        } else {
+          const subCls = indentCols >= 2 ? ' class="md-subitem"' : '';
+          items.push(`<li${subCls}>${formatInline(itemBody)}</li>`);
+        }
         i += 1;
       }
-      out.push(`<ul class="md-list">${items.join('')}</ul>`);
+      out.push(`<ul class="md-list${hasTask ? ' md-task-list' : ''}">${items.join('')}</ul>`);
       continue;
     }
 
@@ -1155,11 +1173,12 @@ export function buildCommandPaletteItems(snapshot = {}) {
   }
   for (const n of Array.isArray(snapshot?.board?.notes) ? snapshot.board.notes : []) {
     if (!n?.id) continue;
+    const assigneeHint = n.assignee ? ` · ${n.assignee}` : '';
     const tagHint = Array.isArray(n.tags) && n.tags.length ? ` · ${n.tags.slice(0, 3).join(', ')}` : '';
     items.push({
       id: `board:${n.id}`,
       title: String(n.title || n.id),
-      subtitle: `[${n.kind || 'note'}] ${n.status || 'todo'}${n.priority && n.priority !== 'medium' ? ` · ${n.priority}` : ''}${tagHint}`,
+      subtitle: `[${n.kind || 'note'}] ${n.status || 'todo'}${n.priority && n.priority !== 'medium' ? ` · ${n.priority}` : ''}${assigneeHint}${tagHint}`,
       category: 'board',
       action: { type: 'board', target: String(n.id) },
     });
@@ -1228,6 +1247,7 @@ export function renderHudIcon(name, size = 14, extraClass = '') {
     branch: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7v1a2.5 2.5 0 0 1-2.5 2.5H4.5"/>',
     pull: '<path d="M8 2.5v7.5M5 7.5 8 10.5l3-3"/><path d="M3 13h10"/>',
     push: '<path d="M8 10.5V3M5 5.5 8 2.5l3 3"/><path d="M3 13h10"/>',
+    user: '<circle cx="8" cy="5.25" r="2.5"/><path d="M3 13.25a5 5 0 0 1 10 0"/>',
   };
   const body = Object.prototype.hasOwnProperty.call(paths, key) ? paths[key] : '<circle cx="8" cy="8" r="5"/>';
   const cls = extraClass ? ('hud-icon ' + String(extraClass).replace(/[^a-zA-Z0-9 _-]/g, '').trim()) : 'hud-icon';
@@ -1413,6 +1433,7 @@ export function renderBoardComposerHtml(draft = {}, opts = {}) {
   const busy = Boolean(opts && opts.boardBusy);
   const errFields = Array.isArray(opts?.errorState?.fields) ? opts.errorState.fields : [];
   const titleInvalidAttr = errFields.includes('title') ? ' aria-invalid="true" aria-describedby="board-form-error"' : '';
+  const assigneeInvalidAttr = errFields.includes('assignee') ? ' aria-invalid="true" aria-describedby="board-form-error"' : '';
   const bodyInvalidAttr = (errFields.includes('body') || errFields.includes('content'))
     ? ' aria-invalid="true" aria-describedby="board-form-error"'
     : '';
@@ -1445,9 +1466,15 @@ export function renderBoardComposerHtml(draft = {}, opts = {}) {
             </select>
           </div>
         </div>
-        <div class="board-form-field">
-          <label class="board-form-label" for="board-new-tags">Tags (comma-separated)</label>
-          <input id="board-new-tags" name="tags" data-board-draft="tags" type="text" class="board-input" value="${escapeHudHtml(d.tags || '')}" placeholder="hud, bug, v0.16" />
+        <div class="board-form-row-2">
+          <div class="board-form-field">
+            <label class="board-form-label" for="board-new-assignee">Assignee <span class="muted">(optional)</span></label>
+            <input id="board-new-assignee" name="assignee" data-board-draft="assignee" type="text" class="board-input" maxlength="64" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next"${assigneeInvalidAttr} value="${escapeHudHtml(d.assignee || '')}" placeholder="@alice or Alex Kim" />
+          </div>
+          <div class="board-form-field">
+            <label class="board-form-label" for="board-new-tags">Tags (comma-separated)</label>
+            <input id="board-new-tags" name="tags" data-board-draft="tags" type="text" class="board-input" value="${escapeHudHtml(d.tags || '')}" placeholder="hud, bug, v0.16" />
+          </div>
         </div>
         <div class="board-form-field">
           <label class="board-form-label" for="board-new-body">Markdown Details</label>
@@ -1467,6 +1494,14 @@ export function renderBoardCardHtml(note, opts = {}) {
   const pendingArchiveId = String(opts?.pendingArchiveId || '');
   const dis = busy ? ' disabled' : '';
   const tags = (Array.isArray(note.tags) ? note.tags : []).slice(0, 5);
+  const assigneeText = String(note.assignee || '').trim();
+  const assigneeHtml = assigneeText
+    ? `<span class="badge board-assignee-badge" title="Assignee: ${escapeHudHtml(assigneeText)}">${renderHudIcon('user', 12)}<span>${escapeHudHtml(assigneeText)}</span></span>`
+    : '';
+  const previewSrc = String(note.bodyPreview || '').trim();
+  const previewHtml = previewSrc
+    ? `<div class="board-card-preview">${renderSafeMarkdown(previewSrc, { preview: true })}</div>`
+    : '';
   const titleText = String(note.title || note.id || '');
   const titleEsc = escapeHudHtml(titleText);
   const idEsc = escapeHudHtml(note.id || '');
@@ -1502,8 +1537,8 @@ export function renderBoardCardHtml(note, opts = {}) {
         ${note.updated ? `<span class="muted fs-12 tabular">${escapeHudHtml(formatShortTime(note.updated))}</span>` : ''}
       </div>
       <button type="button" class="board-card-title board-card-title-btn" data-board-action="open-note" data-note-id="${idEsc}" aria-label="Open ${titleEsc}">${titleEsc}</button>
-      ${note.bodyPreview ? `<div class="board-card-preview">${escapeHudHtml(note.bodyPreview)}</div>` : ''}
-      ${tags.length ? `<div class="row-wrap-sm">${tags.map((t) => `<span class="badge">${escapeHudHtml(t)}</span>`).join('')}</div>` : ''}
+      ${previewHtml}
+      ${(assigneeHtml || tags.length) ? `<div class="row-wrap-sm">${assigneeHtml}${tags.map((t) => `<span class="badge">${escapeHudHtml(t)}</span>`).join('')}</div>` : ''}
       <div class="board-card-actions">
         <select class="board-status-select" aria-label="Move ${titleEsc} to status" data-board-action="move-status" data-note-id="${idEsc}" data-note-hash="${hashEsc}"${dis}>
           ${statusOptions}${archivedOption}
@@ -1527,6 +1562,7 @@ export function renderBoardDrawerReadHtml(note, opts = {}) {
       <span class="badge badge-active">${escapeHudHtml(formatBoardStatusLabel(note.status))}</span>
       ${formatBoardPriorityPill(note.priority)}
       <code>${escapeHudHtml(note.id || '')}</code>
+      ${note.assignee ? `<span class="badge board-assignee-badge" title="Assignee">${renderHudIcon('user', 12)}<span>${escapeHudHtml(note.assignee)}</span></span>` : ''}
       ${note.author ? `<span class="muted fs-12">${escapeHudHtml(note.author)}</span>` : ''}
       ${note.updated ? `<span class="muted fs-12 tabular">Updated ${escapeHudHtml(formatShortTime(note.updated))}</span>` : ''}
       ${tagsHtml}
@@ -1543,6 +1579,7 @@ export function renderBoardDrawerEditHtml(note, draft, opts = {}) {
   const errState = opts?.errorState || null;
   const errFields = Array.isArray(errState?.fields) ? errState.fields : [];
   const titleInvalidAttr = errFields.includes('title') ? ' aria-invalid="true" aria-describedby="board-drawer-error"' : '';
+  const assigneeInvalidAttr = errFields.includes('assignee') ? ' aria-invalid="true" aria-describedby="board-drawer-error"' : '';
   const bodyInvalidAttr = (errFields.includes('body') || errFields.includes('content'))
     ? ' aria-invalid="true" aria-describedby="board-drawer-error"'
     : '';
@@ -1576,9 +1613,15 @@ export function renderBoardDrawerEditHtml(note, draft, opts = {}) {
           </select>
         </div>
       </div>
-      <div class="board-form-field">
-        <label class="board-form-label" for="board-drawer-tags-input">Tags (comma-separated)</label>
-        <input id="board-drawer-tags-input" name="tags" type="text" class="board-input" value="${escapeHudHtml(d.tags || '')}" placeholder="hud, sse, triage" />
+      <div class="board-form-row-2">
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-drawer-assignee-input">Assignee <span class="muted">(optional)</span></label>
+          <input id="board-drawer-assignee-input" name="assignee" type="text" class="board-input" maxlength="64" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next"${assigneeInvalidAttr} value="${escapeHudHtml(d.assignee || '')}" placeholder="@alice or Alex Kim" />
+        </div>
+        <div class="board-form-field">
+          <label class="board-form-label" for="board-drawer-tags-input">Tags (comma-separated)</label>
+          <input id="board-drawer-tags-input" name="tags" type="text" class="board-input" value="${escapeHudHtml(d.tags || '')}" placeholder="hud, sse, triage" />
+        </div>
       </div>
       <div class="board-form-field">
         <label class="board-form-label" for="board-drawer-body-input">Markdown Body</label>
@@ -2036,7 +2079,7 @@ export function renderBoardHeaderHtml(board, opts = {}) {
       ${board?.exists || allNotes.length > 0 || archivedCount > 0 ? `
       <div class="board-filter-bar">
         <div class="catalog-search-row">
-          <input id="board-search-input" type="search" class="board-input search-input" data-board-action="search-input" value="${escapeHudHtml(search)}" placeholder="Filter notes by title, tag, or id\u2026" aria-label="Search board notes" />
+          <input id="board-search-input" type="search" class="board-input search-input" data-board-action="search-input" value="${escapeHudHtml(search)}" placeholder="Filter notes by title, assignee, tag, or id\u2026" aria-label="Search board notes" />
           <select id="board-status-filter" class="board-status-select catalog-filter-select" aria-label="Filter by status" data-board-action="filter-status">
             <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All statuses</option>
             ${activeStatuses.map((st) => `<option value="${st}" ${statusFilter === st ? 'selected' : ''}>${escapeHudHtml(formatBoardStatusLabel(st))}</option>`).join('')}
@@ -2077,7 +2120,7 @@ export function renderBoardItemsHtml(board, effectiveLayout, opts = {}) {
   const matchesSearchAndKind = (n) => {
     if (kindFilter !== 'all' && n.kind !== kindFilter) return false;
     if (q) {
-      const hay = [n.id, n.title, n.bodyPreview, n.author, ...(Array.isArray(n.tags) ? n.tags : [])]
+      const hay = [n.id, n.title, n.bodyPreview, n.author, n.assignee, ...(Array.isArray(n.tags) ? n.tags : [])]
         .map((v) => String(v || '').toLowerCase())
         .join(' ');
       if (!hay.includes(q)) return false;
@@ -5672,6 +5715,11 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 8px;
     }
+    .board-form-row-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
     .board-form-field {
       display: flex;
       flex-direction: column;
@@ -5752,6 +5800,7 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       flex: 0 0 264px;
       min-width: 248px;
       max-width: 288px;
+      box-sizing: border-box;
       scroll-snap-align: start;
       padding: 10px;
       border-radius: var(--radius-inner);
@@ -5844,6 +5893,8 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       flex-direction: column;
       gap: 8px;
       margin-top: 0;
+      min-width: 0;
+      width: 100%;
     }
     .board-archived-banner {
       padding: 10px 12px;
@@ -5857,6 +5908,9 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       flex-direction: column;
       gap: 6px;
       min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+      overflow: hidden;
       transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
     }
     .board-card:hover {
@@ -5882,6 +5936,132 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       line-height: 1.45;
       color: var(--hud-muted);
       word-break: break-word;
+      overflow-wrap: anywhere;
+      min-width: 0;
+      max-width: 100%;
+      max-height: 108px;
+      overflow: hidden;
+    }
+    .board-card-preview * {
+      pointer-events: none;
+    }
+    .board-card-preview > :first-child { margin-top: 0; }
+    .board-card-preview > :last-child { margin-bottom: 0; }
+    .board-card-preview .md-p {
+      margin: 0 0 4px;
+      font-size: 12px;
+      line-height: 1.42;
+      color: var(--hud-muted);
+    }
+    .board-card-preview .md-h1,
+    .board-card-preview .md-h2,
+    .board-card-preview .md-h3,
+    .board-card-preview .md-h4 {
+      margin: 2px 0 3px;
+      padding: 0;
+      border: 0;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.35;
+      color: var(--hud-fg);
+    }
+    .board-card-preview .md-list {
+      margin: 2px 0 4px;
+      padding-inline-start: 16px;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--hud-muted);
+    }
+    .board-card-preview .md-task-list { padding-inline-start: 0; }
+    .board-card-preview .md-list li { margin: 1px 0; }
+    .board-card-preview .md-quote {
+      margin: 2px 0 4px;
+      padding: 2px 8px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .board-card-preview .md-pre-preview {
+      margin: 3px 0;
+      padding: 4px 7px;
+      font-size: 12px;
+      line-height: 1.35;
+      max-width: 100%;
+      box-sizing: border-box;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      max-height: 46px;
+      overflow: hidden;
+    }
+    .board-card-preview .md-inline-code { font-size: 12px; padding: 0 4px; }
+    .board-card-preview .md-hr { margin: 4px 0; }
+    .board-card-preview .table-wrap { margin: 3px 0; }
+    .board-card-preview .md-table { font-size: 12px; }
+    .board-card-preview .md-table th,
+    .board-card-preview .md-table td { padding: 2px 5px; }
+    .board-card-preview strong { color: var(--hud-fg); font-weight: 600; }
+    .board-card-preview .wiki-link-chip {
+      display: inline-block;
+      padding: 0 4px;
+      border-radius: 4px;
+      border: 1px solid var(--hud-primary-border);
+      background: var(--hud-primary-tint);
+      color: var(--hud-primary-ink);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .board-card-preview .md-link-preview {
+      color: var(--hud-primary-ink);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .md-task-list {
+      list-style: none;
+      padding-inline-start: 2px;
+    }
+    .md-task-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .md-task-done > span:last-child {
+      text-decoration: line-through;
+      opacity: 0.72;
+    }
+    .md-task-box {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      flex: 0 0 14px;
+      margin-top: 2px;
+      border-radius: 3px;
+      border: 1px solid var(--hud-control-border);
+      background: var(--hud-input-bg);
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1;
+      color: transparent;
+    }
+    .md-task-box.is-checked {
+      border-color: var(--hud-ok-border);
+      background: var(--hud-ok-tint);
+      color: var(--hud-ok-ink);
+    }
+    .board-assignee-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      max-width: 168px;
+      border-color: var(--hud-primary-border);
+      background: var(--hud-primary-tint);
+      color: var(--hud-primary-ink);
+    }
+    .board-assignee-badge > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .board-card-clickable {
       cursor: pointer;
@@ -6189,7 +6369,8 @@ export function renderHudHtml(customClientRenderer = renderHudClientScript) {
       .board-col {
         flex: 0 0 248px;
       }
-      .board-form-row {
+      .board-form-row,
+      .board-form-row-2 {
         grid-template-columns: 1fr;
       }
       .board-card-actions {
