@@ -2180,13 +2180,19 @@ export function createHudUpdateController(opts = {}) {
       ? updateOps.checkLatestRelease
       : checkLatestRelease;
     autoCheckPromise = Promise.resolve()
-      .then(() => checkFn({
-        ...(updateOps || {}),
-        pluginRoot,
-        pluginDataDir,
-        env,
-        force: false,
-      }))
+      .then(() => (cachedBaseTopology ? cachedBaseTopology : probeBaseTopology()))
+      .then((baseTopo) => {
+        if (baseTopo && baseTopo.topology === 'non-git-managed') {
+          return { ok: true, skipped: true, disabledReason: 'non_git_managed' };
+        }
+        return checkFn({
+          ...(updateOps || {}),
+          pluginRoot,
+          pluginDataDir,
+          env,
+          force: false,
+        });
+      })
       .then((r) => {
         if (r?.ok && !r.skipped) onBroadcast(false);
         return r;

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.16.2 — 2026-12-27
+### Antigravity Marketplace Readiness & Stateful-Only HUD Workflows (`plugin.json`, `mcp_config.json`, `hooks/omagy-update.mjs`, `sidecars/hud/{catalog-meta,main,ui,selftest}.mjs`, `T5`, `T52`, `T83`, `H21`, `H28`, `H35`)
+- **Antigravity Marketplace Strict Validation & Manifest Alignment (`plugin.json`, `mcp_config.json`, `hooks/omagy-selftest.mjs`, `T5`)**:
+  - Removed the redundant `"env"` block (`PLUGIN_ROOT`, `PLUGIN_DATA`) from `mcp_config.json` (both variables are automatically exported by Antigravity to plugin MCP servers), clearing the 2 strict-mode warnings so `agy plugin validate --strict` passes with **0 errors and 0 warnings**.
+  - Updated `plugin.json` to conform strictly to the official Antigravity v1 JSON schema (`https://antigravity.google/schemas/v1/plugin.json`): added `$schema`, converted `repository` from an object to a canonical `https://` string URL, and added Marketplace-recommended `license` (`"MIT"`) and lowercase `keywords`.
+  - Extended `T5` in `hooks/omagy-selftest.mjs` to enforce the official v1 `plugin.json` schema allowlist, string `repository`, SPDX `license`, lowercase `keywords`, and clean `mcp_config.json` server `env` blocks in 3-OS CI.
+- **Zero Default Startup Egress on Marketplace-Managed Installs (`hooks/omagy-update.mjs`, `sidecars/hud/selftest.mjs`, `H35`)**:
+  - Updated `triggerAutoUpdateCheckIfEnabled` in `hooks/omagy-update.mjs` to probe install topology first and skip automatic startup `HEAD` release checks when `topology === 'non-git-managed'` (Marketplace/archive installs managed by Antigravity directly), while keeping explicit manual **Check Now** (`POST /api/plugin-update-check`) working on demand.
+- **Stateful-Only HUD Workflows Tab (`sidecars/hud/{catalog-meta,main,ui,selftest}.mjs`, `H21`, `H28`)**:
+  - Trimmed `WORKFLOW_BLUEPRINTS` from 12 entries to the **8 strictly stateful modes** backed by `.omagy/state/*-state.json` (`autopilot`, `deep-interview`, `ralplan`, `ultragoal`, `team`, `ultraqa`, `performance-goal`, `autoresearch`), removing 5 stateless blueprints already covered by the `Skills` tab (`solo`, `modernize`, `threat-model`, `release`, `ci`), replacing mixed `review-qa` with stateful `ultraqa`, adding `performance-goal`, and scoping `autoresearch` to `/deep-research --loop`.
+  - Synced `altPhase` matching in `sidecars/hud/main.mjs` (`autoresearch` -> `deep-research` fallback), extended `resolveWorkflowStageState` synonyms in `sidecars/hud/ui.mjs` for `performance-goal`, `autoresearch`, and `ultraqa` phases, and updated `mcp/server.mjs`, `README.md`, `HOW_TO_USE.md`, and `omagy_wiki/` to `v0.16.2`.
+- **Complete 21/21 Subagent Skill Wiring (`skills/{performance-goal,code-review,ralplan,release,analyze,visual-ralph,team}/SKILL.md`)**:
+  - Wired previously unreferenced `database-specialist` into `$performance-goal`, `$code-review`, `$ralplan --migrate`, `$analyze`, and `$team`; wired `sre-engineer` into `$release`, `$code-review --ship`, `$analyze`, and `$team`; wired `designer` into `$visual-ralph --design`; and completed all 21 read-only/execution role classifications in `$team` (`requires_code_change` defaults) while keeping all 21 agents `mainAgent: false`.
+
 ## 0.16.1 — 2026-12-23
 ### Board Card Optional `assignee` Field & Rendered Markdown Previews (`hooks/omagy-board.mjs`, `mcp/server.mjs`, `sidecars/hud/{ui,client,selftest}.mjs`, `T88`, `H34`)
 - **Optional `assignee` Free-Text Field**:

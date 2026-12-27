@@ -36,7 +36,7 @@ console.info = (...args) => console.error(...args);
 
 const SERVER_INFO = Object.freeze({
   name: 'oh-my-agy-state',
-  version: '0.16.1',
+  version: '0.16.2',
 });
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';

@@ -791,11 +791,14 @@ export function resolveWorkflowStageState(stages = [], currentPhase = '', active
   });
   if (activeIndex < 0) {
     const synonymGroups = [
-      { re: /(?:interview|clarif|preflight|context|scope|lens)/, target: /(?:interview|preflight|context|lens|assemble|explore|decompose|dag)/, fallback: 0 },
-      { re: /(?:plan|ralplan|prd|architect|hyperplan|matrix|brief)/, target: /(?:ralplan|planner|prd|architect|matrix|brief|wave)/, fallback: Math.min(1, list.length - 1) },
+      { re: /(?:interview|clarif|preflight|context|scope|lens|contract|fidelity)/, target: /(?:interview|preflight|context|lens|contract|fidelity|decompose|dag)/, fallback: 0 },
+      { re: /(?:plan|ralplan|prd|architect|hyperplan|matrix|brief|baseline)/, target: /(?:ralplan|planner|prd|architect|matrix|brief|baseline|wave)/, fallback: Math.min(1, list.length - 1) },
       { re: /(?:critic)/, target: /(?:critic|ralplan)/, fallback: Math.min(2, list.length - 1) },
-      { re: /(?:ultragoal|exec|implement|work|wave|harvest|synth|qa)/, target: /(?:ultragoal|execute|evidence|harvest|synth|qa)/, fallback: Math.min(2, list.length - 1) },
-      { re: /(?:review|verif|audit|verdict|merge|report|ship)/, target: /(?:review|verify|audit|verdict|merge|report)/, fallback: list.length - 1 },
+      { re: /(?:optimiz|hillclimb)/, target: /(?:optimiz)/, fallback: Math.min(2, list.length - 1) },
+      { re: /(?:evaluat|checkpoint)/, target: /(?:evaluat|checkpoint)/, fallback: Math.min(3, list.length - 1) },
+      { re: /(?:validat)/, target: /(?:validator|verify|audit)/, fallback: Math.min(2, list.length - 1) },
+      { re: /(?:ultragoal|exec|implement|work|wave|harvest|synth|qa|research)/, target: /(?:ultragoal|execute|evidence|harvest|synth|qa|research)/, fallback: Math.min(2, list.length - 1) },
+      { re: /(?:review|verif|audit|verdict|merge|report|ship|cleanup)/, target: /(?:review|verify|audit|verdict|merge|report|cleanup)/, fallback: list.length - 1 },
     ];
     for (const grp of synonymGroups) {
       if (grp.re.test(phase)) {

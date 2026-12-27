@@ -254,7 +254,9 @@ export async function runSelftest() {
     const doctorSkill = snap.catalog?.skills?.find((s) => s.name === 'doctor');
     const skillSkill = snap.catalog?.skills?.find((s) => s.name === 'skill');
     const autopilotWf = snap.catalog?.workflows?.find((w) => w.id === 'autopilot');
-    const ciWf = snap.catalog?.workflows?.find((w) => w.id === 'ci');
+    const perfGoalWf = snap.catalog?.workflows?.find((w) => w.id === 'performance-goal');
+    const ultraqaWf = snap.catalog?.workflows?.find((w) => w.id === 'ultraqa');
+    const autoresearchWf = snap.catalog?.workflows?.find((w) => w.id === 'autoresearch');
     const architectAgent = snap.catalog?.subagents?.find((a) => a.name === 'architect');
     const dbAgent = snap.catalog?.subagents?.find((a) => a.name === 'database-specialist');
     const sreAgent = snap.catalog?.subagents?.find((a) => a.name === 'sre-engineer');
@@ -1084,6 +1086,13 @@ export async function runSelftest() {
     const wfStateIdle = resolveWorkflowStageState(apStages, 'ultragoal', false);
     const wfStateMid = resolveWorkflowStageState(apStages, 'ultragoal', true);
     const wfStateEnd = resolveWorkflowStageState(apStages, 'code-review', true);
+    const perfStages = ['Contract & protected_paths', 'Baseline (5x Median)', 'Optimize (1 Patch / Hypothesis)', 'Evaluate & Checkpoint', 'Eval-Integrity Audit'];
+    const wfPerfOpt = resolveWorkflowStageState(perfStages, 'hillclimb', true);
+    const wfPerfEval = resolveWorkflowStageState(perfStages, 'evaluating', true);
+    const arStages = ['Fidelity & protected_paths Gate', 'Research Loop (Tier A-E Harvest)', 'Validator / Architect Audit', 'Completion Artifact (completion.json)'];
+    const wfArVal = resolveWorkflowStageState(arStages, 'validating', true);
+    const uqaStages = ['Plan Matrix (9 Classes)', 'Baseline Verification', 'Adversarial E2E', 'Diagnose & Fix', 'Cleanup & Report'];
+    const wfUqaFix = resolveWorkflowStageState(uqaStages, 'fix', true);
     const mmSampleEntries = [
       { slug: 'arch', title: 'Architecture', category: 'architecture', tags: ['core'], links: ['hud', 'hooks', 'arch', 'missing-page'] },
       { slug: 'hud', title: 'HUD Sidecar', category: 'architecture', tags: ['ui'], links: ['arch', 'tests'] },
@@ -1108,6 +1117,10 @@ export async function runSelftest() {
       && wfStateEnd.activeIndex === 3
       && JSON.stringify(wfStateEnd.states) === JSON.stringify(['done', 'done', 'done', 'current'])
       && JSON.stringify(wfStateEnd.arrowStates) === JSON.stringify(['done', 'done', 'active'])
+      && wfPerfOpt.activeIndex === 2
+      && wfPerfEval.activeIndex === 3
+      && wfArVal.activeIndex === 2
+      && wfUqaFix.activeIndex === 3
       && mmGraphAll.nodes.length === 4
       && mmGraphAll.edges.length === 4
       && mmGraphAll.groups.length === 3
@@ -1976,8 +1989,9 @@ export async function runSelftest() {
       && HUD_HTML.includes('data-quick-prompt')
       && HUD_HTML.includes('Dispatch Fix')
       && HUD_HTML.includes('Record Winner')
-      && h28WfIds.length === 12
-      && ['modernize', 'threat-model', 'release', 'ci'].every((id) => h28WfIds.includes(id))
+      && h28WfIds.length === 8
+      && ['autopilot', 'deep-interview', 'ralplan', 'ultragoal', 'team', 'ultraqa', 'performance-goal', 'autoresearch'].every((id) => h28WfIds.includes(id))
+      && ['solo', 'modernize', 'threat-model', 'release', 'ci', 'review-qa'].every((id) => !h28WfIds.includes(id))
       && h28WtList !== null
       && h28NoUserLeak;
 
@@ -2162,8 +2176,10 @@ export async function runSelftest() {
       && Boolean(architectAgent && architectAgent.cliModel === '' && architectAgent.modelTier === 'inherit')
       && Boolean(exploreAgent && exploreAgent.cliModel === 'flash')
       && Boolean(docStewardAgent && docStewardAgent.cliModel === 'flash')
-      && snap.catalog?.workflows?.length === 12
-      && Boolean(ciWf && ciWf.modeKey === 'ci' && Array.isArray(ciWf.stages) && ciWf.stages.length === 4)
+      && snap.catalog?.workflows?.length === 8
+      && Boolean(perfGoalWf && perfGoalWf.modeKey === 'performance-goal' && Array.isArray(perfGoalWf.stages) && perfGoalWf.stages.length === 5)
+      && Boolean(ultraqaWf && ultraqaWf.modeKey === 'ultraqa' && Array.isArray(ultraqaWf.stages) && ultraqaWf.stages.length === 5)
+      && Boolean(autoresearchWf && autoresearchWf.modeKey === 'autoresearch' && Array.isArray(autoresearchWf.stages) && autoresearchWf.stages.length === 4)
       && Boolean(autopilotWf && autopilotWf.active === true && autopilotWf.currentPhase === 'ultragoal')
       && Boolean(dActive.ok && dActive.modeUsed === 'active-chat' && !dActive.fallback && dActive.args.includes('send-message') && dActive.args.includes('--'))
       && Boolean(dFallback.ok && dFallback.modeUsed === 'clipboard-handoff' && dFallback.fallback === true && dFallback.copiedToClipboard === true && dFallback.clipboardPrompt.includes('/deep-research'))
@@ -5083,6 +5099,34 @@ export async function runSelftest() {
       };
       await h35UpToDateSrv.triggerAutoUpdateCheckIfEnabled();
 
+      // Managed / Marketplace (non-git-managed) install skips default startup outbound check,
+      // while explicit POST /api/plugin-update-check still runs on demand.
+      const h35ManagedDir = path.join(h35Root, 'managed-plug');
+      const h35ManagedData = path.join(h35Root, 'managed-pdata');
+      fs.mkdirSync(h35ManagedDir, { recursive: true });
+      fs.mkdirSync(h35ManagedData, { recursive: true });
+      fs.writeFileSync(path.join(h35ManagedDir, 'plugin.json'), JSON.stringify({ name: 'oh-my-agy', version: '0.15.2' }), 'utf8');
+      let managedCheckCalls = 0;
+      const h35ManagedSrv = createHudServer('h35-mgd-tok', {
+        workspaceRoot: h35OtherWs,
+        pluginRoot: h35ManagedDir,
+        pluginDataDir: h35ManagedData,
+        env: cleanH35Env,
+        autoCheckUpdates: true,
+        updateOps: {
+          ...h35UpdateOps,
+          checkLatestRelease: async () => {
+            managedCheckCalls += 1;
+            return { ok: true, skipped: false, installedVersion: '0.15.2', latestVersion: '0.16.0', updateAvailable: true, source: 'github-302' };
+          },
+        },
+      });
+      const managedAutoRes = await h35ManagedSrv.triggerAutoUpdateCheckIfEnabled();
+      const managedAutoSkipped = Boolean(managedAutoRes && managedAutoRes.skipped === true && managedAutoRes.disabledReason === 'non_git_managed' && managedCheckCalls === 0);
+      const managedManualRes = await invokeHttp('POST', '/api/plugin-update-check', { 'X-Sidecar-Token': 'h35-mgd-tok', 'Content-Type': 'application/json' }, { force: true }, h35ManagedSrv);
+      const managedManualOk = managedManualRes.status === 200 && managedCheckCalls === 1;
+      h35ManagedSrv.closeAllSseClients();
+
       // htmlLoader.freeze() + fail-closed when plugin.json is missing/unreadable
       const freezeDir = path.join(h35Root, 'freeze-check-plug');
       fs.mkdirSync(freezeDir, { recursive: true });
@@ -5120,6 +5164,8 @@ export async function runSelftest() {
         && updAfterSwitch.json?.ok === true
         && updAfterSwitch.json?.newVersion === '0.16.0'
         && upToDateBroadcasts >= 1
+        && managedAutoSkipped
+        && managedManualOk
         && beforeMissingReload === false
         && missingReloadFailsClosed === true
         && restoredReload === false

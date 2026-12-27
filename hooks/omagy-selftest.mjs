@@ -1412,24 +1412,34 @@ export async function runSelftest() {
       && Array.isArray(rtAfterSkill.workspaces) && rtAfterSkill.workspaces.some((p) => p === ws || p === fs.realpathSync(ws))
       && rtAfterSkill.artifactDirectoryPath === '/tmp/selftest-artifacts' && directSkillNoLegacy && directSkillText.includes('$ralplan'));
 
-    // T5: plugin.json strict JSON, official 10-key Antigravity schema allowlist, <=160 char description, CHANGELOG version sync, and logo PNG dimensions
+    // T5: plugin.json strict JSON matching official Antigravity v1 schema, <=160 char description, CHANGELOG version sync, clean mcp_config.json env, and logo PNG dimensions
     let strictPkg = null;
     try { strictPkg = JSON.parse(readFixture(path.join(pluginRoot, 'plugin.json'))); } catch { /* fail open: strictPkg stays null */ }
-    const ALLOWED_PLUGIN_KEYS = new Set(['name', 'description', 'logo', 'suggestedPrompts', 'displayName', 'version', 'author', 'homepage', 'repository', 'disabled']);
+    const ALLOWED_PLUGIN_KEYS = new Set(['$schema', 'name', 'displayName', 'description', 'version', 'disabled', 'logo', 'suggestedPrompts', 'skills', 'author', 'homepage', 'repository', 'license', 'keywords', 'extensions']);
     const unknownPluginKeys = strictPkg ? Object.keys(strictPkg).filter((k) => !ALLOWED_PLUGIN_KEYS.has(k)) : ['invalid'];
     const promptsOk = Array.isArray(strictPkg?.suggestedPrompts) && strictPkg.suggestedPrompts.length >= 1 && strictPkg.suggestedPrompts.length <= 3
       && strictPkg.suggestedPrompts.every((p) => typeof p === 'string' && p.trim().length > 0);
+    const repoStrOk = typeof strictPkg?.repository === 'string' && /^https:\/\//.test(strictPkg.repository);
+    const licenseOk = typeof strictPkg?.license === 'string' && strictPkg.license.trim().length > 0;
+    const keywordsOk = Array.isArray(strictPkg?.keywords) && strictPkg.keywords.length > 0
+      && strictPkg.keywords.every((k) => typeof k === 'string' && k === k.toLowerCase() && k.trim().length > 0);
+    let mcpEnvClean = false;
+    try {
+      const mcpCfg = JSON.parse(readFixture(path.join(pluginRoot, 'mcp_config.json')));
+      const servers = mcpCfg && typeof mcpCfg.mcpServers === 'object' ? Object.values(mcpCfg.mcpServers) : [];
+      mcpEnvClean = servers.length > 0 && servers.every((s) => !(s?.env && ('PLUGIN_ROOT' in s.env || 'PLUGIN_DATA' in s.env)));
+    } catch { /* fail open: mcpEnvClean stays false */ }
     const topChangelogVer = (readFixture(path.join(pluginRoot, 'CHANGELOG.md')).match(/^##\s+([0-9]+\.[0-9]+\.[0-9]+)/m) || [])[1] || '';
     const logoInfo = readHeaderBytes(path.join(pluginRoot, 'assets', 'logo.png'), 24);
     const logoBuf = logoInfo.buf;
     const isPng = logoInfo.size >= 24 && logoBuf.length >= 24 && logoBuf[0] === 0x89 && logoBuf[1] === 0x50 && logoBuf[2] === 0x4e && logoBuf[3] === 0x47 && logoBuf.toString('ascii', 12, 16) === 'IHDR';
     const logoWidth = isPng ? logoBuf.readUInt32BE(16) : 0;
     const logoHeight = isPng ? logoBuf.readUInt32BE(20) : 0;
-    check('plugin.json is strict JSON matching official Antigravity schema (<=160 char description, version synced with CHANGELOG) and logo.png is square >=128px',
-      Boolean(strictPkg && strictPkg.name === 'oh-my-agy' && unknownPluginKeys.length === 0 && promptsOk
+    check('plugin.json is strict JSON matching official Antigravity v1 schema (<=160 char description, version synced with CHANGELOG), mcp_config.json omits ignored PLUGIN_* env, and logo.png is square >=128px',
+      Boolean(strictPkg && strictPkg.name === 'oh-my-agy' && unknownPluginKeys.length === 0 && promptsOk && repoStrOk && licenseOk && keywordsOk && mcpEnvClean
         && typeof strictPkg.description === 'string' && strictPkg.description.length > 0 && strictPkg.description.length <= 160
         && strictPkg.version && strictPkg.version === topChangelogVer && isPng && logoWidth === logoHeight && logoWidth >= 128),
-      `ver=${strictPkg?.version || 'none'} changelog=${topChangelogVer} descLen=${strictPkg?.description?.length || 0} unknownKeys=${unknownPluginKeys.join(',')} logo=${logoWidth}x${logoHeight}`);
+      `ver=${strictPkg?.version || 'none'} changelog=${topChangelogVer} descLen=${strictPkg?.description?.length || 0} unknownKeys=${unknownPluginKeys.join(',')} repoStr=${repoStrOk} lic=${licenseOk} kw=${strictPkg?.keywords?.length || 0} mcpEnvClean=${mcpEnvClean} logo=${logoWidth}x${logoHeight}`);
 
     // T6: All 25 skills/*/SKILL.md match SKILLS bidirectionally, <20,000 bytes, valid YAML frontmatter without ->, zero empty subdirs/dev files, and valid relative .md#anchor links
     const skillsDir = path.join(pluginRoot, 'skills');
@@ -4812,7 +4822,7 @@ export async function runSelftest() {
     }
     check('T82: accessibility-auditor contract, rules/AGENTS.md <=14.5KB & 100% skill-eval rank-1 pass', t82Ok, t82Detail);
 
-    // T83: v0.16.1 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 25/21 parity
+    // T83: v0.16.2 release parity, cold-offload byte ceiling (<170KB hook, <87.5KB cli) & HUD 25/21 parity
     let t83Ok = false;
     let t83Detail = '';
     try {
@@ -4826,7 +4836,7 @@ export async function runSelftest() {
       const hookSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-hook.mjs')).size;
       const cliSz83 = fs.statSync(path.join(pluginRoot, 'hooks', 'omagy-cli.mjs')).size;
       const { SKILL_GUIDE_META: sgm83, SUBAGENT_GUIDE_META: agm83 } = await import('../sidecars/hud/catalog-meta.mjs');
-      const verOk = pkg83.version === '0.16.1'
+      const verOk = pkg83.version === '0.16.2'
         && mcp83.includes(`version: '${pkg83.version}'`)
         && new RegExp(`^##\\s+${String(pkg83.version).replace(/\./g, '\\.')}\\b`, 'm').test(cl83)
         && ag83Ok;
@@ -4837,7 +4847,7 @@ export async function runSelftest() {
     } catch (e) { /* fail open: capture T83 error detail */
       t83Detail = e instanceof Error ? e.message : String(e);
     }
-    check('T83: v0.16.1 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 25/21 catalog pass', t83Ok, t83Detail);
+    check('T83: v0.16.2 manifest/MCP/CHANGELOG/[v9] parity, cold-offload ceilings (<170KB hook) & HUD 25/21 catalog pass', t83Ok, t83Detail);
 
     // T84-T87: runtime-speed-10x regression suites (M1 UDS daemon & run.sh E2E, M2/M3/M4 differential parity, M5 merge-safe docs-drift, static ceilings)
     reserveLaneCheck('T84: M1 UDS hook daemon, dispatchLifecycleHook isolation, ensureDesktopHudDaemon fast exit, cross-host bundle parity & POSIX run.sh E2E pass', 't84', 't84');
@@ -4870,7 +4880,7 @@ export async function runSelftest() {
         && hudOut.views === 6
         && hudOut.skills === 25
         && hudOut.subagents === 21
-        && hudOut.workflows === 12;
+        && hudOut.workflows === 8;
       results[t52Idx].detail = `${t52StaticDetail} hudSelftest=${hudOut.selftest}`;
     } catch (e) { /* fail open: capture T52 error detail including child stdout/stderr */
       const baseMsg = e instanceof Error ? e.message : String(e);

@@ -1131,7 +1131,7 @@ export function buildPluginCatalog(pluginRoot = PLUGIN_ROOT, activeModes = []) {
   const workflows = WORKFLOW_BLUEPRINTS.map((wf) => {
     const altPhase = wf.modeKey === 'ralplan'
       ? activeByMode.get('plan')
-      : (wf.modeKey === 'deep-research' ? activeByMode.get('autoresearch') : null);
+      : (wf.modeKey === 'autoresearch' ? activeByMode.get('deep-research') : null);
     return {
       ...wf,
       active: activeByMode.has(wf.modeKey) || Boolean(altPhase),
