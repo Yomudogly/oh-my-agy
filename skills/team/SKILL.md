@@ -57,8 +57,8 @@ Only the leader edits the board. Workers report results in their final message, 
 
 **`requires_code_change` default**. Set it explicitly on every task:
 - `false` when the task is analysis-only: its wording asks to analyze, audit, review, research, explain, compare, or summarize, or it explicitly says not to change code. A report or summary without a named output file also counts as analysis-only.
-- `false` for read-only roles: `explore`, `researcher`, `planner`, `architect`, `critic`, `tracer`, `code-reviewer`, `security-reviewer`, `verifier`, `vision`.
-- `true` otherwise, for execution roles (`executor`, `debugger`, `test-engineer`, `designer`) and any task that adds, fixes, changes, or writes a file.
+- `false` for read-only roles: `explore`, `researcher`, `planner`, `architect`, `critic`, `tracer`, `code-reviewer`, `security-reviewer`, `supply-chain-auditor`, `runtime-qa`, `database-specialist`, `sre-engineer`, `accessibility-auditor`, `verifier`, `vision`.
+- `true` otherwise, for execution roles (`executor`, `debugger`, `test-engineer`, `designer`, `devops-engineer`, `doc-steward`) and any task that adds, fixes, changes, or writes a file.
 
 ## Operational steps
 

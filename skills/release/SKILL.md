@@ -26,7 +26,7 @@ $release --blue-green "operator-gated two-color preflight, cutover handoff, and 
 
 ## Pre-Release Readiness Gate
 
-Run read-only readiness checks in order (delegate to `devops-engineer`, `doc-steward`, or `supply-chain-auditor` for parallel audit/fixes):
+Run read-only readiness checks in order (delegate to `devops-engineer`, `doc-steward`, `supply-chain-auditor`, or `sre-engineer` via `invoke_subagent` for parallel audit, SLO/rollback checks, and fixes):
 
 1. **Git hygiene & clean diff**: verify working tree expectations (`git status --short`), ensure zero untracked temp debris, and run `sh <plugin>/hooks/run.sh floor-guard <repo> --json` (`total: 0`, zero secrets, disabled tests, or unresolved blockers).
 2. **Test, lint, syntax & host parity suite**: run full repo tests, POSIX `sh -n` syntax checks on launchers, CI build scripts, and host validation (`skill-validate --strict`, `host-validate --strict` when shipping plugins).
@@ -48,6 +48,6 @@ If `--check` is set, stop here with a structured Pass/Fail readiness scorecard.
 ## Dry-Run Packaging & Rollout Go/No-Go Handoff
 
 1. Run dry-run artifact packaging cleanly (`npm publish --dry-run`, `tar`/`zip` tarball inspection, or isolated temp-dir host bundle install + strict validation) and verify file permissions, entrypoint paths, and omitted dev/state directories (`.omagy/`).
-2. Document the rollout and rollback plan (`references/rollout-and-compliance.md`): canary verification commands, health/smoke probes (`runtime-qa`), and exact revert procedure (`git revert` / deprecate version / hotfix).
+2. Document the rollout and rollback plan (`references/rollout-and-compliance.md`): canary verification commands, SLO/rollback containment (`sre-engineer`), health/smoke probes (`runtime-qa`), and exact revert procedure (`git revert` / deprecate version / hotfix).
 3. **Draft-First GitHub Release Publication** (only after explicit user confirmation): create the GitHub release as a **draft** first (`gh release create <tag> --draft --notes-file <notes>`), upload all release assets to the draft, verify every uploaded asset's SHA-256 checksum against the local build artifact digest, and flip the draft to published (`gh release edit <tag> --draft=false`) strictly after all asset uploads and checksum verifications pass.
 4. Present the verified Go/No-Go scorecard, exact pending manual/confirmed release commands (tag, draft-first release steps, optional publish), and wait for explicit user authorization before executing any external publish or push.

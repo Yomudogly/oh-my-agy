@@ -74,7 +74,7 @@ sh <plugin>/hooks/run.sh review-package <workspace> <base_sha> <head_sha> .omagy
      recommendations, and Architectural Status: CLEAR / WATCH / BLOCK.
      Scope: <same>
      ```
-   - For security-sensitive scopes (auth, crypto, input handling, secrets), add a third `security-reviewer` lane.
+   - For security-sensitive scopes (auth, crypto, input handling, secrets), add a third `security-reviewer` lane; for database schema, migration, or query-plan diffs, add a `database-specialist` lane; for `--ship` observability, alert, or canary/rollback readiness, add `sre-engineer` when needed.
    - **Configurable Custom Quality Gates (`qualityGates["code-review"]`)**: if `.omagy/config.json` defines `qualityGates["code-review"]` (strict no-op when absent/empty; reserved controller skills like `code-review`, `ralplan`, `deep-interview`, `ai-slop-cleaner` are rejected to prevent self-recursion), launch each configured gate skill in its own independent subagent (`Model: gate.model || "inherit"`).
 3. If a role agent is unavailable, use the `self` subagent with the role's `agents/<role>.md` body as a preamble. If a lane still cannot run or returns no evidence, report `independent review unavailable`. Do **not** substitute the current/authoring lane, and do **not** approve.
 

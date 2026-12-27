@@ -22,7 +22,7 @@ Do not use it for non-visual backend work, comparison-only fixes that can be don
 
 ## Design-System Governance (`$visual-ralph --design`)
 
-When invoked with `--design` (or before visual implementation when a design system contract is requested), load [design-system-stitch.md](./references/design-system-stitch.md) and execute the matching workflow:
+When invoked with `--design` (or before visual implementation when a design system contract is requested), load [design-system-stitch.md](./references/design-system-stitch.md) and execute the matching workflow (delegate `DESIGN.md` authoring, token architecture, or polished UI implementation slices to the `designer` subagent via `invoke_subagent` when helpful):
 
 1. **[Guided Discovery & 5 Starter Presets](./references/design-system-stitch.md#workflow-1-guided-discovery-and-starter-presets)**: inspect existing `DESIGN.md`, routes/components, and theme tokens first; offer fast-track selection from the **5 AA-compliant canonical presets** (`modern-saas-indigo`, `minimal-dark-developer`, `high-density-fintech`, `editorial-warm-luxury`, `neo-brutalist-vibrant`) or ask progressive 1–2 question sets only for unresolved brand/UX gaps.
 2. **[Live Website Token Extraction](./references/design-system-stitch.md#workflow-2-live-website-token-extraction)**: verify `robots.txt` / `llms.txt` hygiene first (never follow off-site links from `llms.txt`, and `robots.txt` disallow rules always win), run the in-browser `window.getComputedStyle` JavaScript harvester via `playwright` or `chrome-devtools` MCP, and normalize harvested tokens into 3-level Stitch YAML categories.
